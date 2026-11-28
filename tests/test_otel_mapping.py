@@ -1,12 +1,13 @@
 """SPEC-056 FR-001 — ``_otel.log_record``: one event to one OTLP/JSON LogRecord, totally.
 
-Every record this file builds is collected in ``CORPUS`` so ``test_otel_envelope.py`` can run it
-through the generated-class round trip, which is FR-001's last criterion and closes there.
+Every record this file builds is offered to :func:`collecting`, so ``test_otel_envelope.py`` can
+run it through the generated-class round trip, which is FR-001's last criterion and closes there.
 """
 
 from __future__ import annotations
 
 import ast
+import contextlib
 import copy
 import sys
 import time
@@ -31,19 +32,46 @@ class _Point(NamedTuple):
 STAMP = "2026-10-05T12:34:56.789Z"
 SENTINEL = "s3cr3t-sentinel"
 
-CORPUS: list[tuple[str, dict[str, object]]] = []
-"""Every record a test below built, named, for ``test_otel_envelope.py``.
+_collected: list[tuple[str, dict[str, object]]] | None = None
+"""The list an open :func:`collecting` block is filling, and ``None`` whenever none is open."""
 
-Filled as the tests run, so it is read by a test that first *calls* every test in this module in
-its own process (``xdist`` collects per worker, where a list filled by other workers is empty), and
-then round-trips everything that was built.
-"""
+
+@contextlib.contextmanager
+def collecting() -> Iterator[list[tuple[str, dict[str, object]]]]:
+    """Keeps every record the tests below build, named, for as long as the block is open.
+
+    ``test_otel_envelope.py`` opens one and *calls* every test in this module in its own process
+    (``xdist`` collects per worker, where a list filled by other workers is empty), then
+    round-trips everything that was built. Outside a block nothing is kept, and the list is
+    emptied as the block closes, so a reader that fails keeps no more than the record it was
+    reading alive through its traceback. The records used to go into a module-level list that
+    nothing emptied: with 150 of them in it a process had 1,170,819 objects alive, and 53,720
+    once the list was cleared, for the rest of the worker's life, and a test that forks or
+    collects in that worker afterwards missed its window on CI (``docs/architecture.md`` §12).
+
+    Yields:
+      The list being filled, which is empty again once the block has closed.
+    """
+    global _collected
+    built: list[tuple[str, dict[str, object]]] = []
+    _collected = built
+    try:
+        yield built
+    finally:
+        _collected = None
+        built.clear()
+
+
+def _keep(name: str, record: dict[str, object]) -> None:
+    """Offers a record to the open collection, if there is one."""
+    if _collected is not None:
+        _collected.append((name, record))
 
 
 def _record(name: str, event: object) -> dict[str, object]:
-    """Maps an event and keeps the record for the round-trip corpus."""
+    """Maps an event and offers the record to the round-trip corpus."""
     record = log_record(event)  # type: ignore[arg-type]
-    CORPUS.append((name, record))
+    _keep(name, record)
     return record
 
 
@@ -800,7 +828,7 @@ def test_five_events_map_independently_and_none_is_mutated() -> None:
     assert batch == solo
     assert events == before
     for name, record in zip(("e0", "e1", "e2-hostile", "e3", "e4"), batch, strict=True):
-        CORPUS.append((name, record))
+        _keep(name, record)
 
 
 def test_an_assembly_mark_survives() -> None:
