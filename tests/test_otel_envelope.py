@@ -9,13 +9,14 @@ from __future__ import annotations
 import ast
 import base64
 import copy
+import gc
 import inspect
 import json
 import subprocess
 import sys
 import tomllib
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import pytest
 from google.protobuf import json_format
@@ -24,6 +25,9 @@ from opentelemetry.proto.collector.logs.v1.logs_service_pb2 import ExportLogsSer
 import log_foundry
 from log_foundry import _otel
 from log_foundry._otel import ResourceKey, framing, log_record, request_body, resource_key
+
+if TYPE_CHECKING:
+    from types import ModuleType
 
 _ROOT = Path(__file__).resolve().parent.parent
 _VERSION = log_foundry.__version__
@@ -442,15 +446,12 @@ def test_the_generated_classes_are_imported_unconditionally() -> None:
 # --- FR-001 AC-23: every record the mapping tests built, through the same helper -------------
 
 
-def _run_every_mapping_test() -> list[tuple[str, dict[str, object]]]:
-    """Calls every test in ``test_otel_mapping`` in this process and returns what they built.
+def _call_every_test_of(mapping: ModuleType) -> None:
+    """Calls each test function a module defines, once per row of its ``parametrize`` mark.
 
-    Called rather than relied on, because ``xdist`` collects per worker and a module-level list
-    filled by tests that ran elsewhere is empty here.
+    Called rather than relied on, because ``xdist`` runs a test in whichever worker takes it, so
+    what the mapping tests built under pytest may have been built in another process.
     """
-    import test_otel_mapping as mapping
-
-    mapping.CORPUS.clear()
     for name, function in inspect.getmembers(mapping, inspect.isfunction):
         if not name.startswith("test_") or function.__module__ != mapping.__name__:
             continue
@@ -469,21 +470,94 @@ def _run_every_mapping_test() -> list[tuple[str, dict[str, object]]]:
                 function(**kwargs, monkeypatch=patcher) if wants_monkeypatch else function(**kwargs)
             finally:
                 patcher.undo()
-    return list(mapping.CORPUS)
+
+
+def _live_objects() -> int:
+    """Counts the objects the collector tracks, after a full collection."""
+    gc.collect()
+    return len(gc.get_objects())
+
+
+def _round_trip_the_mapping_corpus() -> tuple[int, int]:
+    """Builds the mapping corpus and round-trips every record of it while a collection is open.
+
+    A function of its own, so that nothing of the corpus is a local of the test that measures
+    what is left once this has returned.
+
+    Returns:
+      How many records the corpus held, and how many objects were alive because of it while the
+      collection was still open.
+    """
+    import test_otel_mapping as mapping
+
+    before = _live_objects()
+    with mapping.collecting() as corpus:
+        _call_every_test_of(mapping)
+        for name, record in corpus:
+            json.dumps(record, allow_nan=False)
+            rendered = json.dumps(record, separators=(",", ":"), ensure_ascii=False)
+            assert mapping.SENTINEL not in rendered, name
+            document = request_body([(_KEY, rendered)], _VERSION)
+            roundtrip(document)
+        return len(corpus), _live_objects() - before
+
+
+CORPUS_LEFT_ALIVE = 10_000
+"""The round trip of the mapping corpus must leave fewer objects than this alive in its process.
+
+Counted as the collector counts them, ``len(gc.get_objects())`` after a collection. Measured at
+2 or below, and as low as -58, on macOS and Linux, Python 3.12 and 3.13, run alone and after the
+mapping file, where a corpus kept alive adds over a million and each of its five largest records
+alone adds between 196,619 and 262,152; the sixth largest adds 782, so one small record kept is
+not seen. The headroom is for whatever a first run in a cold process caches, which this bound
+should never be raised to cover in the hundreds of thousands. The test also holds the open
+corpus to at least ten times this, so a corpus that shrank to where the bound could no longer
+tell kept from released fails there and not silently.
+"""
 
 
 def test_every_record_the_mapping_criteria_build_round_trips() -> None:
-    """FR-001 AC-23, closed here against the helper (invariants 1 and 8)."""
+    """FR-001 AC-23, closed here against the helper (invariants 1 and 8).
+
+    It also holds what the corpus costs the process afterwards: nothing may keep the records
+    once they have been round-tripped, because a later test that forks or collects in this
+    worker pays for every object still alive. The mapping tests are then called once more with
+    no collection open, which is how pytest itself runs them and was one of the two paths that
+    filled a worker, so a record kept only there is counted too.
+    """
     import test_otel_mapping as mapping
 
-    corpus = _run_every_mapping_test()
-    assert len(corpus) >= 100, f"the mapping corpus shrank to {len(corpus)}"
-    for name, record in corpus:
-        json.dumps(record, allow_nan=False)
-        rendered = json.dumps(record, separators=(",", ":"), ensure_ascii=False)
-        assert mapping.SENTINEL not in rendered, name
-        document = request_body([(_KEY, rendered)], _VERSION)
-        roundtrip(document)
+    before = _live_objects()
+    built, held = _round_trip_the_mapping_corpus()
+    assert built >= 100, f"the mapping corpus shrank to {built}"
+    assert mapping._collected is None, "a collection was left open"
+    assert held >= 10 * CORPUS_LEFT_ALIVE, (
+        f"the open corpus held {held} objects, too few for the bound below to mean anything"
+    )
+    _call_every_test_of(mapping)
+    left = _live_objects() - before
+    assert left < CORPUS_LEFT_ALIVE, (
+        f"the mapping tests left {left} objects alive, collected and then run as pytest runs them"
+    )
+
+
+def test_a_collection_whose_reader_fails_keeps_nothing() -> None:
+    """A reader that raises inside the block leaves the list empty and no collection open."""
+    import test_otel_mapping as mapping
+
+    opened: list[list[tuple[str, dict[str, object]]]] = []
+
+    def read_and_fail() -> None:
+        with mapping.collecting() as records:
+            opened.append(records)
+            mapping._keep("one", {"body": 1})
+            assert records == [("one", {"body": 1})]
+            raise RuntimeError("the reader failed")
+
+    with pytest.raises(RuntimeError, match="the reader failed"):
+        read_and_fail()
+    assert opened == [[]], "the collection kept what it had collected"
+    assert mapping._collected is None, "a collection was left open"
 
 
 # --- the dependency -----------------------------------------------------------------------

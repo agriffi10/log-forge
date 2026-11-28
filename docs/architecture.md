@@ -2370,11 +2370,18 @@ an item leaves this list when a spec closes it, not because the arc names it.
   `tests/soak_known.py`, which holds close-record signatures and not these tests. These are
   observations, not findings: nothing here says whether any is a test that cannot hold under
   load or a defect in the library. **Closed by** reproducing any of them under a recorded load,
-  and then by a change to the test or the library as that shows. The item below gives a
-  mechanism for the `test_reentrant_flush` sighting.
+  and then by a change to the test or the library as that shows. ~~The item below gives a
+  mechanism for the `test_reentrant_flush` sighting.~~ The item *A fork test that runs in the
+  test worker that ran the OTel mapping tests…*, now under *Resolved*, gave a mechanism for the
+  `test_reentrant_flush` sighting and records the margin its closure leaves. The
+  `test_the_fast_return…` test behind the `test_lock_reentry` sighting was fixed on 2026-11-27
+  (*Two timing tests fail…*, above). So two of the four are answered, and the two `NATSSink`
+  sightings are what this item is still open for.
 
-- **A fork test that runs in the test worker that ran the OTel mapping tests takes about a hundred
-  times longer, and two such tests then miss their 5 s windows on CI** (no invariant: it concerns
+### Resolved
+
+- ~~**A fork test that runs in the test worker that ran the OTel mapping tests takes about a hundred
+  times longer, and two such tests then miss their 5 s windows on CI**~~ (no invariant: it concerns
   the test suite; found by SPEC-107's session on 2026-11-27 while its pull request's CI was red;
   recorded and not fixed; present on `71fb3b9c`, whose copies of every test file named here are
   the ones measured). Five tests leave their objects alive in the process that ran them:
@@ -2385,7 +2392,8 @@ an item leaves this list when a spec closes it, not because the arc names it.
   `test_the_mark_is_exactly_the_listed_set`. Reading `len(gc.get_objects())` after every test of a
   whole parallel run, these five were the only tests that moved a worker's count by more than
   150,000, and the worker that ran them ended the run holding about 2.5 million objects where the
-  other eleven held between 0.32 and 0.36 million. What keeps those objects alive was not examined.
+  other eleven held between 0.32 and 0.36 million. ~~What keeps those objects alive was not
+  examined.~~
   Two tests fork from, or collect inside, whichever process they land in:
   `tests/test_http_rounds.py::test_a_forked_child_commits_a_family_round_past_a_held_lock`, whose
   parent holds a lock for 5 s across a `gc.collect()` and the fork, and
@@ -2404,8 +2412,43 @@ an item leaves this list when a spec closes it, not because the arc names it.
   measurement. **Closed by** finding what holds the five tests' objects and releasing it, or by
   running those tests where what they leave cannot reach a later fork, held by a check that fails
   when a worker's live objects grow past a stated bound across those files.
-
-### Resolved
+  → **closed by a test-only change** (2026-11-28, no spec, asked for by Andrew after the Release
+  run on `da282e8b` failed three of the four test jobs of its two attempts on these tests and
+  turned `main` red).
+  What held the objects was `CORPUS`, a module-level list in `tests/test_otel_mapping.py` that
+  every record the file built was appended to, for `tests/test_otel_envelope.py`'s round trip,
+  and that nothing emptied: at `da282e8b`, after the mapping file and then the envelope file
+  ran in one process, the list held 150 records and 1,170,819 objects were alive, 53,720 once
+  it was cleared. In the other order, which is the order pytest collects them in, the round
+  trip refilled the list and pytest's own run of the mapping tests then added a second copy:
+  300 records and 2,278,754 objects alive by the second diff review's reading, which is the
+  "about 2.5 million" above. Counted as the collector counts them, five of the records hold
+  between 196,619 and 262,152 objects each and the sixth largest 782. The list is gone: the
+  mapping file offers each record to `collecting()`, a block only the round-trip test opens and
+  which empties its list as it closes, so nothing is kept outside it, and that test holds what
+  it leaves alive to `CORPUS_LEFT_ALIVE`, 10,000
+  objects, where 2 or fewer were measured on macOS and Linux under Python 3.12 and 3.13 and a
+  kept corpus leaves 1,117,102; it calls the mapping tests once more with no collection open,
+  which is the path pytest itself takes, before it counts; and it holds the open corpus to ten
+  times the bound, so the bound cannot outlive the corpus it was derived from. In a Linux
+  container held to one core that three busy-loops also wanted, the tests run in one process
+  after the two OTel files took 11.25 s
+  (`test_a_child_forked_on_the_drain_thread_is_not_refused_for_the_threads_name`), 3.04 s and
+  2.81 s (`test_a_forked_child_commits_a_family_round_past_a_held_lock`) and 8.18 s
+  (`test_the_walk_charges_library_attributes_before_the_body`, which is held to 10 s) at
+  `da282e8b`, and 0.16 s, 0.10 s, 0.08 s and 3.14 s with the change. A whole parallel run with
+  it ended with its twelve workers holding between 0.33 and 0.35 million objects each. Its
+  first diff review measured the same things itself: in its container the fork tests failed on
+  `da282e8b` in three of seven runs, with CI's own messages, and passed in every run with the
+  change. Why the fork tests landed in that worker on some branches and not others was never
+  measured. **What is left is a margin, not this fault.** Every worker still holds what
+  collecting the suite costs, and a second session that built the same fix measured the fork
+  tests in a process holding 319,353 objects, one core, three busy-loops, a heavily loaded host,
+  at 1.46 s, 0.64 s and 0.74 s against 0.43 s, 0.10 s and 0.14 s alone, all inside their 5 s
+  windows. And the round-trip test still calls the walk-cost test once while its collection
+  holds about 950,000 objects, where the review measured it at 2.0 to 3.2 s against its 10 s
+  bound in that container. Not shown here: a CI run, which the change's own pull request and
+  the runs of `main` after it are the evidence for.
 
 - ~~**The exit drain sizes a batch from a rate it measured earlier…: a sink that recovers by exit**~~
   (the first of that open item's three shapes, above; found by SPEC-103's spec review, 2026-11-17;
