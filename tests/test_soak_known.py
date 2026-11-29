@@ -235,7 +235,11 @@ def test_a_run_is_known_only_when_every_finding_is(
 
 
 def test_a_row_of_another_kind_is_never_honoured() -> None:
-    """FR-002: a planted row claiming ``untaken`` explains nothing; only repeat and late-write do."""
+    """FR-002: a planted row claiming ``untaken`` explains nothing; of a sink's, only two kinds do.
+
+    Of a sink's signatures only ``repeat`` and ``late-write`` rows explain anything. An overrun
+    row (SPEC-109) explains no sink signature either; ``explain_overrun`` reads it alone.
+    """
     planted = Known("explains-untaken", "A fixture lead", "untaken", lambda _events, _closes: True)
     untaken = [(_UNTAKEN, Closes(1, (1,), (1,)))]
     assert soak_verdict.signatures_of(*untaken[0]) == ["CloseBroken:untaken@1"]

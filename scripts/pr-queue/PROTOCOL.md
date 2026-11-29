@@ -278,7 +278,12 @@ with `filed` after it when that attempt is filed. `$Q/queue.sh main-state` print
 - **Who writes it.** A session that reads the soak's `WAIT` escalates the night to Andrew, naming
   the run, as it does any red. **A clearing pull request is written only once Andrew has answered
   that escalation.** A finding no row can explain, a gating failure among them, is filed the same
-  way, and the next night is red again until its fix lands as an ordinary pull request.
+  way, and the next night is red again until its fix lands as an ordinary pull request. One
+  gating failure has a row (SPEC-109): a soak item whose only gating failure is calls given no
+  timeout, each at most 0.5 s past the 1.0 s bound, is the known shape `starved-instant-call`
+  under its nightly ceiling of 2 items, and its night stays green. A night over that ceiling, or
+  an item with an overrun past that limit or of a call with a timeout, is red, and is filed with
+  its `FILED_NIGHTS` entry and no row change.
 
 Three consequences:
 

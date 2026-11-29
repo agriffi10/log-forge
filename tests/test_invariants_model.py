@@ -71,7 +71,10 @@ into stderr and none is supplied; **13** needs a bad argument and every step is 
 ten: the passive sink waits on nothing, so a call that spends more than its timeout plus
 ``EPSILON`` overran it. The session prints the worst ``elapsed - budget`` over the passing runs
 (``model_oracles.gate_margin_line``), so a margin creeping toward the second is seen before it
-fails. ``tests/test_worker.py`` still owns the bounds against a sink that wedges.
+fails. ``tests/test_worker.py`` still owns the bounds against a sink that wedges. The bound is
+never widened: ``EPSILON`` is one second in every check, the soak's included, and the gating
+items fail on any call past it. Only a soak item reads a failed bound further (SPEC-109),
+below.
 
 **Which runs exist is a setting** (FR-002). ``LOG_FOUNDRY_MODEL_SEEDS`` holds a comma-separated
 list of integers and inclusive ``a-b`` ranges, such as ``0-999``; set, both halves run exactly those
@@ -88,9 +91,13 @@ second, which is a writer's arm or a log that entered after the first take and w
 second) and a write after the last close returned. ``.github/workflows/model-soak.yml`` runs the
 soak every night on ``main``, when dispatched, and on a pull request that changes it (SPEC-099). A
 red soak item whose every finding has a shape ``tests/soak_known.py`` records under an open item
-of §12 ends as an expected failure naming that item; anything else fails, and a failed scheduled
-night stops the PR queue until a pull request files it. ``test_the_soak_is_wired`` runs the soak's
-body for one seed in every session and asserts its wiring, never its verdict.
+of §12 ends as an expected failure naming that item. So does a soak item whose only gating
+failure is the bound's, over calls given no timeout that each returned within
+``EPSILON + soak_verdict.OVERRUN_LIMIT``, 1.5 s, beside a clean or known close count: that is
+the known shape ``starved-instant-call`` (SPEC-109). Anything else fails, every other gating
+failure included, and a failed scheduled night stops the PR queue until a pull request files
+it. ``test_the_soak_is_wired`` runs the soak's body for one seed in every session and asserts
+its wiring, never its verdict; its bound is held strictly, as the gating item's is.
 
 ```
 LOG_FOUNDRY_MODEL_SEEDS=0-999 poetry run pytest tests/test_invariants_model.py
@@ -1026,7 +1033,11 @@ def _machine() -> str:
     Under 40 busy-loops on a 10-core machine, a load of 81 to 112, 4 of 6 runs of this file
     failed a zero-budget call at 1.03 to 1.35 s of own time; at a load of 50 to 55 it was green 13
     of 13. The bound is not skipped or widened under load, since that would let a real stall pass
-    as starvation; the failure says how starved the run was, and a reader decides.
+    as starvation; the failure says how starved the run was, and a reader decides. A soak item
+    reads a small overrun of calls given no timeout as a known shape only after the bound has
+    failed it (SPEC-109, :func:`_soak_item`), and the load average is never the condition: the
+    soak's own ``-n 12`` keeps the runner loaded every night, so a load threshold would
+    separate nothing.
     """
     try:
         one, five, fifteen = os.getloadavg()
@@ -1551,8 +1562,9 @@ if SOAK:
         ``LOG_FOUNDRY_MODEL_SOAK=1``, which ``.github/workflows/model-soak.yml`` sets every night
         on ``main``, when dispatched, and on a pull request that changes the soak. A red item
         whose every finding has a known shape is an expected failure naming its open item of
-        §12; any other red item fails, and a failed scheduled night stops the PR queue until it
-        is filed. It records no margin.
+        §12, and so is one whose only gating failure is a small overrun of calls given no
+        timeout (SPEC-109); any other red item fails, and a failed scheduled night stops the PR
+        queue until it is filed. It records no margin.
         """
         _soak_item(seed, form, monkeypatch, capfd, request, record_property)
 

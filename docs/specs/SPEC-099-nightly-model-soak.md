@@ -80,6 +80,11 @@ that does nothing but file that night. The library does not change.
   now built by `_worker_lost_shapes()` (`test_invariants_model.py:2290`, assigned at `:2341`), and
   the item is under *Resolved*. The start condition is met. FR-002 never excuses a gating
   assertion, so a gating failure in a soak item stays red.
+
+  > **Superseded in part by SPEC-109.** A small overrun of calls given no timeout, each at most 0.5 s past the
+  > bound, is now excused as the known shape `starved-instant-call` under a nightly ceiling;
+  > every other gating failure in a soak item stays red. The decision lives in `docs/decisions/working-rules/the-model-gates-its-close-count-only-where-one-caller-makes-it-exact-and-soaks-it-under-concurrency-on-request.md`.
+
 - **The sequential half, and the gating items at wide seeds.** The nightly run collects the soak
   items and the soak's wiring tests, and nothing else. Every soak item makes every gating assertion
   of the concurrent half too, because it runs `_interleaving` as the gating item does. The
@@ -212,6 +217,10 @@ label: `arm(writer:_note_orphan_emit)`, `take(_close_owed)`, `note(<thread>)`.
 - the signature kind it explains;
 - a predicate over one sink's events and close record.
 
+> **Superseded in part by SPEC-109.** A row may also be of the `overrun` kind, which explains no sink signature and
+> carries no predicate (`predicate` is `None`); `explain_overrun` in `tests/soak_verdict.py`
+> reads it alone. The decision lives in `docs/decisions/working-rules/the-model-gates-its-close-count-only-where-one-caller-makes-it-exact-and-soaks-it-under-concurrency-on-request.md`.
+
 Its nightly ceiling is held apart, in `tests/soak_ceilings.py` (below). One row exists at
 authoring:
 
@@ -257,6 +266,10 @@ cannot widen what reads as known through that machinery. The exposure that remai
 clearing pull request still writes a new row's predicate, bounded by `UNMEASURED_CEILING`, by
 `test_no_known_row_explains_shape_a` and by Andrew's answer to the night's escalation.
 
+> **Superseded in part by SPEC-109.** A sink-kind row carries its predicate; the overrun row carries none, and the
+> overrun's whole test, its budget, its size and its quantifier, lives in
+> `tests/soak_verdict.py`. The decision lives in `docs/decisions/working-rules/the-model-gates-its-close-count-only-where-one-caller-makes-it-exact-and-soaks-it-under-concurrency-on-request.md`.
+
 **The late-write predicate rests on one fact about the library.** A write on a caller's thread can
 be read as that thread's last `Note` only while every caller-thread write follows its own entry to
 `_note_orphan_emit`. That holds today. Outside `sinks/`, the library hands a sink a batch in two
@@ -278,6 +291,12 @@ finding: <name> (§12: <item>)` for each shape, and the record follows. Anything
   kind explains nothing;
 - any gating assertion `_interleaving` makes;
 - a run in which one sink's finding is known and another's is not.
+
+> **Superseded in part by SPEC-109.** `KINDS` still honours only `repeat` and `late-write` for a sink signature, and a
+> row of the `overrun` kind is read by `explain_overrun` alone. The gating assertion the
+> bound makes is excused when every over-bound call was given no timeout and returned at
+> most 0.5 s past the bound, with a clean or wholly known close count; every other gating
+> assertion still fails the item. The decision lives in `docs/decisions/working-rules/the-model-gates-its-close-count-only-where-one-caller-makes-it-exact-and-soaks-it-under-concurrency-on-request.md`.
 
 The expected failure is not strict, because the soak measures a rate.
 
@@ -353,6 +372,11 @@ a soak, the red night is how the owner hears.
       and a reason naming each shape and its §12 item. An item with any unmatched signature, any
       `untaken`, or any gating assertion failure ends `failed`, and so does a run with one known
       and one unknown sink (invariant 5).
+
+      > **Superseded in part by SPEC-109.** A gating assertion failure ends `failed` except the small overrun of
+      > calls given no timeout, which ends `xfailed` as `starved-instant-call`. The decision
+      > lives in `docs/decisions/working-rules/the-model-gates-its-close-count-only-where-one-caller-makes-it-exact-and-soaks-it-under-concurrency-on-request.md`.
+
 - [ ] `test_no_known_row_explains_shape_a` passes against the live `KNOWN`: `explain_run` returns
       `[]` for the Shape A corpus record and for the forced `fenced` record, so either ends
       `failed` whatever rows a clearing pull request adds. Planting
@@ -489,6 +513,10 @@ a soak, the red night is how the owner hears.
   - pytest exits non-zero, which it does on a new finding, a gating failure in a soak item, a
     wiring item failing, or a hang the guard kills;
   - the report's floor or a ceiling is broken.
+
+  > **Superseded in part by SPEC-109.** A small overrun of calls given no timeout in a soak item is an expected
+  > failure under its ceiling, not a gating failure that turns pytest red. The decision lives
+  > in `docs/decisions/working-rules/the-model-gates-its-close-count-only-where-one-caller-makes-it-exact-and-soaks-it-under-concurrency-on-request.md`.
 
   It is green when every red soak item is known and under its ceiling. A red scheduled run
   notifies the user who last changed the workflow's `cron` line, which is GitHub's rule for
@@ -673,6 +701,10 @@ Its *Do NOT build* lists:
 - a window drawn from the clock;
 - a queue that reads the soak from `main`'s head, clears a night by a time or a re-run, or lets a
   dispatch's or a pull request's run block it.
+
+> **Superseded in part by SPEC-109.** That *Do NOT build* now reads "a gating assertion other than SPEC-109's small
+> overrun excused as known; an overrun of a call with a timeout excused at all". The
+> decision lives in `docs/decisions/working-rules/the-model-gates-its-close-count-only-where-one-caller-makes-it-exact-and-soaks-it-under-concurrency-on-request.md`.
 
 The other sites that state the old behaviour are rewritten in place:
 - the model file's docstring (`test_invariants_model.py:83-93`), and the soak item's
@@ -872,6 +904,11 @@ answered that escalation.** This is his rule of 2026-11-17. The pull request:
 A finding no row can explain, such as a gating failure, is filed the same way. The next night is
 red again until its fix lands, and that fix is an ordinary pull request made while the queue is
 clear. A re-run cannot clear a night, and there is no acknowledgement command.
+
+> **Superseded in part by SPEC-109.** A small overrun of calls given no timeout is the known shape
+> `starved-instant-call` under its ceiling, and is not filed; a night over that ceiling, or an
+> overrun past the limit or of a call with a timeout, is filed with its `FILED_NIGHTS` entry
+> and no row change. The decision lives in `docs/decisions/working-rules/the-model-gates-its-close-count-only-where-one-caller-makes-it-exact-and-soaks-it-under-concurrency-on-request.md`.
 
 **Consequences, each stated in `PROTOCOL.md`:**
 - **Stale-lock reaping stops while the verdict blocks** (`queue.sh:199`, `main_green || return

@@ -20,7 +20,9 @@ filing runs these tests too; under :data:`NESTED` a test applies its edits but s
 session, which is what ends the recursion.
 
 Cost: one copy of the tracked tree and three nested sessions of these modules at ``-n 4``, each
-of which copies the tree again for this module's own nested tests: COST_MEASURED.
+of which copies the tree again for this module's own nested tests. Each scenario adds one nested
+session and a copy per nested test, so measure the module serially (``time poetry run pytest -n 0
+tests/test_soak_future_edits.py``) before adding a fourth, rather than trusting a figure here.
 """
 
 from __future__ import annotations

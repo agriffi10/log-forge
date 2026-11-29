@@ -2,8 +2,8 @@
 
 This is a **clearing file** (FR-006): a pull request that files a failed scheduled night of the
 model soak changes this file and ``docs/architecture.md`` and nothing else. So it holds only the
-data such a pull request must write: the ``KNOWN`` rows, each with its predicate, and
-``FILED_NIGHTS``. What matches a run against the rows lives in ``tests/soak_verdict.py`` and the
+data such a pull request must write: the ``KNOWN`` rows, each sink-kind row with its predicate
+and the overrun row with none (SPEC-109), and ``FILED_NIGHTS``. What matches a run against the rows lives in ``tests/soak_verdict.py`` and the
 ceilings in ``tests/soak_ceilings.py``, neither of which a clearing pull request may touch.
 
 A row names the bold lead of one bullet under ``### Open`` in ``docs/architecture.md`` §12, and a
@@ -65,8 +65,11 @@ class Known:
     Attributes:
       name: A short name, printed in the run's summary and recorded as ``soak_known``.
       item: The bold lead of a bullet under ``### Open`` in ``docs/architecture.md`` §12.
-      kind: The signature kind it explains: ``"repeat"`` or ``"late-write"``.
-      predicate: Whether one sink's events and close record have this shape.
+      kind: What it explains: a sink signature kind, ``"repeat"`` or ``"late-write"``, or
+        ``"overrun"``, a small overrun of the gating bound, which ``soak_verdict.explain_overrun``
+        alone reads (SPEC-109).
+      predicate: Whether one sink's events and close record have this shape; ``None`` for the
+        overrun kind, whose whole test lives in ``tests/soak_verdict.py``.
     """
 
     name: str
