@@ -1035,6 +1035,71 @@ def _machine() -> str:
     return f"load average {one:.1f} / {five:.1f} / {fifteen:.1f} on {os.cpu_count()} CPUs"
 
 
+class _OverBound(AssertionError):
+    """A run's calls over their bound: the first one's message, and every one of them.
+
+    SPEC-109 FR-001. Its message is the text :func:`_bounded` builds for the first over-bound call
+    in ledger order, and its ``__cause__`` is that call's ``Stalled`` or ``BoundExceeded``, so a
+    reader sees exactly what a bound failure said before. Only the soak item reads ``calls``, to
+    decide whether the overrun is the known starved-call shape; the type decides, never the text,
+    so a plain ``AssertionError`` that happens to read like a bound message is never an overrun.
+
+    Attributes:
+      calls: Every over-bound call, in ledger order.
+    """
+
+    def __init__(self, message: str, calls: tuple[Call, ...]) -> None:
+        """Keeps the first call's message and every over-bound call.
+
+        Args:
+          message: The bound's message for the first over-bound call.
+          calls: Every over-bound call, in ledger order.
+
+        Returns:
+          None.
+
+        Raises:
+          None.
+        """
+        super().__init__(message)
+        self.calls = calls
+
+
+def _check_bounds(calls: Sequence[Call], where: str) -> float:
+    """Every call's bound; the worst margin, or _OverBound naming the first over-bound call.
+
+    SPEC-109 FR-001. Every call is held by :func:`_bounded`, so the message and its chained
+    model failure are built exactly as a single bound failure builds them, and every call is read
+    rather than stopping at the first, so the soak can judge them all. The ``raise`` sits outside
+    every ``except``, so its only cause is the one named. An empty ``calls`` raises the
+    ``ValueError`` ``max`` raises, as the line this replaced did; a run's ledger always holds its
+    first ``configure`` and its final shutdown.
+
+    Args:
+      calls: The run's calls, in ledger order.
+      where: The run's picture, which ends each message.
+
+    Returns:
+      The worst ``elapsed - budget`` when no call is over its bound.
+
+    Raises:
+      _OverBound: When any call is over its bound.
+    """
+    margins: list[float] = []
+    over: list[Call] = []
+    first: AssertionError | None = None
+    for call in calls:
+        try:
+            margins.append(_bounded(call, where))
+        except AssertionError as exc:
+            if first is None:
+                first = exc
+            over.append(call)
+    if first is not None:
+        raise _OverBound(str(first), tuple(over)) from first.__cause__
+    return max(margins)
+
+
 _WRAPPED: tuple[tuple[object, str, str], ...] = (
     (_lifecycle._CloseRegistry, "arm", "_lifecycle._CloseRegistry.arm"),
     (_lifecycle._CloseRegistry, "take", "_lifecycle._CloseRegistry.take"),
@@ -1321,7 +1386,7 @@ def _interleaving(
         assert not overlapped, (
             f"invariant 5 (closed **once**, and a close in flight is waited for): {picture}"
         )
-        worst = max(_bounded(call, picture) for call in ledger.calls)
+        worst = _check_bounds(ledger.calls, picture)
     except AssertionError as exc:
         if soak is not None and soak.report:
             exc.add_note(soak.report)
@@ -1377,10 +1442,20 @@ def _soak_item(
 
     SPEC-099 FR-002. ``run`` is :func:`_interleaving` unless a test stands in for it. It runs
     inside :func:`_rerun_on_failure`, so any gating assertion it makes propagates as it is, with
-    its re-run note, and nothing below ever sees it: a gating failure is never excused as known.
-    Only after it returns is the soak's own verdict read, by :func:`_soak_verdict`, outside the
-    context manager, which would otherwise catch the expected failure as a ``pytest.fail``
-    exception and attach a re-run note to it.
+    its re-run note. Only after it returns is the soak's own verdict read, by
+    :func:`_soak_verdict`, outside the context manager, which would otherwise catch the expected
+    failure as a ``pytest.fail`` exception and attach a re-run note to it.
+
+    **The one gating failure read here** (SPEC-109 FR-001) is the bound's :class:`_OverBound`,
+    caught outside the context manager for the same reason. The bound is the gating ``try``
+    block's last assertion, so when it fails every other gating assertion has passed. It reads
+    as the known overrun shape only when ``soak_verdict.explain_overrun`` finds a row for its
+    calls (every one given no timeout and within ``EPSILON + OVERRUN_LIMIT``) and the close
+    count is clean or every finding of it is known; the item then ends as the same non-strict
+    expected failure a known close-count finding ends in, naming the close count's shapes and
+    then the overrun row. Anything else is re-raised with a bare ``raise``, the same object with
+    its notes. Every other gating failure is a plain ``AssertionError`` and is never excused as
+    known: the type decides, never the message.
 
     Args:
       seed: The item's seed.
@@ -1396,13 +1471,25 @@ def _soak_item(
       None.
 
     Raises:
-      AssertionError: For a gating failure, or a soak finding with no known shape.
+      AssertionError: For a gating failure other than a small overrun of calls given no timeout,
+        or a soak finding with no known shape.
     """
     record_property("model_tree", log_foundry.__file__)
     soak = _SoakRecord()
     interleave = _interleaving if run is None else run
-    with _rerun_on_failure(request, seed, concurrent=True, soak=True):
-        interleave(seed, form, monkeypatch, capfd, soak)
+    table = soak_known.KNOWN if known is None else known
+    try:
+        with _rerun_on_failure(request, seed, concurrent=True, soak=True):
+            interleave(seed, form, monkeypatch, capfd, soak)
+    except _OverBound as exc:
+        row = soak_verdict.explain_overrun(exc.calls, table)
+        shapes = soak_verdict.explain_run(soak.judged, table) if soak.report else []
+        if row is None or (soak.report and not shapes):
+            raise
+        named = [*shapes, row]
+        record_property(SOAK_KNOWN, ",".join(shape.name for shape in named))
+        tail = f"\n{soak.report}" if soak.report else ""
+        pytest.xfail(f"{soak_verdict.reason(named)}\n{exc}{tail}")
     _soak_verdict(soak, request, seed, record_property, known)
 
 
@@ -1681,6 +1768,64 @@ def test_a_bound_failure_names_the_machines_load() -> None:
     assert _bounded(Call("flush", 0, 2.0, 0.0, 2.5), "") == 0.5
 
 
+_LOAD = re.compile(r"load average [0-9.]+ / [0-9.]+ / [0-9.]+ on \d+ CPUs")
+
+
+def test_bounds_over_every_call_return_the_worst_margin() -> None:
+    """SPEC-109 FR-001: with no call over its bound, the worst margin is what the old line returned.
+
+    The margins are exact in binary, so the literal is the claim, and the comparison with
+    ``max(_bounded(...))`` is the old line's own answer over the same calls.
+    """
+    calls = [Call("flush", 0, 2.0, 0.0, 2.5), Call("info", 0, 0.0, 0.0, 0.25)]
+    assert _check_bounds(calls, "where=here") == 0.5
+    assert _check_bounds(calls, "where=here") == max(_bounded(c, "where=here") for c in calls)
+
+
+def test_an_over_bound_run_names_its_first_call_and_holds_every_one() -> None:
+    """SPEC-109 FR-001: the message is ``_bounded``'s for the first call over; ``calls`` holds all.
+
+    The load average is read when each message is built, so the clause is matched by its shape
+    rather than compared, and everything around it is compared exactly.
+    """
+    ok = Call("flush", 0, 2.0, 0.0, 2.5)
+    span = Call("span", 1, 0.0, 0.0, 1.2)
+    info = Call("info", 2, 0.0, 0.0, 1.6)
+    with pytest.raises(_OverBound) as caught:
+        _check_bounds([ok, span, info], "where=here")
+    assert caught.value.calls == (span, info), caught.value.calls
+    with pytest.raises(AssertionError) as single:
+        _bounded(span, "where=here")
+    text = str(caught.value)
+    assert _LOAD.search(text), text
+    assert _LOAD.sub("<load>", text) == _LOAD.sub("<load>", str(single.value)), text
+    assert "Stalled:span" in text and "1.200 s" in text and "1.600 s" not in text, text
+
+
+@pytest.mark.parametrize(
+    ("first", "cause", "signature"),
+    [
+        (Call("info", 0, 0.0, 0.0, 1.2), Stalled, "Stalled:info"),
+        (Call("flush", 0, 2.0, 0.0, 3.2), BoundExceeded, "BoundExceeded:flush"),
+    ],
+    ids=["zero-budget", "with-a-budget"],
+)
+def test_an_over_bound_run_chains_its_first_calls_failure(
+    first: Call, cause: type[Exception], signature: str
+) -> None:
+    """SPEC-109 FR-001: the failure's cause is the first over-bound call's own model failure.
+
+    ``_bounded`` chains a ``Stalled`` or ``BoundExceeded`` with ``from exc``, and the overrun
+    failure keeps that chain, naming the same call. ``EPSILON`` is still one second.
+    """
+    later = Call("span", 1, 0.0, 0.0, 1.3)
+    with pytest.raises(_OverBound) as caught:
+        _check_bounds([first, later], "where=here")
+    assert isinstance(caught.value.__cause__, cause), repr(caught.value.__cause__)
+    assert getattr(caught.value.__cause__, "signatures", ()) == (signature,)
+    assert EPSILON == 1.0
+
+
 def test_a_writers_arm_is_matched_to_its_sink() -> None:
     """SPEC-086 FR-003: inside the orphan path only that sink's arm is a writer's; in a build, any."""
     soak, mine, other = _SoakRecord(), object(), object()
@@ -1856,14 +2001,17 @@ def _ending(call: Callable[[], object]) -> tuple[str, BaseException | None]:
 
 
 @pytest.mark.parametrize("raises", [True, False], ids=["gating-failure", "no-gating-failure"])
-def test_a_gating_failure_in_a_soak_item_is_never_excused(
+def test_a_gating_failure_other_than_a_small_overrun_is_never_excused(
     raises: bool, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str]
 ) -> None:
     """SPEC-099 FR-002: a gating failure fails the soak item even when its findings are known.
 
     The stand-in leaves a record the known shapes explain. With no gating failure the item ends
     as an expected failure, which shows the record really is known; with one, the gating
-    ``AssertionError`` escapes as it was raised, and the soak's verdict is never read.
+    ``AssertionError`` escapes as it was raised, and the soak's verdict is never read. The one
+    exception is SPEC-109's small overrun of calls given no timeout, an ``_OverBound`` from the
+    bound, which :func:`test_an_overrun_soak_item_reads_known_only_in_its_shape` holds; a plain
+    ``AssertionError`` such as this one is never read as an overrun.
     """
     request: Any = _Request()
     recorded: list[tuple[str, object]] = []
@@ -1927,6 +2075,343 @@ def test_a_known_soak_item_is_an_expected_failure_and_anything_else_fails(
     else:
         assert says in str(raised), raised
         assert recorded == [], recorded
+
+
+_FIXTURE_OVERRUN = Known("fixture-overrun", "A fixture timing lead", "overrun")
+"""A fixed overrun row: the corpus is about the overrun verdict, not the live row a filing edits."""
+
+_FIXTURE_OVERRUN_TABLE = (*_FIXTURE_KNOWN, _FIXTURE_OVERRUN)
+"""The fixture late-write row and the fixture overrun row, in that order (SPEC-109 FR-004)."""
+
+_OVERRUN_ROW_REASON = "fixture-overrun (§12: A fixture timing lead)"
+_BOUND_PREFIX = f"invariant 3 (within its timeout plus {EPSILON:.1f} s): "
+_BOUND_TEXT = "<the text _bounded builds for an info call of budget 0.0 at 1.2 s>"
+"""A placeholder the plain bound-text row replaces with the real message when it runs."""
+
+
+def _instant(name: str, budget: float, elapsed: float) -> Call:
+    """Returns one call that began at 0.0 and took ``elapsed`` seconds.
+
+    Starting at 0.0 keeps ``ended - began`` exact, so the inclusive 1.5 s edge is exact too.
+
+    Args:
+      name: The operation.
+      budget: Its timeout, 0.0 for none.
+      elapsed: How long it took.
+
+    Returns:
+      The call.
+
+    Raises:
+      None.
+    """
+    return Call(name, 0, budget, 0.0, elapsed)
+
+
+def _overrun_stand_in(
+    judged: list[tuple[list[SinkEvent], Closes]],
+    calls: list[Call],
+    plain: str | None,
+    kept: list[AssertionError],
+) -> Any:
+    """Returns a stand-in for :func:`_interleaving` that fails the way the bound would.
+
+    It leaves a judged soak record behind, then builds the failure: a plain ``AssertionError``
+    with ``plain`` as its text, or the ``_OverBound`` that :func:`_check_bounds` raises over
+    ``calls``. It adds the soak's report as a note when the report is not empty, because
+    ``_interleaving``'s ``except AssertionError`` is what adds that note and a stand-in never
+    runs it, keeps the failure in ``kept`` and raises it. With ``plain`` unset and no call over
+    its bound it returns, as a passing run does.
+
+    Args:
+      judged: The snapshot it leaves in ``soak.judged``; the report is empty when this is.
+      calls: The calls ``_check_bounds`` judges.
+      plain: A plain ``AssertionError``'s text, or ``None`` for the bound's own failure.
+      kept: Where the raised object is kept, so the test can ask for it by identity.
+
+    Returns:
+      The stand-in.
+
+    Raises:
+      None.
+    """
+
+    def run(_seed: int, _form: str, _mp: object, _capfd: object, soak: _SoakRecord) -> None:
+        soak.judged = judged
+        soak.report = (
+            "soak emit seed=7: invariant 5 broke on 1 of 1 sinks (a stand-in)" if judged else ""
+        )
+        failure: AssertionError
+        if plain is not None:
+            failure = AssertionError(plain)
+        else:
+            try:
+                _check_bounds(calls, "where=stand-in")
+            except _OverBound as over:
+                failure = over
+            else:
+                return
+        if soak.report:
+            failure.add_note(soak.report)
+        kept.append(failure)
+        raise failure
+
+    return run
+
+
+@pytest.mark.parametrize(
+    ("judged", "calls", "plain", "ends", "says", "named"),
+    [
+        (
+            [],
+            [_instant("info", 0.0, 1.2)],
+            None,
+            "xfail",
+            [f"known soak finding: {_OVERRUN_ROW_REASON}"],
+            "fixture-overrun",
+        ),
+        (
+            [],
+            [_instant("info", 0.0, 1.5)],
+            None,
+            "xfail",
+            [f"known soak finding: {_OVERRUN_ROW_REASON}"],
+            "fixture-overrun",
+        ),
+        ([], [_instant("info", 0.0, 1.501)], None, "fail", ["Stalled:info", "1.501 s"], None),
+        ([], [_instant("info", 0.0, 2.0)], None, "fail", ["Stalled:info", "2.000 s"], None),
+        ([], [_instant("flush", 0.2, 1.3)], None, "fail", ["BoundExceeded:flush"], None),
+        (
+            [],
+            [_instant("span", 0.0, 1.2), _instant("info", 0.0, 1.6)],
+            None,
+            "fail",
+            ["Stalled:span", "1.200 s"],
+            None,
+        ),
+        (
+            [_KNOWN_SINK],
+            [_instant("info", 0.0, 1.2)],
+            None,
+            "xfail",
+            [
+                f"known soak finding: fixture-late-write (§12: A fixture lead); {_OVERRUN_ROW_REASON}"
+            ],
+            "fixture-late-write,fixture-overrun",
+        ),
+        ([_NEW_SINK], [_instant("info", 0.0, 1.2)], None, "fail", ["Stalled:info"], None),
+        ([_UNTAKEN_SINK], [_instant("info", 0.0, 1.2)], None, "fail", ["Stalled:info"], None),
+        ([_KNOWN_SINK], [], _GATING, "fail", [_GATING], None),
+        ([_KNOWN_SINK], [], _BOUND_TEXT, "fail", [_BOUND_TEXT], None),
+        ([], [_instant("info", 0.0, 0.2)], None, "clean", [], None),
+    ],
+    ids=[
+        "budget-0-at-1.2s",
+        "budget-0-at-exactly-1.5s",
+        "budget-0-at-1.501s",
+        "closer-grace-at-2.0s",
+        "budget-0.2-at-1.3s",
+        "two-calls-one-outside",
+        "beside-a-known-finding",
+        "beside-an-unknown-finding",
+        "beside-an-untaken-sink",
+        "plain-gating-text",
+        "plain-assertion-with-a-bound-message",
+        "nothing-over-and-clean",
+    ],
+)
+def test_an_overrun_soak_item_reads_known_only_in_its_shape(
+    judged: list[tuple[list[SinkEvent], Closes]],
+    calls: list[Call],
+    plain: str | None,
+    ends: str,
+    says: list[str],
+    named: str | None,
+    monkeypatch: pytest.MonkeyPatch,
+    capfd: pytest.CaptureFixture[str],
+) -> None:
+    """SPEC-109 FR-004: a bound failure reads as the known overrun only in its exact shape.
+
+    Every call over the bound must have been given no timeout and returned within 1.5 s, and the
+    close count must be clean or all known; then the item is an expected failure whose reason
+    names the close count's shapes and then the overrun row, once each, followed by the bound's
+    message. Anything else fails with what the stand-in raised, the same object, carrying its
+    re-run note: a re-raise that built a new exception would lose the identity and the notes. A
+    plain ``AssertionError`` never reads as an overrun, even one whose text is a bound message,
+    because the type decides. The finite-budget row is 0.1 s past its bound and under 1.5 s, so
+    only the budget test fails it. Judged against fixed rows, never the live ``KNOWN``.
+    """
+    if plain == _BOUND_TEXT:
+        with pytest.raises(AssertionError) as bound:
+            _bounded(_instant("info", 0.0, 1.2), "where=stand-in")
+        plain = str(bound.value)
+    request: Any = _Request()
+    recorded: list[tuple[str, object]] = []
+
+    def record(name: str, value: object) -> None:
+        recorded.append((name, value))
+
+    kept: list[AssertionError] = []
+    run = _overrun_stand_in(judged, calls, plain, kept)
+    ending, raised = _ending(
+        lambda: _soak_item(
+            7, "emit", monkeypatch, capfd, request, record, run, _FIXTURE_OVERRUN_TABLE
+        )
+    )
+    assert ending == ends, f"ended {ending}, wanted {ends}: {raised}"
+    known = [value for name, value in recorded if name == SOAK_KNOWN]
+    if ends == "clean":
+        assert known == [] and kept == [], (recorded, kept)
+        return
+    text = str(raised)
+    if ends == "xfail":
+        first, *rest = text.split("\n")
+        assert first == says[0], text
+        assert all(first.count(name) == 1 for name in str(named).split(",")), text
+        assert rest and rest[0].startswith(f"{_BOUND_PREFIX}Stalled:info"), text
+        if judged:
+            assert text.index(_BOUND_PREFIX) < text.index("(a stand-in)"), text
+        assert known == [named], recorded
+        return
+    assert raised is kept[0], (raised, kept)
+    notes = "\n".join(getattr(raised, "__notes__", []))
+    assert "Re-run it alone:" in notes, notes
+    assert known == [], recorded
+    if plain is not None:
+        assert text == plain, text
+        return
+    assert text.startswith(_BOUND_PREFIX), text
+    assert all(part in text for part in says), text
+    if len(calls) == 2:
+        assert "1.600 s" not in text, text
+        assert [call.name for call in getattr(raised, "calls", ())] == ["span", "info"], raised
+    if judged:
+        assert "(a stand-in)" in notes, notes
+
+
+def _always(_events: Sequence[SinkEvent], _closes: Closes) -> bool:
+    """A predicate that holds for every sink, so no close-count finding decides the planted item.
+
+    Args:
+      _events: One sink's events.
+      _closes: Its close record.
+
+    Returns:
+      True.
+
+    Raises:
+      None.
+    """
+    return True
+
+
+_PLANTED_TABLE = (
+    Known("fixture-repeat", "A fixture lead", "repeat", _always),
+    Known("fixture-any-late-write", "A fixture lead", "late-write", _always),
+    _FIXTURE_OVERRUN,
+)
+"""The planted stall's table: every sink finding known, so only the bound decides its item."""
+
+PLANT_SEED = 1
+"""An odd seed, so no ``shutdown()`` runs mid-run, whose draw makes orphan ``info()`` calls."""
+
+
+@pytest.mark.parametrize(
+    ("held", "soaked"),
+    [(2.5, True), (1.1, True), (1.1, False)],
+    ids=["soak-held-2.5s", "soak-held-1.1s", "gating-held-1.1s"],
+)
+def test_a_planted_stall_meets_the_overrun_verdict(
+    held: float,
+    soaked: bool,
+    monkeypatch: pytest.MonkeyPatch,
+    capfd: pytest.CaptureFixture[str],
+) -> None:
+    """SPEC-109 FR-004: a real stall planted in a real run meets the overrun verdict as it should.
+
+    The plant wraps ``log_foundry.api._note_orphan_emit``, the private function every orphan
+    ``info()`` runs through, and holds its first call on a timed wait before calling through.
+    ``api._log`` holds no library lock there, so the run cannot hang. In a passing model run
+    every call through it is an orphan ``info()``: a log in an abandoned span also runs through
+    it, but a span is abandoned only when opening or closing it raises, which the gating
+    ``in_span_lost == 0`` rules out. The soak's own wrapper reads the name when it installs, so
+    it wraps the plant rather than replacing it.
+
+    Held 2.5 s, the call is past the 1.5 s limit at any load, and the item fails naming
+    ``Stalled:``. That rests on the first over-bound call in ledger order having no timeout: the
+    ledger records calls as they complete, and a call with a budget would have to run more than
+    1.0 s past it to come first, which no measurement has shown. Held 1.1 s, the call is always
+    over the bound and whether starvation keeps it within 1.5 s is the runner's, so the case
+    reads what the spy recorded and asserts the ending that follows from it, by its reason. On
+    the gating path the failure is the bound's own at any load. Each run asserts the plant held
+    exactly once. Not in ``SPEC_099_TESTS``: it reads no live content, and it costs a few seconds.
+    """
+    holds: list[int] = []
+    lock = threading.Lock()
+    real_note = log_foundry.api._note_orphan_emit
+
+    def plant(sink: Any) -> None:
+        with lock:
+            first = not holds
+            if first:
+                holds.append(threading.get_ident())
+        if first:
+            threading.Event().wait(held)
+        real_note(sink)
+
+    monkeypatch.setattr(log_foundry.api, "_note_orphan_emit", plant)
+    if not soaked:
+        with pytest.raises(_OverBound) as caught:
+            _interleaving(PLANT_SEED, "emit", monkeypatch, capfd, None)
+        assert len(holds) == 1, holds
+        over = caught.value.calls
+        assert any(c.name == "info" and c.ended - c.began >= held for c in over), over
+        with pytest.raises(AssertionError) as single:
+            _bounded(over[0], "")
+        text = str(caught.value)
+        prefix = str(single.value).split("; load average", 1)[0]
+        assert text.split("; load average", 1)[0] == prefix, text
+        assert re.search(rf"; {_LOAD.pattern} seed={PLANT_SEED} ", text), text
+        assert EPSILON == 1.0
+        return
+    seen: list[tuple[Call, ...]] = []
+    real_explain = soak_verdict.explain_overrun
+
+    def spy(over_bound: Sequence[Call], known: Sequence[Known] = soak_known.KNOWN) -> Known | None:
+        seen.append(tuple(over_bound))
+        return real_explain(over_bound, known)
+
+    monkeypatch.setattr(soak_verdict, "explain_overrun", spy)
+    request: Any = _Request()
+    recorded: list[tuple[str, object]] = []
+
+    def record(name: str, value: object) -> None:
+        recorded.append((name, value))
+
+    ending, raised = _ending(
+        lambda: _soak_item(
+            PLANT_SEED, "emit", monkeypatch, capfd, request, record, None, _PLANTED_TABLE
+        )
+    )
+    assert len(holds) == 1, holds
+    assert len(seen) == 1, (ending, raised, seen)
+    calls = seen[0]
+    assert any(c.name == "info" and c.ended - c.began >= held for c in calls), calls
+    text = str(raised)
+    known = [value for name, value in recorded if name == SOAK_KNOWN]
+    limit = EPSILON + soak_verdict.OVERRUN_LIMIT
+    small = all(c.budget == 0.0 and c.ended - c.began <= limit for c in calls)
+    if not small:
+        assert ending == "fail", f"ended {ending}: {raised}"
+        assert isinstance(raised, _OverBound), repr(raised)
+        assert text.startswith(_BOUND_PREFIX), text
+        if held > limit:
+            assert text.startswith(f"{_BOUND_PREFIX}Stalled:"), text
+        assert known == [], recorded
+    else:
+        assert ending == "xfail", f"ended {ending}: {raised}"
+        assert _OVERRUN_ROW_REASON in text.split("\n", 1)[0], text
+        assert len(known) == 1 and str(known[0]).endswith("fixture-overrun"), recorded
 
 
 # -- the sequential driver (SPEC-077 FR-004) ----------------------------------------------------

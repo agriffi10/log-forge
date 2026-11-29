@@ -624,6 +624,16 @@ _FIXTURE_KNOWN = (Known(_SHAPE, "A fixture lead", "late-write", lambda _events, 
 """A fixed known table and ceiling for the report's corpus, which is about the report, not the
 live rows: a clearing pull request's new row, or a spec closing an item, changes none of it."""
 
+_FIXTURE_REPORT_ROWS = (
+    *_FIXTURE_KNOWN,
+    Known("fixture-overrun", "A fixture timing lead", "overrun"),
+)
+"""The report corpus's rows: the fixture late-write row and a fixture overrun row (SPEC-109).
+
+Kept apart from ``_FIXTURE_KNOWN``, which the open-item check's own corpus reads, so adding the
+overrun row moves nothing there. The overrun row reads the unmeasured 3 from the fixture ceiling.
+"""
+
 
 def _fixture_ceiling(name: str) -> int:
     """The fixture rows' ceilings: 4 for the fixture row, the unmeasured 3 for anything else.
@@ -755,6 +765,29 @@ _ITEMS_FOR_CEILING = 3 * ((_CEILING + 1) // 3 + 2)
         ),
         ([_known(f"{_SHAPE},{_SHAPE}")] + [""] * 5, "0-1", None, 0, f"1 x {_SHAPE}, ceiling"),
         ([_known("no-such-shape")] + [""] * 5, "0-1", None, 1, "no-such-shape names no row"),
+        (
+            [
+                (
+                    '<skipped type="pytest.xfail" message="known soak finding: fixture-overrun '
+                    '(§12: x)">r</skipped>'
+                )
+            ]
+            + [""] * 5,
+            "0-1",
+            None,
+            1,
+            "1 soak items were skipped",
+        ),
+        (
+            [_known(f"{_SHAPE},fixture-overrun")] + [""] * 5,
+            "0-1",
+            None,
+            0,
+            (
+                f"1 x {_SHAPE}, ceiling {_CEILING}: A fixture lead\n"
+                "- 1 x fixture-overrun, ceiling 3: A fixture timing lead"
+            ),
+        ),
     ],
     ids=[
         "clean",
@@ -771,6 +804,8 @@ _ITEMS_FOR_CEILING = 3 * ((_CEILING + 1) // 3 + 2)
         "at-the-ceiling",
         "one-item-one-shape-on-two-sinks",
         "a-known-item-naming-no-row",
+        "overrun-xfail-without-the-property",
+        "one-item-two-rows",
     ],
 )
 def test_the_report(
@@ -789,7 +824,53 @@ def test_the_report(
     """
     xml = tmp_path / "soak.xml"
     xml.write_text(_xml(bodies, wiring), encoding="utf-8")
-    text, got = report_mod.report(xml, seeds, _FIXTURE_KNOWN, _fixture_ceiling)
+    text, got = report_mod.report(xml, seeds, _FIXTURE_REPORT_ROWS, _fixture_ceiling)
+    assert got == status, text
+    assert says in text, text
+
+
+LIVE_OVERRUN = "starved-instant-call"
+"""The live overrun row whose ceiling the report is held to (SPEC-109 FR-003)."""
+
+
+def _overrun_item() -> str:
+    """A soak item's body that the live overrun row explains: its property and its reason.
+
+    Returns:
+      The body.
+
+    Raises:
+      None.
+    """
+    return (
+        f'<properties><property name="soak_known" value="{LIVE_OVERRUN}"/></properties>'
+        f'<skipped type="pytest.xfail" message="known soak finding: {LIVE_OVERRUN} (§12: x)">'
+        "r</skipped>"
+    )
+
+
+@pytest.mark.parametrize(
+    ("known_items", "status", "says"),
+    [
+        (2, 0, f"2 x {LIVE_OVERRUN}, ceiling 2"),
+        (3, 1, f"Ceiling broken:** {LIVE_OVERRUN} held 3 items, ceiling 2"),
+    ],
+    ids=["two-items-at-the-ceiling", "three-items-over-it"],
+)
+def test_the_report_holds_the_overrun_row_to_its_ceiling(
+    tmp_path: pathlib.Path, known_items: int, status: int, says: str
+) -> None:
+    """SPEC-109 FR-003: over the live rows and ceilings, the overrun row's ceiling is 2 items.
+
+    Live content: the row is looked up by name, and the test fails, rather than erroring, when it
+    is gone, so the change that ends the excuse removes this test with the row. One seed is three
+    soak items; the report counts a shape once per item.
+    """
+    if LIVE_OVERRUN not in {row.name for row in soak_known.KNOWN}:
+        pytest.fail(f"the live row {LIVE_OVERRUN!r} is gone: remove this test with it")
+    xml = tmp_path / "soak.xml"
+    xml.write_text(_xml([_overrun_item()] * known_items + [""] * (3 - known_items)), "utf-8")
+    text, got = report_mod.report(xml, "0-0")
     assert got == status, text
     assert says in text, text
 

@@ -72,7 +72,9 @@ class Known:
     name: str
     item: str
     kind: str
-    predicate: Callable[[Sequence[SinkEvent], Closes], bool] = field(compare=False)
+    predicate: Callable[[Sequence[SinkEvent], Closes], bool] | None = field(
+        default=None, compare=False
+    )
 
 
 def orphan_late_write(events: Sequence[SinkEvent], closes: Closes) -> bool:
@@ -143,7 +145,13 @@ ORPHAN_LATE_WRITE = Known(
     orphan_late_write,
 )
 
-KNOWN: tuple[Known, ...] = (ORPHAN_LATE_WRITE,)
+STARVED_INSTANT_CALL = Known(
+    "starved-instant-call",
+    "Two timing tests fail `test (py3.12)` on a loaded 4-CPU runner",
+    "overrun",
+)
+
+KNOWN: tuple[Known, ...] = (ORPHAN_LATE_WRITE, STARVED_INSTANT_CALL)
 """Every known shape. A row whose item has left ``### Open`` fails the default suite."""
 
 FILED_NIGHTS: dict[str, str] = {

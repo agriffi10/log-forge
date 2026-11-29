@@ -31,6 +31,7 @@ import soak_verdict
 from log_foundry import _lifecycle
 from model_oracles import (
     Arm,
+    Call,
     Close,
     Closes,
     Note,
@@ -246,6 +247,130 @@ def test_a_reason_names_each_shape_once() -> None:
     row = FIXTURE_ROW
     text = soak_verdict.reason([row, row])
     assert text == f"known soak finding: {row.name} (§12: {row.item})", text
+
+
+FIXTURE_ROW_ANY = Known(
+    "fixture-any-late-write", "A fixture lead", "late-write", lambda _e, _c: True
+)
+"""A late-write row whose predicate holds for every sink: an overrun must still not read it."""
+
+
+LIVE_OVERRUN = "starved-instant-call"
+"""The live overrun row :func:`test_the_overrun_row_is_live` holds (SPEC-109 FR-002)."""
+
+
+def test_the_overrun_row_is_live() -> None:
+    """SPEC-109 FR-002: the live overrun row is of its kind, carries no predicate, names open §12.
+
+    Live content: looked up by name at test time, so the change that ends the excuse removes this
+    test with the row, and the change that closes the timing item moves the row's lead.
+    """
+    row = _live_row(LIVE_OVERRUN)
+    assert row.kind == soak_verdict.OVERRUN == "overrun", row
+    assert row.predicate is None, row
+    assert " ".join(row.item.split()) in open_item_leads(), row.item
+
+
+def test_the_overrun_test_lives_outside_the_clearing_file() -> None:
+    """SPEC-109 FR-002: the clearing file holds no overrun constant or function; the verdict does.
+
+    Read from ``tests/soak_known.py``'s AST, never from its live rows: no top-level assignment of
+    a number, no top-level name naming an overrun or a limit, and no top-level function naming
+    an overrun or a starved call. The instrument finds what an author would name for the
+    overrun; it cannot read intent, and a predicate a clearing pull request adds for a sink row
+    is not its business. The budget, the size and the limit are in ``tests/soak_verdict.py``.
+    """
+    tree = ast.parse((_ROOT / "tests" / "soak_known.py").read_text(encoding="utf-8"))
+    found: list[str] = []
+    for node in tree.body:
+        if isinstance(node, (ast.Assign, ast.AnnAssign)):
+            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+            names = [t.id for t in targets if isinstance(t, ast.Name)]
+            value = node.value
+            if isinstance(value, ast.Constant) and isinstance(value.value, (int, float)):
+                found.append(f"a numeric constant: {names}")
+            found.extend(f"an overrun name: {n}" for n in names if re.search("OVERRUN|LIMIT", n))
+        elif isinstance(node, ast.FunctionDef) and re.search("overrun|starved", node.name):
+            found.append(f"an overrun function: {node.name}")
+    assert found == [], found
+    assert soak_verdict.OVERRUN_LIMIT == 0.5
+    assert soak_verdict.OVERRUN == "overrun"
+
+
+OVERRUN_ROW = Known("fixture-overrun", "A fixture lead", "overrun")
+"""A fixed overrun row, so the reading's corpus does not depend on the live row."""
+
+
+def _took(name: str, budget: float, elapsed: float) -> Call:
+    """Returns a call that began at 0.0 and took ``elapsed`` seconds, exact at the 1.5 s edge.
+
+    Args:
+      name: The operation.
+      budget: Its timeout, 0.0 for none.
+      elapsed: How long it took.
+
+    Returns:
+      The call.
+
+    Raises:
+      None.
+    """
+    return Call(name, 0, budget, 0.0, elapsed)
+
+
+@pytest.mark.parametrize(
+    ("calls", "known", "expected"),
+    [
+        ((_took("info", 0.0, 1.2),), (OVERRUN_ROW,), OVERRUN_ROW),
+        ((_took("info", 0.0, 1.5),), (OVERRUN_ROW,), OVERRUN_ROW),
+        ((_took("info", 0.0, 1.501),), (OVERRUN_ROW,), None),
+        ((_took("flush", 0.2, 1.3),), (OVERRUN_ROW,), None),
+        ((), (OVERRUN_ROW,), None),
+        ((_took("info", 0.0, 1.2),), (), None),
+        ((_took("info", 0.0, 1.2),), (FIXTURE_ROW_ANY,), None),
+        ((_took("info", 0.0, 1.2), _took("info", 0.0, 1.6)), (OVERRUN_ROW,), None),
+    ],
+    ids=[
+        "budget-0-at-1.2s",
+        "budget-0-at-exactly-1.5s",
+        "budget-0-at-1.501s",
+        "budget-0.2-at-1.3s",
+        "no-calls",
+        "no-overrun-row",
+        "late-write-only-table",
+        "two-calls-one-outside",
+    ],
+)
+def test_an_overrun_is_explained_only_by_its_test(
+    calls: tuple[Call, ...], known: tuple[Known, ...], expected: Known | None
+) -> None:
+    """SPEC-109 FR-002: only every call of no timeout within 1.5 s reads as the overrun row.
+
+    Each row passes its table explicitly, never the default. The 0.2 s budget is 0.1 s past its
+    bound and under 1.5 s, so only the budget test refuses it. A table with only a late-write
+    row whose predicate holds for everything explains nothing: the row is found by its kind, and
+    its predicate is never read. Compared by identity, since ``Known`` compares without its
+    predicate.
+    """
+    got = soak_verdict.explain_overrun(calls, known)
+    assert got is expected, (got, expected)
+
+
+def test_a_sink_signature_never_reads_an_overrun_row() -> None:
+    """SPEC-109 FR-002: a sink's late write is never explained by an overrun row, nor its predicate.
+
+    The overrun row's predicate is ``None``, which raises ``TypeError`` if called, so returning
+    ``[]`` without raising is the proof that it was never called.
+    """
+    assert (
+        soak_verdict.explain(["CloseBroken:late-write@1"], ORPHAN_LATE, LATE, (OVERRUN_ROW,)) == []
+    )
+
+
+def test_a_sink_row_with_no_predicate_explains_nothing() -> None:
+    """SPEC-109 FR-002: a late-write row with no predicate explains nothing, and does not raise."""
+    row = Known("x", "A fixture lead", "late-write")
+    assert soak_verdict.explain(["CloseBroken:late-write@1"], ORPHAN_LATE, LATE, (row,)) == []
 
 
 def _swap_predicate(events: Sequence[SinkEvent], closes: Closes) -> bool:

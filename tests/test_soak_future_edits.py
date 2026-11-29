@@ -1,12 +1,16 @@
-"""SPEC-099: the edits the soak's own process will make cannot break SPEC-099's tests.
+"""SPEC-099 and SPEC-109: the edits the soak's own process will make cannot break their tests.
 
-Two edits are certain to come. A **clearing pull request** files a failed night: it may change only
-``tests/soak_known.py`` and ``docs/architecture.md``, so if any SPEC-099 test judged the machinery
-against the live table, or matched the clearing file's literal text, the filing would fail CI and
-the PR queue, which waits for that very filing, would never clear. And the spec that **closes the
-orphan late-write item** strikes it, moves it under ``### Resolved`` and removes its row and
-ceiling, which should cost only the tests whose job is that row. Each edit is applied to a copy of
-the tracked tree, and SPEC-099's test modules are run against the copy in a subprocess.
+Three edits are certain to come. A **clearing pull request** files a failed night: it may change
+only ``tests/soak_known.py`` and ``docs/architecture.md``, so if any of these tests judged the
+machinery against the live table, or matched the clearing file's literal text, the filing would
+fail CI and the PR queue, which waits for that very filing, would never clear. The spec that
+**closes the orphan late-write item** strikes it, moves it under ``### Resolved`` and removes its
+row and ceiling, which should cost only the tests whose job is that row. And the change that
+**closes the timing item's gating half** (SPEC-109 FR-002) strikes that item too, but files the
+soak half as an open item of its own and moves the ``starved-instant-call`` row's lead there,
+keeping the row and its ceiling, because the soak's starvation is a standing condition; that
+should cost nothing but the test whose job is the live timing item. Each edit is applied to a copy
+of the tracked tree, and the tests are run against the copy in a subprocess.
 
 Every edit here locates its target structurally, the dict and the tuple through the AST, so it
 applies to a tree that already carries filings and rows as well as to today's, and every edit
@@ -15,9 +19,8 @@ the nested run includes this module, behind :data:`NESTED`, so a copy that alrea
 filing runs these tests too; under :data:`NESTED` a test applies its edits but starts no further
 session, which is what ends the recursion.
 
-Cost: one copy of the tracked tree and two nested sessions of SPEC-099's modules at ``-n 4``, each
-of which copies the tree again for this module's own nested tests: about half a minute in all on a
-10-core machine.
+Cost: one copy of the tracked tree and three nested sessions of these modules at ``-n 4``, each
+of which copies the tree again for this module's own nested tests: COST_MEASURED.
 """
 
 from __future__ import annotations
@@ -44,10 +47,15 @@ SPEC_099_TESTS = (
     "tests/test_model_oracles.py::test_the_unowed_repeat_rule",
     "tests/test_invariants_model.py::test_the_soak_is_wired",
     "tests/test_invariants_model.py::test_the_soak_records_the_worker_path",
-    "tests/test_invariants_model.py::test_a_gating_failure_in_a_soak_item_is_never_excused",
+    "tests/test_invariants_model.py::test_a_gating_failure_other_than_a_small_overrun_is_never_excused",
     "tests/test_invariants_model.py::test_a_known_soak_item_is_an_expected_failure_and_anything_else_fails",
+    "tests/test_invariants_model.py::test_an_overrun_soak_item_reads_known_only_in_its_shape",
 )
-"""SPEC-099's test modules and items, this one included behind :data:`NESTED`."""
+"""SPEC-099's and SPEC-109's test modules and items, this one included behind :data:`NESTED`.
+
+The planted stall (``test_a_planted_stall_meets_the_overrun_verdict``) stays out, to bound the
+nested runs' cost: it reads no live content, so no edit here can change its outcome.
+"""
 
 ORPHAN_LEAD = "- **An orphan log that passed its owed check before a `shutdown()` took its sink"
 """How the orphan late-write item's bullet starts while it is open."""
@@ -70,6 +78,18 @@ wrappers and reads the record it makes against the live row, so it goes with the
 is this module's closing test, whose job is the live orphan item, and which in a tree where that
 item is already closed reports so rather than closing it twice.
 """
+
+TIMING_LEAD = "- **Two timing tests fail `test (py3.12)` on a loaded 4-CPU runner**"
+"""How the timing item's bullet starts while it is open (SPEC-109)."""
+
+SPLIT_TEST = "tests/test_soak_future_edits.py::test_splitting_the_timing_item_keeps_the_row_open"
+"""This module's test whose job is the live timing item: closing that item fails it alone."""
+
+SOAK_HALF_LEAD = (
+    "A call given no timeout overruns its bound a little in the nightly soak, whose own load "
+    "keeps the runner busy"
+)
+"""The lead the split files the soak half under: a fixture, not the item's real wording."""
 
 FILINGS = (
     (
@@ -291,6 +311,65 @@ def closing_edit(root: pathlib.Path) -> None:
     ceilings.write_text("".join(kept), encoding="utf-8")
 
 
+def split_edit(root: pathlib.Path) -> None:
+    """Applies the timing item's closure: struck and resolved, its soak half filed open, row kept.
+
+    SPEC-109 FR-002. The timing bullet is struck and moved under ``### Resolved``, a new bullet
+    for the soak half goes under ``### Open``, and the ``starved-instant-call`` row's lead moves to
+    it. The row is found through the AST, as the one top-level ``Known(...)`` whose first argument
+    names it, so the edit applies whatever other rows the tree has gathered; its ceiling is kept.
+    Each step asserts it changed something.
+
+    Args:
+      root: A copy of the tree.
+
+    Returns:
+      None.
+
+    Raises:
+      None.
+    """
+    architecture = root / "docs" / "architecture.md"
+    text = architecture.read_text(encoding="utf-8")
+    assert text.count(TIMING_LEAD) == 1, "the timing item is not open here"
+    start = text.index(TIMING_LEAD)
+    end = text.index("\n- ", start + 1)
+    bullet = "- ~~**" + text[start + len("- **") : end].replace("**", "**~~", 1)
+    moved = (text[:start] + text[end + 1 :]).replace(
+        "\n### Resolved\n", "\n### Resolved\n\n" + bullet + "\n", 1
+    )
+    assert moved != text and moved.count(TIMING_LEAD) == 0
+    assert moved.count("\n### Open\n") == 1
+    filed = moved.replace(
+        "\n### Open\n", f"\n### Open\n\n- **{SOAK_HALF_LEAD}** (split from the timing item).\n"
+    )
+    assert filed != moved
+    architecture.write_text(filed, encoding="utf-8")
+    known = root / "tests" / "soak_known.py"
+    source = known.read_text(encoding="utf-8")
+    rows = [
+        node
+        for node in ast.parse(source).body
+        if isinstance(node, ast.Assign)
+        and isinstance(node.value, ast.Call)
+        and isinstance(node.value.func, ast.Name)
+        and node.value.func.id == "Known"
+        and len(node.value.args) > 1
+        and isinstance(node.value.args[0], ast.Constant)
+        and node.value.args[0].value == "starved-instant-call"
+    ]
+    assert len(rows) == 1, "no single starved-instant-call row"
+    row = rows[0]
+    assert isinstance(row.value, ast.Call)
+    statement = ast.get_source_segment(source, row)
+    lead = ast.get_source_segment(source, row.value.args[1])
+    assert statement and lead and statement.count(lead) == 1, (statement, lead)
+    source = _replace_statement(source, row, statement.replace(lead, repr(SOAK_HALF_LEAD)))
+    known.write_text(source, encoding="utf-8")
+    ceilings = (root / "tests" / "soak_ceilings.py").read_text(encoding="utf-8")
+    assert re.search(r'^\s*"starved-instant-call":', ceilings, re.MULTILINE), "the ceiling went"
+
+
 def _run(root: pathlib.Path) -> tuple[int, set[str], str]:
     """Runs SPEC-099's tests in a copy of the tree, this module among them behind :data:`NESTED`.
 
@@ -371,7 +450,7 @@ def test_a_clearing_pull_request_passes_spec_099s_tests(
     if os.environ.get(NESTED):
         return
     status, failed, tail = _run(root)
-    expected = set() if _orphan_open(tree_copy) else set(LIVE_CONTENT_TESTS)
+    expected = _closed_costs(tree_copy)
     assert (status, failed) == (1 if expected else 0, expected), (sorted(failed ^ expected), tail)
 
 
@@ -393,6 +472,42 @@ def _orphan_open(root: pathlib.Path) -> bool:
     return ORPHAN_LEAD in (root / "docs" / "architecture.md").read_text(encoding="utf-8")
 
 
+def _timing_open(root: pathlib.Path) -> bool:
+    """Returns whether the timing item is still open in a tree.
+
+    Args:
+      root: A tree.
+
+    Returns:
+      Whether its bullet still opens with its unstruck lead.
+
+    Raises:
+      None.
+    """
+    return TIMING_LEAD in (root / "docs" / "architecture.md").read_text(encoding="utf-8")
+
+
+def _closed_costs(root: pathlib.Path) -> set[str]:
+    """Returns the tests already failing in a tree for being about a live item it has closed.
+
+    The union, over every item already closed in the tree, of what closing it fails:
+    :data:`LIVE_CONTENT_TESTS` for the orphan item, and :data:`SPLIT_TEST` alone for the timing
+    item. Every scenario here expects these on top of its own, so a tree that has closed one item
+    still tells each scenario's own cost apart.
+
+    Args:
+      root: A tree.
+
+    Returns:
+      The node ids.
+
+    Raises:
+      None.
+    """
+    costs = set() if _orphan_open(root) else set(LIVE_CONTENT_TESTS)
+    return costs | (set() if _timing_open(root) else {SPLIT_TEST})
+
+
 def test_closing_the_orphan_item_costs_only_its_own_rows_tests(
     tree_copy: pathlib.Path, tmp_path: pathlib.Path
 ) -> None:
@@ -409,5 +524,29 @@ def test_closing_the_orphan_item_costs_only_its_own_rows_tests(
     if os.environ.get(NESTED):
         return
     status, failed, tail = _run(root)
+    expected = set(LIVE_CONTENT_TESTS) | _closed_costs(tree_copy)
     assert status == 1, tail
-    assert failed == LIVE_CONTENT_TESTS, (sorted(failed ^ LIVE_CONTENT_TESTS), tail)
+    assert failed == expected, (sorted(failed ^ expected), tail)
+
+
+def test_splitting_the_timing_item_keeps_the_row_open(
+    tree_copy: pathlib.Path, tmp_path: pathlib.Path
+) -> None:
+    """SPEC-109 FR-002: closing the timing item fails only this test, by name; the row lives on.
+
+    The closure strikes and resolves the timing item, files its soak half as an open item, and
+    moves the ``starved-instant-call`` row's lead there, keeping the row and its ceiling. Its job
+    is the live timing item: in a tree where that item is already closed there is nothing to
+    close, and the test fails saying so, which is the one name the closure expects.
+    """
+    if not _timing_open(tree_copy):
+        pytest.fail("the timing item is closed in this tree: remove this test with it")
+    root = tmp_path / "split"
+    shutil.copytree(tree_copy, root, symlinks=True)
+    split_edit(root)
+    if os.environ.get(NESTED):
+        return
+    status, failed, tail = _run(root)
+    expected = {SPLIT_TEST} | _closed_costs(tree_copy)
+    assert status == 1, tail
+    assert failed == expected, (sorted(failed ^ expected), tail)
