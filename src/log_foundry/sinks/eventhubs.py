@@ -10,18 +10,12 @@ from log_foundry.sinks import _engine
 from log_foundry.sinks._args import refuse_with_injected
 from log_foundry.sinks._classify import TRANSIENT_BUILTINS, driver_classes, is_retryable
 from log_foundry.sinks._encode import encode_round
-from log_foundry.sinks._engine import When, emit_via_deliver, run_context
+from log_foundry.sinks._engine import emit_via_deliver, run_context
 from log_foundry.sinks._extras import import_extra
 from log_foundry.sinks._guard import ClosedGuard, GuardMode
 from log_foundry.sinks._refusal import final_refusal
 from log_foundry.sinks._retry import floor_count
-from log_foundry.sinks._rounds import (
-    Called,
-    Lost,
-    mark_may_have_landed,
-    mark_sent,
-    raised_line,
-)
+from log_foundry.sinks._rounds import Called, Lost, mark_sent, settle_raised
 from log_foundry.sinks.verdict import Outcome, SinkCounters, Verdict
 
 if TYPE_CHECKING:
@@ -403,19 +397,20 @@ class AzureEventHubsSink:
         carried = [batch[position] for position in packed]
         mark_sent(self, carried)
         if called.error is None:
-            outcome = Outcome.ACCEPTED
+            for position in packed:
+                fates[position] = Outcome.ACCEPTED
         else:
-            outcome = Outcome.RETRYABLE if called.retryable else Outcome.REJECTED
-            mark_may_have_landed(packed, called.error, called.retryable, reached=True)
-            kind = _diag.type_name(called.error)
-            lost.add(
+            settle_raised(
+                lost,
+                packed,
                 carried,
-                when=When.LAST if called.retryable else When.ALWAYS,
-                key=kind,
-                line=raised_line("event", "AzureEventHubsSink, one batch", kind),
+                fates,
+                called.error,
+                called.retryable,
+                unit="event",
+                name="AzureEventHubsSink, one batch",
+                reached=True,
             )
-        for position in packed:
-            fates[position] = outcome
 
     def close(self) -> None:
         """Closes the producer (FR-009).

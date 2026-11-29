@@ -19,7 +19,7 @@ from log_foundry.sinks._extras import import_extra
 from log_foundry.sinks._guard import ClosedGuard, GuardMode
 from log_foundry.sinks._refusal import final_refusal
 from log_foundry.sinks._retry import floor_count, require_timeout
-from log_foundry.sinks._rounds import Lost, mark_sent, raised_line, sends_of
+from log_foundry.sinks._rounds import Lost, mark_sent, sends_of, settle_raised
 from log_foundry.sinks.verdict import Outcome, SinkCounters, Verdict
 
 if TYPE_CHECKING:
@@ -470,15 +470,17 @@ class MongoDBSink:
                     self._settle_bulk(details["writeErrors"], positions, fates, carried)
                 else:
                     retryable = is_retryable(self._retryable_error, err)
-                    for position in positions:
-                        fates[position] = Outcome.RETRYABLE if retryable else Outcome.REJECTED
                     lost = Lost(self)
-                    kind = _diag.type_name(err)
-                    lost.add(
+                    settle_raised(
+                        lost,
+                        positions,
                         carried,
-                        when=When.LAST if retryable else When.ALWAYS,
-                        key=kind,
-                        line=raised_line("document", "MongoDBSink", kind),
+                        fates,
+                        err,
+                        retryable,
+                        unit="document",
+                        name="MongoDBSink",
+                        mark=False,
                     )
                     lost.register()
             else:

@@ -27,7 +27,7 @@ from log_foundry.sinks._retry import (
     require_timeout,
     wait,
 )
-from log_foundry.sinks._rounds import Called, Lost, mark_may_have_landed, mark_sent, raised_line
+from log_foundry.sinks._rounds import Called, Lost, mark_sent, settle_raised
 from log_foundry.sinks.verdict import Outcome, SinkCounters, Verdict
 
 if TYPE_CHECKING:
@@ -631,14 +631,18 @@ class SocketTransport:
                     continue
                 self._unconfirm(unconfirmed, fates)
                 unconfirmed = []
-                fates[position] = Outcome.RETRYABLE if called.retryable else Outcome.REJECTED
-                mark_may_have_landed([position], called.error, called.retryable, called.reached)
                 kind = f"{_diag.type_name(called.error)} {_diag.errno_of(called.error)}".rstrip()
-                lost.add(
+                settle_raised(
+                    lost,
+                    [position],
                     [batch[position]],
-                    when=When.LAST if called.retryable else When.ALWAYS,
-                    key=kind,
-                    line=raised_line("message", "SocketTransport", kind),
+                    fates,
+                    called.error,
+                    called.retryable,
+                    unit="message",
+                    name="SocketTransport",
+                    reached=called.reached,
+                    kind=kind,
                 )
             held = self._sock
             if unconfirmed and held is not None and _end_state(held, self._ack_wait) == "reset":
