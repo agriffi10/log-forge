@@ -59,14 +59,16 @@ LIVE_CONTENT_TESTS = frozenset(
         "tests/test_soak_known.py::test_the_late_write_predicate[note-after-the-last-take]",
         "tests/test_soak_known.py::test_the_late_write_predicate[arm-after-it]",
         "tests/test_soak_known.py::test_the_late_write_predicate[two-late-writes-the-earlier-on-the-worker-thread]",
+        "tests/test_soak_known.py::test_a_log_that_passed_its_owed_check_inside_the_take_is_recorded_before_it",
         "tests/test_soak_future_edits.py::test_closing_the_orphan_item_costs_only_its_own_rows_tests",
     }
 )
 """The tests whose job is the open orphan item and its row: closing it fails exactly these.
 
-The five are the row's own predicate corpus. The sixth is this module's closing test, whose job is
-the live orphan item, and which in a tree where that item is already closed reports so rather than
-closing it twice.
+The five are the row's own predicate corpus. The sixth forces the item's own race under the soak's
+wrappers and reads the record it makes against the live row, so it goes with the row. The seventh
+is this module's closing test, whose job is the live orphan item, and which in a tree where that
+item is already closed reports so rather than closing it twice.
 """
 
 FILINGS = (

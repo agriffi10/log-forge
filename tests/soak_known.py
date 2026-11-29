@@ -19,6 +19,28 @@ follows that thread's own entry to ``_note_orphan_emit``, which holds while the 
 ``api._log`` and the worker's ``worker._emit`` are the only places outside ``sinks/`` that hand a
 sink a batch. ``test_every_place_the_library_hands_a_sink_a_batch_is_known`` holds that roster.
 
+It rests on one fact about the soak's record too: a ``Take`` is recorded after the library's take
+has removed the sink from the owed record, under the lock every arm is made under (``_install`` in
+``tests/test_invariants_model.py``). The orphan path reads that record under no lock, so a ``Take``
+recorded before the library's take was called could precede the ``Note`` of a log that still found
+the sink owed, and this row then refused the very behaviour its item records. The fix for that was
+the record's order and never a wider predicate. With the order as it is, a late writer's ``Note``
+after the last take can only be a log whose owed read followed that take, and with no arm after
+the take that log neither armed the sink nor found it armed again. That is not this item's race,
+so met, it must stay unexplained.
+``test_the_soak_records_a_take_once_the_sink_has_left_the_owed_record`` holds the order, and
+``test_a_log_that_passed_its_owed_check_inside_the_take_is_recorded_before_it`` forces the log
+that lands inside the take.
+
+The order guarantees that one direction and no more. The library can also return a taken sink to
+the owed record with no arm (``_CloseRegistry.put_back``, for a take whose close was never handed
+off), and the soak records nothing when it does, so a ``Note`` before the last take with no arm
+after it can also be a log whose read followed a take that was put back. A sink put back is owed
+again and a later take owns its close, and against that take the log's ``Note`` reads true. When
+the take put back is the sink's last, though, this row explains a record whose sink is still owed
+a close, which its item says it is not: ``docs/architecture.md`` §12 holds that open (*The soak
+records nothing when the library puts a taken sink back*).
+
 ``FILED_NIGHTS`` is read as text by ``scripts/pr-queue/queue.sh`` on ``refs/pr-queue/main``, so
 each entry is one line, four spaces in: ``"<run id>-<attempt>": "<§12 lead>",``.
 """
@@ -60,8 +82,23 @@ def orphan_late_write(events: Sequence[SinkEvent], closes: Closes) -> bool:
     appends a write's event under the same lock that counts it, so the event order is the count
     order. Each must be on a thread not named ``log-foundry-*``, so a worker-path late write is
     never read as the orphan path's (invariant 6); that thread's last :class:`Note` for the sink
-    must come before the sink's last :class:`Take`, which is a log that passed its owed check
-    before the take; and nothing may arm the sink after that take.
+    must come before the sink's last :class:`Take`, where a log that passed its owed check before
+    the take has it; and nothing may arm the sink after that take.
+
+    The last two clauses read as they do because the soak records a ``Take`` once the library's
+    take has returned, after the sink left the owed record and under the lock an arm is made
+    under. A log whose owed read came before that made its ``Note`` before the read, so before the
+    ``Take``: a ``Note`` after the last take can only be a log whose read followed it, which is
+    not this item's race, and is never matched here.
+
+    A match is not the same thing as "passed its owed check before the take", in two ways. A log
+    that did pass before the take is not matched when anything armed the sink after it, another
+    log included. And a ``Note`` before the last take with no arm after it can also be a log
+    whose read followed a take the library put back: ``_CloseRegistry.put_back`` arms nothing and
+    the soak records nothing for it. A sink put back is owed again and a later take owns its
+    close, and against that take the log's ``Note`` reads true. Where the take put back is the
+    sink's last, this answers ``True`` for a sink the library still owes a close, which
+    ``docs/architecture.md`` §12 holds open.
 
     Args:
       events: One sink's events, in the order recorded.

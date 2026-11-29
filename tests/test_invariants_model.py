@@ -203,13 +203,16 @@ class _SoakRecord:
     ``.take``, which the library calls holding ``_state._lock``, and the writes and closes from
     the recorders, under each recorder's own lock; this record's lock is a leaf taken inside
     either and never around anything, so one sink's events land in one list in the order they
-    happened. An arm is a **writer's** when it arms the sink a writer is about to write: an arm
-    of the very sink an ``api._note_orphan_emit`` on this thread was called for, or any arm on a
-    thread inside ``_lifecycle._get_worker``, whose build arms the configured sink for the worker
-    to write. The orphan path's sink is known, its argument, so its arm is matched by identity;
-    the build's sink is resolved inside it, where a wrapper cannot see it without racing a
-    concurrent ``configure()``, so a build's arm is attributed by the thread being inside it, and
-    a build arms nothing but the sink it builds on.
+    happened. A take is recorded once the library's own take has returned, still under that
+    lock, so a log whose owed read came before the take always has its ``Note``, which is made
+    under no library lock, recorded before the ``Take``; :func:`_install` says what that order
+    guarantees and what it does not. An arm is a **writer's** when it arms the sink a writer is
+    about to write: an arm of the very sink an ``api._note_orphan_emit`` on this thread was
+    called for, or any arm on a thread inside ``_lifecycle._get_worker``, whose build arms the
+    configured sink for the worker to write. The orphan path's sink is known, its argument, so
+    its arm is matched by identity; the build's sink is resolved inside it, where a wrapper
+    cannot see it without racing a concurrent ``configure()``, so a build's arm is attributed by
+    the thread being inside it, and a build arms nothing but the sink it builds on.
 
     Attributes:
       installed: The private names wrapped, in order.
@@ -1055,6 +1058,49 @@ def _install(monkeypatch: pytest.MonkeyPatch, soak: _SoakRecord) -> None:
     library function that called it, read from the caller's frame, and the orphan path records a
     ``Note`` for its sink at entry, before its owed check, so a log that finds the sink already
     owed and arms nothing is still seen entering.
+
+    **A take is recorded after the library's own take returns, not before it is called.** The
+    library's take pops the sink from the owed record in its first statement, and the orphan path
+    reads that record without ``_state._lock``. Recorded first, a ``Take`` could precede the
+    ``Note`` of a log whose owed read still found the sink owed, in the few bytecodes before the
+    pop: that log arms nothing and writes after the close, which is §12's orphan late write, and
+    its record said the log entered after the take, which no known row may explain.
+
+    Recorded after the pop, and still under the ``_state._lock`` every caller of ``take`` holds,
+    the order guarantees one direction. A log whose owed read came before the pop made its
+    ``Note`` before that read, so before the ``Take``; a ``Note`` recorded after a ``Take`` can
+    therefore only be a log whose read followed that take's pop.
+
+    The converse is not guaranteed. A log can make its ``Note`` before the ``Take`` is recorded
+    and read the owed record after the pop, and it then meets one of three things. It misses,
+    waits for the lock behind the taker and arms the sink itself. Or it finds the sink owed
+    because something armed it again. Either arm is made under that same lock, so it is recorded
+    after the ``Take``. Or it finds the sink owed because the library put the taken sink back
+    (``_CloseRegistry.put_back``, for a take whose close was never handed off), which arms
+    nothing and which the soak does not wrap, so the record shows nothing of it.
+
+    So a ``Note`` before a ``Take`` with no ``Arm`` after that ``Take`` can only be a log that
+    passed its owed check before the take, or one whose read followed a take the library put
+    back. Where a later take follows, the second reads true as well: a sink put back is owed
+    again, the later ``Take`` owns its close, and the log that found the sink owed passed its
+    owed check before that later take. Where none follows, the take put back is the sink's last
+    and closed nothing, and the late-write row then explains a write after the last close that
+    did return although the sink is still owed a close, which ``docs/architecture.md`` §12 holds
+    open (*The soak records nothing when the library puts a taken sink back*). Nor is every log
+    that passed its owed check before a take recorded with no ``Arm`` after it: another log
+    arming the sink later leaves one, and the late-write row, which is narrower than "passed
+    before the take" on purpose, declines.
+
+    For the repeat rule, a log whose ``Note`` precedes the ``Take`` and whose read followed the
+    pop reads as having entered before the take. With no put-back, the rule then excuses a
+    second close by that log's own arm where it made one and never by its ``Note``, so what is
+    left of that boundary fails closed: a second close such a log did owe is reported, not
+    hidden.
+
+    A ``Take`` is still recorded before any close it owns enters, because the close is run with
+    the entry this wrapper has yet to return. The arm wrapper keeps its order, record first: arms
+    and takes are both recorded under the lock, so their order relative to each other is the true
+    one either way, and no rule compares a ``Note`` with an ``Arm``.
     """
     for owner, name, label in _WRAPPED:
         if name not in vars(owner):
@@ -1070,8 +1116,10 @@ def _install(monkeypatch: pytest.MonkeyPatch, soak: _SoakRecord) -> None:
         real_arm(registry, sink)
 
     def take(registry: Any, sink: Any, rule: Any) -> Any:
-        soak.add(sink, Take(by=sys._getframe(1).f_code.co_name))
-        return real_take(registry, sink, rule)
+        by = sys._getframe(1).f_code.co_name
+        taken = real_take(registry, sink, rule)
+        soak.add(sink, Take(by=by))
+        return taken
 
     def note(sink: Any) -> None:
         soak.add(sink, Note(threading.current_thread().name))
@@ -1572,6 +1620,54 @@ def test_the_soak_records_the_worker_path(monkeypatch: pytest.MonkeyPatch) -> No
     assert Write("log-foundry-worker") in events, f"no write on the drain thread: {events}"
     log_foundry.shutdown(timeout=SHUTDOWN_TIMEOUT)
     assert isinstance(soak.events_of(sink)[-1], Close), soak.events_of(sink)
+
+
+def test_the_soak_records_a_take_once_the_sink_has_left_the_owed_record(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The soak appends a ``Take`` only after the library's take removed the sink from the record.
+
+    The property :func:`_install` states. The orphan path reads the owed record under no lock, so
+    a ``Take`` appended while the sink is still owed can precede the ``Note`` of a log that found
+    it owed, and that log's late write then reads as one that entered after the take, which no
+    known row explains. Deterministic: one log arms a fresh sink, a ``shutdown()`` takes it, and
+    the record's own ``add`` is asked, at the moment each ``Take`` for the sink reaches it,
+    whether the library still owes the sink. The label is still the caller's name.
+
+    The same moment is asked whether the recording thread holds ``_state._lock``, the premise the
+    order rests on: an arm is made under that lock, so only a ``Take`` recorded under it keeps its
+    true order against every ``Arm``. A take the library made outside the lock would otherwise
+    show only as the library's own double close, with nothing naming the soak's premise.
+    """
+    soak = _SoakRecord()
+    _install(monkeypatch, soak)
+    sink = Recorder(0.0)
+    soak.register(sink)
+    owed_as_recorded: list[bool] = []
+    locked_as_recorded: list[bool] = []
+    real_add = soak.add
+
+    def add(target: object, event: SinkEvent) -> None:
+        if target is sink and isinstance(event, Take):
+            owed_as_recorded.append(_lifecycle._state._closes.owes(sink))
+            locked_as_recorded.append(_lifecycle._state._lock._is_owned())
+        real_add(target, event)
+
+    monkeypatch.setattr(soak, "add", add)
+    log_foundry.configure(service="model", sink=sink)
+    log_foundry.info("owed a close")
+    assert _lifecycle._state._closes.owes(sink), "the premise: the log armed the sink"
+    log_foundry.shutdown(timeout=SHUTDOWN_TIMEOUT)
+    takes = [event for event in soak.events_of(sink) if isinstance(event, Take)]
+    assert takes == [Take(by="_close_owed")], soak.events_of(sink)
+    assert owed_as_recorded == [False], (
+        "the soak recorded the take while the library still owed the sink, so a log reading the "
+        f"owed record then is recorded after a take it preceded: {soak.events_of(sink)}"
+    )
+    assert locked_as_recorded == [True], (
+        "the soak recorded the take on a thread not holding _state._lock, so the record's order "
+        f"against an arm, which is made under that lock, is no longer the true one: {takes}"
+    )
 
 
 def test_a_bound_failure_names_the_machines_load() -> None:

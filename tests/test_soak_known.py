@@ -5,7 +5,10 @@ own row and no other. ``test_no_known_row_explains_shape_a`` holds the live ``KN
 reading Shape A's record, or the forced ``fenced`` record, as known; the forced record is a fixed
 copy of a measurement, and :func:`test_the_forced_fenced_choreography_records_the_fixed_record`
 re-records it from the live choreography so the copy cannot go stale unseen. The write-site roster
-holds the one fact about the library the late-write predicate rests on. This file sits outside the
+holds the one fact about the library the late-write predicate rests on, and
+:func:`test_a_log_that_passed_its_owed_check_inside_the_take_is_recorded_before_it` forces the one
+fact about the soak's record it rests on: a ``Take`` is recorded after the library's take, so a
+log that passed its owed check inside the take is recorded before it. This file sits outside the
 soak's import closure, so editing it does not trigger the nightly workflow's pull-request run.
 """
 
@@ -17,10 +20,11 @@ import pathlib
 import re
 import threading
 import time
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import pytest
 
+import log_foundry
 import soak_ceilings
 import soak_known
 import soak_verdict
@@ -36,7 +40,7 @@ from model_oracles import (
     take_of_each_close,
 )
 from soak_known import Known
-from test_invariants_model import _install, _sink_record, _SoakRecord
+from test_invariants_model import Recorder, _install, _sink_record, _SoakRecord
 from test_model_oracles import FENCED, SHAPE_A, closes_of, open_item_leads
 from test_shutdown_mid_swap import Sink, _force_fenced
 
@@ -420,6 +424,147 @@ def test_the_forced_fenced_choreography_records_the_fixed_record(
         time.sleep(0.01)
     _lifecycle._close_owed()
     assert _projection(soak.events_of(b)) == _projection(FENCED), soak.events_of(b)
+
+
+LATE_LOG = "late-log"
+"""The thread whose log passes its owed check while the stop is held inside its take."""
+
+STEP_WAIT = 10.0
+"""Seconds the forced late-write test's own thread waits for each step to arrive, or to leave."""
+
+PARK_WAIT = 6 * STEP_WAIT
+"""Seconds a parked thread of that test waits to be released: far longer than a step's wait.
+
+The two bounds must differ. The test's thread waits for log B's owed check while the stop is
+parked, and that wait starts after the park did. With one bound for both, a log B that cannot pass
+its check while the stop holds the lock outlasts the park: the stop goes on, B passes its check
+behind it just inside the step's wait, and the test fails later naming the park, which is not the
+step that never happened. With the park the longer, the step's own wait lapses first and names it.
+"""
+
+
+class _ReturnSignalled(Recorder):
+    """The model's recorder, setting an event once a close of it has returned."""
+
+    def __init__(self) -> None:
+        super().__init__(0.0)
+        self.close_returned = threading.Event()
+
+    def close(self) -> None:
+        super().close()
+        self.close_returned.set()
+
+
+@pytest.mark.usefixtures("no_close_left_in_flight")
+def test_a_log_that_passed_its_owed_check_inside_the_take_is_recorded_before_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A log whose owed check passes inside the stop's take is recorded before that take.
+
+    The library's take pops the sink from the owed record in its first statement, and the orphan
+    path reads that record under no lock. Here the stop is parked inside the library's take, ahead
+    of that pop, under the soak's wrapper; log B then passes its owed check, finds the sink still
+    owed, arms nothing, and is parked ahead of its delivery; the stop is released, pops, closes
+    and returns; and B writes after the close. That is §12's orphan late write, forced, and the
+    soak's own record of it must say so: B's ``Note`` before the ``Take``, the late write found,
+    and the live ``orphan-write-after-close`` row explaining it. A soak that records the ``Take``
+    before calling the library's take records B's ``Note`` after it, and the row, rightly,
+    explains nothing. Events and joins only, each bounded and named, the two parks bounded by
+    :data:`PARK_WAIT` so that a step that never happens is the one named, with the model's own
+    recorder feeding the record as it does in a soak item. This test reads the library's open
+    behaviour, so the spec that closes the row's item removes it with the row.
+    """
+    row = _live_row(LIVE_LATE_WRITE)
+    sink = _ReturnSignalled()
+    at_take, take_go = threading.Event(), threading.Event()
+    b_checked, b_go = threading.Event(), threading.Event()
+    never: list[str] = []
+    true_take = _lifecycle._CloseRegistry.take
+    true_note = log_foundry.api._note_orphan_emit
+
+    def parked_take(registry: Any, target: Any, rule: Any) -> Any:
+        if target is sink and not at_take.is_set():
+            at_take.set()
+            if not take_go.wait(PARK_WAIT):
+                never.append("the stop was never released into the library's take")
+        return true_take(registry, target, rule)
+
+    def parked_note(target: Any) -> None:
+        true_note(target)
+        if target is sink and threading.current_thread().name == LATE_LOG:
+            b_checked.set()
+            if not b_go.wait(PARK_WAIT):
+                never.append("log B was never released into its delivery")
+
+    monkeypatch.setattr(_lifecycle._CloseRegistry, "take", parked_take)
+    monkeypatch.setattr(log_foundry.api, "_note_orphan_emit", parked_note)
+    soak = _SoakRecord()
+    _install(monkeypatch, soak)
+    soak.register(sink)
+    log_foundry.configure(service="soak-known", sink=sink)
+    log_foundry.info("a")
+    stop = threading.Thread(
+        target=log_foundry.shutdown, kwargs={"timeout": 5.0}, name="stop", daemon=True
+    )
+    log_b = threading.Thread(target=log_foundry.info, args=("b",), name=LATE_LOG, daemon=True)
+    started: list[threading.Thread] = []
+    try:
+        stop.start()
+        started.append(stop)
+        assert at_take.wait(STEP_WAIT), "the stop never reached its take of the sink"
+        log_b.start()
+        started.append(log_b)
+        assert b_checked.wait(STEP_WAIT), (
+            "log B never passed its owed check while the stop was held inside its take"
+        )
+        assert _lifecycle._state._closes.owes(sink), (
+            "the premise: the stop is held ahead of its pop, so B's check found the sink owed"
+        )
+        take_go.set()
+        assert sink.close_returned.wait(STEP_WAIT), (
+            "the sink's close never returned once the stop was released into its take"
+        )
+        stop.join(STEP_WAIT)
+        assert not stop.is_alive(), "the stop never returned once released into its take"
+        assert sink.record.closes().at_return == (1,), (
+            f"the premise: one close returned, at one write, before B wrote: {sink.record.closes()}"
+        )
+        b_go.set()
+        log_b.join(STEP_WAIT)
+        assert not log_b.is_alive(), "log B never returned once released into its delivery"
+    finally:
+        take_go.set()
+        b_go.set()
+        for thread in started:
+            thread.join(STEP_WAIT)
+    assert not never, never
+
+    events, closes = soak.events_of(sink), sink.record.closes()
+    shown = _projection(events)
+    assert ("Note", LATE_LOG) in shown and ("take", "_close_owed") in shown, (
+        f"the record misses log B's note or the stop's take: {shown}"
+    )
+    note_b, take = shown.index(("Note", LATE_LOG)), shown.index(("take", "_close_owed"))
+    assert note_b < take, (
+        f"log B passed its owed check before the take and is recorded after it: {shown}"
+    )
+    assert shown == [
+        ("Note", "MainThread"),
+        ("arm", True, "_note_orphan_emit"),
+        ("Write", "MainThread"),
+        ("Note", LATE_LOG),
+        ("take", "_close_owed"),
+        ("close", 1),
+        ("Write", LATE_LOG),
+    ], shown
+    signatures = soak_verdict.signatures_of(events, closes)
+    assert signatures == ["CloseBroken:late-write@1"], signatures
+    assert row.predicate(events, closes) is True, shown
+    explained = soak_verdict.explain(signatures, events, closes, (row,))
+    assert [known.name for known in explained] == [LIVE_LATE_WRITE], (
+        f"the forced orphan late write is explained by {[known.name for known in explained]}: "
+        f"{shown}"
+    )
 
 
 _WRITE_SITES = collections.Counter(

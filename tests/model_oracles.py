@@ -796,6 +796,25 @@ class Arm:
 class Take:
     """The library took a sink out of its owed record to close it (``_CloseRegistry.take``).
 
+    The soak records it once the library's take has returned: after the sink left the owed
+    record, still under the ``_state._lock`` the take's caller holds, and before any close that
+    take owns can enter. The order matters to a :class:`Note`, which is recorded under no library
+    lock and before its log reads the owed record. Recorded before the library's take was called,
+    a ``Take`` could precede the ``Note`` of a log that still found the sink owed, and the record
+    then said that log entered after the take. Recorded after it, a log that passed its owed
+    check before the take always has its ``Note`` before the ``Take``, so a ``Note`` after a
+    ``Take`` can only be a log whose owed read followed that take.
+
+    That is one direction only. A log whose ``Note`` precedes the ``Take`` may have read after
+    it: it then missed and armed the sink itself, or found it owed because something armed it
+    again, and either :class:`Arm` is made under that same lock and recorded after the ``Take``;
+    or it found the sink owed because the library put the taken sink back, which arms nothing and
+    which the soak does not record. So a ``Note`` before a ``Take`` with no ``Arm`` after that
+    ``Take`` can only be a log that passed its owed check before the take, or one whose read
+    followed a take that was put back; and a log that did pass before the take may still have an
+    ``Arm`` after it, another log's. ``_install`` in ``tests/test_invariants_model.py`` says
+    what each rule makes of that.
+
     Attributes:
       by: The name of the library function that called ``take``, read from the caller's frame,
         or empty where nothing recorded it (SPEC-099 FR-001).
@@ -926,7 +945,9 @@ def owed_between(between: Sequence[SinkEvent]) -> bool:
     thread followed later in the stretch by a :class:`Write` on that same thread, which is a log
     that entered after the first take and wrote before the second. The second is needed because
     a log that finds the sink already owed, re-armed by something else such as a sink change,
-    takes the fast path and arms nothing of its own.
+    takes the fast path and arms nothing of its own. A :class:`Take` is recorded after its sink
+    left the owed record, so a ``Note`` that follows the first ``Take`` can only be a log whose
+    owed read followed the first take.
 
     **Not any write.** A write whose log passed its owed check before the first take, and wrote
     after it, is the race of §12's orphan-log item and owes nothing here: excusing any write
