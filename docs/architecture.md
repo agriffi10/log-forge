@@ -2501,8 +2501,9 @@ an item leaves this list when a spec closes it, not because the arc names it.
 
 - **A sink that never receives an event is closed in some orders of calls and left unclosed in
   others** (invariant 5, whose promise is for a sink the library wrote to; found in the first
-  diff review of the 1.3.0 release preparation on 2026-11-29 and widened by the second the same
-  day; present on `v1.2.0`; recorded and not fixed, and not ruled on). Measured in the second
+  diff review of the 1.3.0 release preparation on 2026-11-29 and widened by the second and the
+  third the same day; present on `v1.2.0`, apart from the one order marked below; recorded and
+  not fixed, and not ruled on). Measured in the second
   diff review with a recording sink, on `src/` at `a03c1fa9` and on a `git archive` of `v1.2.0`,
   and re-run for the preparation with the same result on both trees; the corpus is in neither
   tree. `work()` is a traced call that logs once, and each count is `close()` calls by the end
@@ -2521,17 +2522,33 @@ an item leaves this list when a spec closes it, not because the arc names it.
     logged: no `close()` call, and the descriptor each opened at construction still open after
     the `shutdown()`. With one log between, each was closed once and its descriptor released.
 
-  In these rows the sinks left unclosed are the ones installed before the process's first log
-  or traced call and never written to, and a sink installed after it is closed without an
-  event. That is a reading of the rows, not a rule read from the code, and no other order was
-  run. Invariant 5 promises a close to "a sink the library wrote to", and its observable to
+  Three more orders, measured in the third diff review on 2026-11-29 on the same two trees and
+  re-run for the preparation with the same results:
+  - `configure(a)`, `work()`, `shutdown()`, `configure(b)`: `b`, configured after the
+    `shutdown()` and never logged to, zero, on both trees. With `configure(c)` after it, `b`
+    and `c` both zero. With a log outside any span between those two, `b`, which took it,
+    one, made by the swap, and `c`, which took nothing, one, made at exit.
+  - `configure(a)`, then, inside the process's first traced call while it is still open, a
+    log and `configure(b)`: `a`, which took no event, one on this tree, made by the swap, and
+    zero on `v1.2.0`. The same with that span held open on another thread while the main
+    thread swaps. This is the one order in which the trees differ.
+  - `configure(FilteringSink(a, predicate=lambda e: False))`, `work()`, `shutdown()`: the
+    member `a`, which received nothing, one, on both trees.
+
+  No rule is read from these rows. An earlier revision of this item read the first six as
+  leaving unclosed only a sink installed before the process's first log or traced call, and
+  as always closing one installed after it. The third review's orders contradict both: in
+  the first of them a sink installed after logging began is left unclosed, and in the
+  second, on this tree, a sink installed before the first log is closed.
+  Invariant 5 promises a close to "a sink the library wrote to", and its observable to
   "every sink that received an event", so the invariants page does not say otherwise, and the
   item *A sink a swap installs is closed twice… when an orphan log armed it…*, under
   *Resolved*, already records a sink closed once at count 0. Two sites did say otherwise. The
   README, under *`configure(...)`*, said "Every sink you pass here is closed, once"; the
   preparation rewrote that paragraph to what every row above bears, a close for a sink that
-  receives events and no promise for one that never does, and reworded *Ownership* to speak
-  only of what a sink's own `close()` does. **`configure()`'s docstring still states the
+  receives events, save for an expired timeout and a forked child's inherited sink, which the
+  README documents elsewhere, and no promise for one that never does, and reworded *Ownership*
+  to speak only of what a sink's own `close()` does. **`configure()`'s docstring still states the
   unqualified claim** (`src/log_foundry/config.py:306-307` at `a03c1fa9`: "Every sink this has
   been given is closed (SPEC-045), whatever races the call and however many are
   outstanding"), which the first two rows falsify; the preparation changed nothing under
@@ -2541,6 +2558,44 @@ an item leaves this list when a spec closes it, not because the arc names it.
   behaviour kept as it is, held in either case by a test of the rows above; and with it
   `configure()`'s docstring corrected to what the code then does, and invariant 5's observable
   saying of a sink that received no event only what every one of those rows bears.
+
+- **A `shutdown()` made before anything is logged is not terminal** (no invariant is named,
+  since none was read for this item; found in the third diff review of the 1.3.0 release
+  preparation on 2026-11-29; measured on `src/` at `a03c1fa9` and on a `git archive` of
+  `v1.2.0`, and re-run for the preparation with the same result on both; recorded and not
+  fixed). `shutdown()`,
+  `configure(a)`, then a traced call that logs: a worker is built, `a` receives the span's
+  three events, and the exit closes `a` once. `configure(a)`, `shutdown()`, then the traced
+  call: the same. The corpus is in neither tree. Two rows of the README's `flush()` and
+  `shutdown()` table, under *Flushing and shutdown*, say otherwise of `shutdown()` and are the
+  sites to correct: "Worker survives", which reads "**no** — it never comes back", and
+  "Repeatable", which reads "idempotent, but only the first call does anything". The
+  preparation did not edit them. **Closed by** a decision on whether a `shutdown()` that
+  found no worker should be terminal, and then those two rows, and any other site that calls
+  `shutdown()` terminal without that condition, saying what the code does.
+
+- **`tests/test_sanitize.py::test_the_finite_path_is_not_measurably_more_expensive` failed
+  once under load and was not investigated** (no invariant is claimed, since the failure was
+  not examined; seen in the third diff review of the 1.3.0 release preparation on 2026-11-29,
+  on a branch that changed only documents): in a full parallel run made while that review's
+  probes were running, the float path took 0.0805 s against the integer path's 0.0028 s, and
+  the test passed alone with `-n 0`. `docs/spec-delivery/SPEC-104-nats-abandoned-publish-latch-ages.md`
+  records one earlier failure of the same test in a full run. **Closed by** reproducing it
+  under a recorded load, and then by a change to the test or the library as that shows.
+
+- **A sink configured and logged to from an `atexit` handler that runs after the library's
+  exit drain is never closed** (invariant 5: a sink that received an event and has no
+  close; one row of the third diff review's corpus for the 1.3.0 release preparation,
+  2026-11-29, re-run for the preparation on `src/` at `a03c1fa9` and on a `git archive` of
+  `v1.2.0` with the same result; recorded and not fixed). An `atexit` handler registered
+  before the library registers its own runs after it. With such a handler calling
+  `configure(sink=b)` and then logging once, after `configure(a)` and a traced call: `a`
+  receives its three events and is closed once by the exit drain, and `b` then receives one
+  event and is closed zero times. With the handler logging to `a` instead, `a` receives
+  that fourth event after its one close and is not closed again. The README's paragraph
+  under *`configure(...)`* names the first of these as an exception, since no other section
+  described it. **Closed by** a decision on whether anything is owed to a sink written
+  after the library's exit drain, and then the code or that paragraph saying so.
 
 ### Resolved
 

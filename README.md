@@ -352,8 +352,9 @@ you ask. Non-zero once is a swap in progress; non-zero every time you look is a 
 is not coming back, still holding its resources.
 
 **What happens to that background close when the process exits.** `shutdown()` (which `atexit`
-runs for you) drains and closes the live sink first (one that never received an event may be left
-unclosed, as the end of this section says), then gives any still-running swapped-out close
+runs for you) drains the live sink and, unless its timeout expires first, closes it (one that
+never received an event may be left unclosed, and a forked child does not close a sink it
+inherited, as the end of this section says), then gives any still-running swapped-out close
 a short grace — 2 s, per `shutdown()` call, carved from that call's own timeout — to finish. A
 close that was merely slow completes. One that is genuinely stuck is abandoned there, and **its
 own buffered data is lost**: for a sink whose `close()` still pushes a client buffer, like
@@ -371,14 +372,20 @@ are safe: the calls run one after the other, whichever runs second wins both `ge
 delivery, and the wait for the first comes out of the second's own swap budget. A span finishing
 on another thread mid-swap may still land on either sink. Every sink you pass here that receives
 events is closed, by the `configure()` that replaces it, by `shutdown()` or at exit, however many
-swaps are outstanding and whatever races the call (SPEC-045). A sink can be closed more than once:
-after it takes events again following a close, as when it is logged to after `shutdown()` or
-passed to `configure()` again, and, in a narrow race between `shutdown()` and
-`configure(sink=…)`, a second time with nothing written between. The protocol's idempotent
-`close()` absorbs both. A sink that never receives an event may be left unclosed, so if you built
-one that holds something open, close it yourself. The guarantee is about closes, not about
-buffers — an event still in flight when a `configure()` lands can arrive at a sink whose close
-has already run, and nothing owes that sink another.
+swaps are outstanding and whatever races the call (SPEC-045), with two exceptions described
+elsewhere: a `shutdown()` or exit drain that runs out of time while the drain thread is still
+inside the sink leaves it open (*When the worker flushes*), and it is closed only if a later
+`shutdown()`, sink change or the exit finds that thread ended; and a forked child does not close
+a sink it inherited (*Forking*, under *Sinks*). A third is described nowhere else: a sink
+passed here and logged to from an `atexit` handler that runs after the library's own exit
+drain is not closed. A sink can be closed more than once: after it takes events again
+following a close, as when it is logged to after `shutdown()`; after it is passed to
+`configure()` again, whether or not it takes another event; and, in a narrow race between
+`shutdown()` and `configure(sink=…)`, a second time with nothing written between. The
+protocol's idempotent `close()` absorbs each of these. A sink that never receives an event may
+be left unclosed, so if you built one that holds something open, close it yourself. The
+guarantee is about closes, not about buffers — an event still in flight when a `configure()`
+lands can arrive at a sink whose close has already run, and nothing owes that sink another.
 
 ### `@trace`
 
@@ -1687,7 +1694,7 @@ docstring states its own worst case.
 | | `flush()` | `shutdown()` |
 |---|---|---|
 | Drains buffered events | yes | yes |
-| Closes the sink | no | yes, a sink that has received events; one that never did may be left unclosed |
+| Closes the sink | no | yes, unless its timeout expires first; one that never received an event may be left unclosed, and a forked child does not close a sink it inherited |
 | Worker survives | yes | **no** — it never comes back |
 | Repeatable | yes | idempotent, but only the first call does anything |
 | Use it | before returning from a handler, or at a checkpoint | once, as the process exits |
