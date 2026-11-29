@@ -18,8 +18,8 @@
   `tests/test_settlement_shape_roster.py` refuses either shape written by hand outside its home,
   with `_Writes.lose` and `StdoutSink._lose` as its two named exemptions.
 - **Nothing a caller can observe changed**: no line, order, counter, verdict, `resent` count or
-  public name. The decision is *A raised call and an unadjudicated reply are each settled in one
-  place in `_rounds`* (`docs/decisions/sink-delivery/`).
+  public name. The decision is *A raised call and an unadjudicated reply are each settled through
+  one helper in `_rounds`* (`docs/decisions/sink-delivery/`).
 - **Deviations**, one line each:
   - The baseline commit became `a03c1fa9`, the build branch's base (the spec's Revision history).
   - The roster carries six static findings functions beside FR-004's two rules, holding criteria
@@ -36,5 +36,11 @@
 
 ## Verification
 
-The six gates green, and every mutant killed. The differential file is green under Linux Python
+The six gates green, and every mutant the build ran killed. The differential file is green under Linux Python
 3.12 and 3.13 and on macOS, and the integration suite is green locally against the real services.
+
+One mutant a reviewer ran survives the whole suite, and it is equivalent: replacing `When.ALWAYS`
+with `When.SETTLED` in `lose_unadjudicated` changes nothing, because every event its callers settle
+is `UNKNOWN`, and a run that does not resend an `UNKNOWN` can never fail (`_tally` in
+`sinks/_engine.py` computes `failed = ... and not unknown`). So the "however the run ends" half of
+FR-002's third criterion has one reachable ending, and nothing can hold its failed-run half.
