@@ -65,7 +65,12 @@ its row. No row may ever explain Shape A's record, which a regression of the swa
 closed and the open `fenced` item both produce, so either stays red. Each row has a nightly ceiling
 in `tests/soak_ceilings.py`, outside the clearing files, set so a rate that doubles stays under it
 and one that triples passes it; a row a clearing pull request has just filed reads 3 until a
-reviewed pull request measures it.
+reviewed pull request measures it. That holds because a ceiling is looked up by the row's name
+and every name is unique, which `test_every_known_name_is_unique` holds outside the clearing
+files (SPEC-109's first diff review: without it, a clearing-file edit could plant an overrun row
+under the orphan row's name and carry the overrun under that row's 800). The bound a clearing
+pull request still has is 3 for any row it adds. An overrun row it places ahead of
+`starved-instant-call` takes the overrun at 3 a night, one above the measured 2.
 
 **A small overrun of a call given no timeout is a known shape too (SPEC-109).** The bound is
 the gating `try` block's last assertion, so when it fails a soak item every other gating
@@ -118,6 +123,9 @@ falls back on a value it cannot parse.
   `starved-instant-call` under a ceiling of 2, and every other gating assertion still fails
   the soak item. An overrun row carries no predicate. `EPSILON` is unchanged. Fence and body
   rewritten in place; the title is unchanged.
+- **Refined** in SPEC-109's first diff review: every `KNOWN` row's name is unique, held outside
+  the clearing files, because a ceiling is looked up by name; the clearing exposure is stated as
+  the 3 it is.
 
 ### 2026-11-25
 

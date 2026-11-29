@@ -10,7 +10,12 @@
   and the gating job and the wiring items are unchanged.
 - **The mechanism.** `_check_bounds` in `tests/test_invariants_model.py` reads every call and
   raises `_OverBound`, an `AssertionError` with the same message and cause as before plus every
-  over-bound call; the soak item catches it. The test of the shape is `explain_overrun` in
+  over-bound call; the soak item catches it. A soak item failing on the bound therefore starts its
+  crash line, its JUnit `failure message` and so the report's *New* line with
+  `test_invariants_model._OverBound:` where they said `AssertionError:` (pytest's JUnit XML has no
+  separate type attribute here), while the message after that prefix is byte-identical to
+  before, so whoever files a night should match the message and not the prefix.
+  The test of the shape is `explain_overrun` in
   `tests/soak_verdict.py`, beside `OVERRUN` and `OVERRUN_LIMIT`, outside the clearing files. The
   row `STARVED_INSTANT_CALL` in `tests/soak_known.py` is of kind `"overrun"` and carries no
   predicate; `Known.predicate` is now optional, and `explain` skips a sink-kind row with none.

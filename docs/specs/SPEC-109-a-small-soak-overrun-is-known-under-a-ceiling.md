@@ -266,8 +266,13 @@ row cannot fail a module's collection.
 
 **The exposure that remains**, stated as SPEC-099 states its own. A clearing pull request could
 add a second overrun row, or one naming another open item. It cannot change what reads as an
-overrun, only the item the overrun is filed under. A row it adds reads `UNMEASURED_CEILING`, 3,
-and is added only once Andrew has answered that night's escalation.
+overrun, only the item the overrun is filed under. Every row's name is unique, which
+`test_every_known_name_is_unique` in `tests/test_soak_known.py` holds outside the clearing files
+(added by the first diff review), so a row it adds cannot borrow a measured row's ceiling by
+reusing its name: it reads `UNMEASURED_CEILING`, 3. That bound is not the overrun's 2. An overrun
+row the pull request places ahead of `starved-instant-call` takes the overrun, and so the overrun
+reads 3 a night, one more than measured, until a reviewed pull request removes or measures it.
+Such a row is added only once Andrew has answered that night's escalation.
 
 **A row's life: starvation is a standing condition, so the row outlives the timing item.** The
 soak's own `-n 12` keeps the runner loaded every night, so a starved call stays possible whatever

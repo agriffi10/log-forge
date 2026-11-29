@@ -2329,13 +2329,14 @@ PLANT_SEED = 1
 
 
 @pytest.mark.parametrize(
-    ("held", "soaked"),
-    [(2.5, True), (1.1, True), (1.1, False)],
+    ("held", "soaked", "measured"),
+    [(2.5, True, False), (1.1, True, True), (1.1, False, False)],
     ids=["soak-held-2.5s", "soak-held-1.1s", "gating-held-1.1s"],
 )
 def test_a_planted_stall_meets_the_overrun_verdict(
     held: float,
     soaked: bool,
+    measured: bool,
     monkeypatch: pytest.MonkeyPatch,
     capfd: pytest.CaptureFixture[str],
 ) -> None:
@@ -2354,8 +2355,9 @@ def test_a_planted_stall_meets_the_overrun_verdict(
     ledger records calls as they complete, and a call with a budget would have to run more than
     1.0 s past it to come first, which no measurement has shown. Held 1.1 s, the call is always
     over the bound and whether starvation keeps it within 1.5 s is the runner's, so the case
-    reads what the spy recorded and asserts the ending that follows from it, by its reason. On
-    the gating path the failure is the bound's own at any load. Each run asserts the plant held
+    reads what the spy recorded and asserts the ending that follows from it, by its reason; only
+    that case takes its expectation from ``OVERRUN_LIMIT``, so a widened limit reddens the 2.5 s
+    case, whose expectation is the spec's 1.5 s and not the constant's. On the gating path the failure is the bound's own at any load. Each run asserts the plant held
     exactly once. Not in ``SPEC_099_TESTS``: it reads no live content, and it costs a few seconds.
     """
     holds: list[int] = []
@@ -2411,14 +2413,18 @@ def test_a_planted_stall_meets_the_overrun_verdict(
     assert any(c.name == "info" and c.ended - c.began >= held for c in calls), calls
     text = str(raised)
     known = [value for name, value in recorded if name == SOAK_KNOWN]
+    if not measured:
+        assert ending == "fail", f"a 2.5 s stall ended {ending}: {raised}"
+        assert isinstance(raised, _OverBound), repr(raised)
+        assert text.startswith(f"{_BOUND_PREFIX}Stalled:"), text
+        assert known == [], recorded
+        return
     limit = EPSILON + soak_verdict.OVERRUN_LIMIT
     small = all(c.budget == 0.0 and c.ended - c.began <= limit for c in calls)
     if not small:
         assert ending == "fail", f"ended {ending}: {raised}"
         assert isinstance(raised, _OverBound), repr(raised)
         assert text.startswith(_BOUND_PREFIX), text
-        if held > limit:
-            assert text.startswith(f"{_BOUND_PREFIX}Stalled:"), text
         assert known == [], recorded
     else:
         assert ending == "xfail", f"ended {ending}: {raised}"

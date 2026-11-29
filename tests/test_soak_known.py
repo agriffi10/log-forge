@@ -259,6 +259,71 @@ FIXTURE_ROW_ANY = Known(
 """A late-write row whose predicate holds for every sink: an overrun must still not read it."""
 
 
+def duplicate_names(rows: Sequence[Known]) -> list[str]:
+    """Returns one finding for each row that reuses an earlier row's name, naming both rows.
+
+    A row's name is the key everything outside the clearing file reads it by: ``ceiling_of``
+    looks the ceiling up by name, the report keys its count and its row by name, and a known
+    item records the names in ``soak_known``. A clearing file could otherwise plant a row of any
+    kind under a measured row's name and ahead of it, and that row would read the measured row's
+    ceiling: an overrun row named ``orphan-write-after-close`` would carry the overrun under a
+    ceiling of 800. Held here, outside the clearing files, so a clearing pull request cannot
+    widen it.
+
+    Args:
+      rows: The ``KNOWN`` rows, in order.
+
+    Returns:
+      The findings, empty when every name is distinct.
+
+    Raises:
+      None.
+    """
+    first: dict[str, int] = {}
+    found: list[str] = []
+    for index, row in enumerate(rows):
+        if row.name in first:
+            found.append(
+                f"row {index} ({row.kind}) reuses the name {row.name!r} of row {first[row.name]}: "
+                "a name keys its ceiling and its report line, so one row would read the other's"
+            )
+        else:
+            first[row.name] = index
+    return found
+
+
+def test_every_known_name_is_unique() -> None:
+    """SPEC-109 review: no two live ``KNOWN`` rows share a name, so none borrows another's ceiling.
+
+    Every row a clearing pull request adds carries a name of its own, so a filing passes this.
+    """
+    assert duplicate_names(soak_known.KNOWN) == []
+
+
+@pytest.mark.parametrize(
+    ("rows", "says"),
+    [
+        (
+            (Known(FIXTURE_ROW.name, FIXTURE_ROW.item, "overrun"), FIXTURE_ROW),
+            "row 1 (late-write) reuses the name 'fixture-late-write' of row 0: a name keys",
+        ),
+        ((FIXTURE_ROW, Known("fixture-overrun", "A fixture lead", "overrun")), ""),
+    ],
+    ids=["a-duplicate-planted-first", "distinct-names"],
+)
+def test_the_name_check_can_actually_fail(rows: tuple[Known, ...], says: str) -> None:
+    """SPEC-109 review: a planted duplicate is named with its reason; distinct names are silent.
+
+    The duplicate is an overrun row planted first under the late-write row's name, the shape a
+    clearing-file edit could plant ahead of a measured row.
+    """
+    found = duplicate_names(rows)
+    if says:
+        assert len(found) == 1 and found[0].startswith(says), found
+    else:
+        assert found == [], found
+
+
 LIVE_OVERRUN = "starved-instant-call"
 """The live overrun row :func:`test_the_overrun_row_is_live` holds (SPEC-109 FR-002)."""
 
