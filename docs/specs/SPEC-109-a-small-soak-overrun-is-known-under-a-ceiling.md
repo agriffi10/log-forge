@@ -62,8 +62,8 @@ yes to this spec specifically.
 - **Kernel run-queue counters** (`schedstat`). §12 records them as measured untruthful on the
   kernel tried: a sleeping thread's whole sleep was sometimes counted as waiting for a CPU.
 - **The load average as a condition.** The soak's own `-n 12` keeps the 4-CPU runner loaded: the
-  median 1-minute load was 16.5 to 17.9 in the unburned measurement runs (*Evidence*). So a load
-  threshold would separate nothing. `_machine`'s docstring also rules out load as an excuse. The
+  median 1-minute load was 16.5 to 21.9 in the unburned measurement runs, and 27.2 to 27.5 in the
+  two burned ones (*Evidence*). So a load threshold would separate nothing. `_machine`'s docstring also rules out load as an excuse. The
   load average stays in the message for a reader.
 - **Fewer soak workers.** §12 measured it once, and it said nothing either way.
 - **Calls with a budget.** An over-bound call whose budget is above zero fails at any size. No
@@ -142,25 +142,32 @@ re-raised as the same exception object, so its notes survive.
 
 **The limit's derivation: 0.5 s past the bound.**
 
-- **What starvation measured.** On the real night 45975518690 a starved call overran by 0.029 s.
-  Dispatch 46278694154 ran the soak beside 8 extra busy loops on the 4-CPU runner (median
-  1-minute load 27.2, max 29.8, against 16.5 to 17.9 unburned). There, 16 calls in 14 items went
-  over the bound, at most 0.439 s past it. §12's container reproduction overran by 0.263 s
-  (1.263 s), and `_machine`'s docstring records about 0.35 s on macOS at loads of 81 to 112.
+- **What starvation measured on an unburned runner.** The one real overrun went 0.029 s past the
+  bound, on night 45975518690. No other unburned run on the real runner had a call over the
+  bound, the slow-mode dispatch 46279947238 included (*Evidence*).
+- **What it measured under artificial load.** Two dispatches added busy loops beyond any real
+  night. 46278694154 ran beside 8 of them, and 14 items went over the bound, at most 0.439 s past
+  it. 46279952211 ran on a slow-mode runner beside 4 of them, and 28 items went over, at most
+  0.880 s past it: 13 at or under 0.5 s and 15 past it. Elsewhere, §12's container reproduction
+  overran by 0.263 s (1.263 s), and `_machine`'s docstring records about 0.35 s on macOS at loads
+  of 81 to 112.
 - **What the bound must still see.** The shortest stall the library can add to a call given no
   timeout is the 2.0 s closer grace (`DEFAULT_CLOSER_GRACE`, `src/log_foundry/_lifecycle.py:55`).
-  The `EPSILON` decision calls it the shortest self-wait the cells must see. It lands at least
-  1.0 s past the bound.
-- **Why 0.5.** It sits above the worst starvation measured and below the closer grace, so a
-  closer-grace stall still fails by 0.5 s.
+  The `EPSILON` decision calls it the shortest self-wait the cells must see. On a call given no
+  timeout it lands at least 1.0 s past the bound.
+- **Why 0.5.** The most starved overrun measured, 0.880 s under artificial load, is still short of
+  the 1.0 s past the bound that a closer-grace stall would show. So no limit under 1.0 s excuses
+  such a stall, and 0.5 s keeps a gap of 0.5 s below it.
+- **The trade.** On a runner that starved, an item between 0.5 s and about 0.9 s past the bound
+  fails outright, and so does the night. That is what Andrew's "many still do" intends.
 - **The shorter fixed waits.** The library's shorter fixed waits already fit inside `EPSILON` and
   pass today. These are the drain thread's 0.05 s `_SWEEP_WAIT` (`src/log_foundry/worker.py:119`),
   a take's 0.1 s `_CLOSING_TAKE_WAIT` (`src/log_foundry/_diag.py:189`), and `HTTPSink`'s 0.1, 0.2
   and 0.4 s backoff, which the model patches out.
 
-**Why only calls given no timeout.** The four measurement dispatches ran 60,000 items. In them,
-200 calls ran more than 0.3 s past their budget. Every one had budget 0.0, and each was an `info`
-or a `span`. No call with a budget did.
+**Why only calls given no timeout.** The eight measurement dispatches ran 120,000 items, the
+burned ones included. In them, 401 calls ran more than 0.3 s past their budget, and every one had
+budget 0.0. No call with a budget did.
 
 **What stays as it was, by Andrew's choice.** The gating CI job, `test (py3.12)` and
 `test (py3.13)`, still holds the 1.0 s bound strictly and can still flake under load.
@@ -275,18 +282,23 @@ then on a small overrun fails as it did before this spec.
 the entry's own line, in the form `test_every_ceiling_names_a_row_and_carries_its_derivation`
 holds: a measurement, a commit sha, and "x2 under, x3 over".
 
-**The derivation.** The most measured rate on unburned runs of the real `ubuntu-latest` runner is
-1 item in a night of 15,000 (night 45975518690 at `35b2f55d`). Doubled, that rate is 2 items, which
-stays under the ceiling; tripled, it is 3, which passes it. These runs were measured:
+**The derivation.** Twelve unburned runs of the real `ubuntu-latest` runner were measured, each
+of 15,000 items:
 
 - nights 45793914793 (`eee6737d`), 45975518690 (`35b2f55d`, 1 item), 46131448283 (`da282e8b`) and
   46248424269 (`a03c1fa9`);
 - dispatches on `main` 45625671047 (`eee6737d`) and 46081483295 (`da282e8b`);
-- this spec's three measurement dispatches on `measure/spec-109-overrun`, 46278679236, 46278684162
-  and 46278689074.
+- this spec's six unburned measurement dispatches on `measure/spec-109-overrun`, 46278679236,
+  46278684162, 46278689074, 46279936615, 46279941674 and 46279947238.
 
-Every run but 45975518690 had 0 items over the bound. The commits on that branch are
-measurement-only and are never merged.
+Every run but 45975518690 had 0 items over the bound. So the most measured rate is still 1 item a
+night. Doubled, that is 2 items, which stays under the ceiling; tripled, it is 3, which passes it.
+The commits on the measurement branch are measurement-only and are never merged.
+
+**The slow-mode runner.** Some runs land on a slower runner: their sessions took 749 to 1,030 s,
+against about 410 to 560 s for the rest. The ceiling rests most on the two unburned slow-mode runs,
+because they are the most starved real conditions measured. Dispatch 46279947238 (794 s, median
+1-minute load 21.9) had 0 items over the bound. Night 45975518690 (768 s) had 1.
 
 **The report needs no code change.** `scripts/model-soak-report.py` takes a known item's shapes
 from its `soak_known` property as a set (`:244`) and counts each shape once per item (`:251`).
@@ -294,8 +306,12 @@ It reads the rows from `soak_known.KNOWN` and the ceilings from `ceiling_of` (`:
 item with 16 over-bound calls counts once. Two such items in a night exit 0. Three print
 `Ceiling broken` and exit 1, so the job fails, and a scheduled night blocks the PR queue as
 SPEC-099 FR-006 says. The floor is unchanged: an overrun item is an `xfail` that carries the
-property and a reason starting `known soak finding:`. The burned dispatch 46278694154 carried 14
-such items. It would fail the ceiling, which is "many still do".
+property and a reason starting `known soak finding:`.
+
+**Both burned runs would fail the night**, which is "many still do". In 46278694154 all 14 items
+were within the limit, so 14 would read as known, over the ceiling of 2. In 46279952211, 15 of the
+28 items were past the limit and would fail outright. The 13 within it would read as known, still
+over the ceiling.
 
 **The queue's code does not change.** A night within its ceilings concludes `success`, which
 `queue.sh` already reads as a verdict that does not block. So `queue.sh` and `pre-push` are left
@@ -357,8 +373,9 @@ soak run:
 - **soak, held 2.5 s:** the elapsed time is at least 1.0 s past the limit, and the soak item fails
   with `Stalled:info` in its message;
 - **soak, held 1.1 s:** the item ends known, naming the fixture overrun row. The hold sits 0.1 s
-  past the bound and leaves 0.4 s below the limit for the runner's own starvation, about the
-  worst measured;
+  past the bound and leaves 0.4 s below the limit for the runner's own starvation. In 120,000
+  measured items of 242 calls each, burned runs included, a call ran more than 0.3 s past its
+  budget 401 times;
 - **gating path, `soak=None`, held 1.1 s:** it fails with `_bounded`'s message, and `exc.calls`
   includes an `info` call of at least 1.1 s.
 
@@ -614,26 +631,44 @@ on each soak item:
 It uploaded `soak.xml`. Its commits are measurement-only and are never merged. Each dispatch ran
 15,000 items.
 
-| Run | Load | Session | Worst margin | Over the bound | Items with a worst margin over 0.7 s |
-|---|---|---|---|---|---|
-| 46278679236 | unburned | 513 s | 0.664 | 0 | 0 |
-| 46278684162 | unburned | 537 s | 0.901 | 0 | 4 |
-| 46278689074 | unburned | 562 s | 0.724 | 0 | 1 |
-| 46278694154 | 8 extra busy loops | 628 s | 1.439 | 14 items, 16 calls, at most 0.439 s past | 27 |
+| Run | Runner and extra load | Session | Worst margin | Over the bound |
+|---|---|---|---|---|
+| 46278679236 | unburned | 513 s | 0.664 | 0 |
+| 46278684162 | unburned | 537 s | 0.901 | 0 |
+| 46278689074 | unburned | 562 s | 0.724 | 0 |
+| 46279936615 | unburned | 541 s | 0.733 | 0 |
+| 46279941674 | unburned | 463 s | 0.838 | 0 |
+| 46279947238 | unburned, slow mode | 794 s | 0.851 | 0 |
+| 46278694154 | 8 busy loops | 628 s | 1.439 | 14 items, 16 calls, at most 0.439 s past |
+| 46279952211 | 4 busy loops, slow mode | 1,030 s | 1.880 | 28 items, 42 calls, at most 0.880 s past |
 
-- **The load.** The unburned runs' median 1-minute load was 16.5 to 17.9. The burned run's median
-  was 27.2, with a maximum of 29.8.
-- **Calls with a budget.** Over the four runs, 200 calls ran more than 0.3 s past their budget.
-  Every one had budget 0.0, and each was an `info` or a `span`.
+- **The load.** The first three unburned runs' median 1-minute load was 16.5 to 17.9. The
+  slow-mode unburned run's median was 21.9, with a maximum of 25.0. The 8-loop run's median was
+  27.2, with a maximum of 29.8. The 4-loop slow-mode run's median was 27.5, with a maximum of 29.9.
+- **The burned items' largest overrun past the bound**, one per item, sorted:
+  - 46278694154: 0.024 0.039 0.05 0.05 0.06 0.087 0.107 0.12 0.182 0.26 0.29 0.325 0.333 0.439;
+  - 46279952211: 0.031 0.065 0.067 0.139 0.167 0.247 0.276 0.312 0.315 0.323 0.343 0.44 0.494
+    0.511 0.528 0.535 0.553 0.561 0.582 0.629 0.64 0.665 0.669 0.704 0.741 0.742 0.865 0.88. That
+    is 13 at or under 0.5 s and 15 past it.
+- **Items with a worst margin over 0.7 s**, recorded for the first batch only: 0, 4 and 1 in the
+  three unburned runs, and 27 in 46278694154.
+- **Calls with a budget.** Over the eight runs, 401 calls ran more than 0.3 s past their budget,
+  and every one had budget 0.0. In the first four runs these were 200 calls, each an `info` or a
+  `span`.
 - **The red conclusions.** The first three runs concluded red because the measurement script
   itself crashed after pytest. 46278679236 also carried an unforced double close,
-  `[deliver-seed73900]`, which belongs to another session.
+  `[deliver-seed73900]`, which belongs to another session. 46279936615 concluded red on a new
+  unforced double close, `[emit-seed91476]` (invariant 5), which also belongs to another
+  session.
 
 **The real nights and dispatches.**
 
 - Night 45975518690 (attempt 1, `35b2f55d`) failed on `[emit-seed32163]`:
   `Stalled:span, own time 1.029 s against a budget of 0.000 s; load average 21.7 / 9.5 / 3.6 on 4
-  CPUs`. It was filed as `45975518690-1` under the timing item.
+  CPUs`. It was filed as `45975518690-1` under the timing item. Its pytest session took 768.50 s
+  (§12), in the slow-mode range.
+- Dispatch 45625671047's session took 749.9 s (`scripts/model-soak-report.py`'s `WINDOW`
+  comment), also in the slow-mode range.
 - Nights 45793914793, 46131448283 and 46248424269, and dispatches 45625671047 and 46081483295,
   had no item over the bound.
 
