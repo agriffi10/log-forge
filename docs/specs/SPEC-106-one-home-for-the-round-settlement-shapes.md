@@ -3,7 +3,7 @@ type: Spec
 id: SPEC-106
 title: "One Home for the Round Settlement Shapes"
 description: "Gives the three settlements the shipped sinks write by hand in their rounds (a batch call that raised, a reply nobody could adjudicate, and an entry still failing) one function each in the rounds module, for the library's maintainers, with no line, counter, verdict or resend mark a caller can observe changed."
-spec_status: In Progress
+spec_status: Completed
 depends_on: [SPEC-073, SPEC-074, SPEC-093, SPEC-095]
 arc: one-home-per-shape
 arc_order: 1
