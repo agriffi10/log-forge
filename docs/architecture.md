@@ -1364,12 +1364,13 @@ close it.
   close and `write(B)` after it, A and B being two caller threads. The report read 15,000 of
   15,000 soak items run, 14,678 clean, 321 known and 1 new, with 8 of 8 wiring items passed. The
   library did what this item records: B's owed check passed before the take, so it armed nothing
-  and wrote after the close. What differs is the record. The soak's `take` wrapper (`_install` in
-  `tests/test_invariants_model.py`) appends its `Take` before it calls `_CloseRegistry.take`,
-  whose first statement removes the sink from the owed record, and `_note_orphan_emit` reads that
-  record without `_state._lock`. B's `Note` and its read fell between the wrapper's record and
-  that removal, and `orphan_late_write` (`tests/soak_known.py`) asks for the late writer's last
-  `Note` before the sink's last `Take`, so the known row did not explain it. The record admits no
+  and wrote after the close. What differed was the record. At `a03c1fa9` the soak's `take` wrapper
+  (`_install` in `tests/test_invariants_model.py`) appended its `Take` before it called
+  `_CloseRegistry.take`, whose first statement removes the sink from the owed record, and
+  `_note_orphan_emit` reads that record without `_state._lock`. B's `Note` and its read fell
+  between the wrapper's record and that removal, and `orphan_late_write` (`tests/soak_known.py`)
+  asks for the late writer's last `Note` before the sink's last `Take`, so the known row did not
+  explain it. The record admits no
   other reading: a log whose read follows the removal finds the sink not owed, takes the lock
   behind the stop and arms the sink, which records an `Arm` after the `Take` and owes a second
   close, and the record has neither. The one route back into the owed record that records no
@@ -1379,16 +1380,28 @@ close it.
   record and the library's take, while B passes its owed check, gives the night's record and the
   predicate answers `False`; with B's check passed before the stop starts, the library's result
   is the same and the predicate answers `True`, each on 10 of 10 runs on macOS with Python
-  3.13.1, the unparked control closing at count 2 on 10 of 10. The same order has a quieter twin
-  in the repeat rule, read from the oracle and not forced: `owed_between`
+  3.13.1, the unparked control closing at count 2 on 10 of 10. That order had a quieter twin in
+  the repeat rule, read from the oracle and not forced: `owed_between`
   (`tests/model_oracles.py`) takes a `Note` after the first `Take`, followed by a `Write` on that
-  thread, for a log that entered after the take, so a log recorded this way would excuse a second
-  close it does not owe. No `KNOWN` row is added, because the shape is this item's and a row
+  thread, for a log that entered after the take, so a log recorded that way would have excused a
+  second close it did not owe. No `KNOWN` row is added, because the shape is this item's and a row
   accepting a `Note` after the `Take` would also explain a log that entered after the take and
-  armed nothing, which would be a different defect. The remedy for the record is the order in
-  which the soak records a take, a change to `tests/test_invariants_model.py`, which is not a
-  clearing file and is a pull request of its own. It leaves this item open, and a night that
-  meets this order before it merges is red again.
+  armed nothing, which would be a different defect. The remedy for the record landed after the
+  filing, as a pull request of its own, because `tests/test_invariants_model.py` is not a
+  clearing file. The soak's `take` wrapper now appends its `Take` once the library's take has
+  returned, after the removal and still under `_state._lock`, so a log that passed its owed check
+  before the removal is recorded before the `Take` and the known row explains it.
+  `test_the_soak_records_a_take_once_the_sink_has_left_the_owed_record`
+  (`tests/test_invariants_model.py`) holds the order, and
+  `test_a_log_that_passed_its_owed_check_inside_the_take_is_recorded_before_it`
+  (`tests/test_soak_known.py`) forces this night's interleaving. The repeat rule's twin described
+  just above is ended by the same change, and what remains there fails closed (`_install` says
+  how). Measured with the race widened, in a Linux container on four CPUs with Python 3.12, by a
+  1 ms sleep inside the library's take ahead of the removal and a 5 ms hold on every orphan log,
+  over 1,500 soak items (seeds 61000 to 61499): the order before the change gave 446 failed items
+  no row explained, on a tree of `da282e8b`, whose `src/` and model test are `a03c1fa9`'s, and
+  the order after it none (283 passed, 1,217 known). This item stays open: the library's
+  behaviour is unchanged, and the filing stays in place.
   **Closed by** a mark around the orphan
   path's delivery call that a closer waits for or that re-arms the sink once the call returns~~, or
   by one lifecycle command path~~. SPEC-097 built the command path and it does not close this: the
@@ -2335,6 +2348,35 @@ an item leaves this list when a spec closes it, not because the arc names it.
   lead of a §12 bullet, open or struck under *Resolved*, because an item's closing change must
   leave its filing in place: removing the line puts the night back to blocking while it is inside
   the queue's window of 30 scheduled runs.
+
+- **The soak records nothing when the library puts a taken sink back, so a take that closed nothing
+  reads as one that closed** (SPEC-099; invariant 5; found on 2026-11-29 by the first diff review
+  of the change that moved the soak's `Take` record after the library's take, and not fixed with
+  it). `_CloseRegistry.put_back` returns a taken sink to the owed record with `setdefault`, arming
+  nothing, and it is not among the four names the soak wraps (`_WRAPPED` in
+  `tests/test_invariants_model.py`: `arm`, `take`, `_note_orphan_emit` and `_get_worker`). Its
+  one caller is `_put_back_ordered`, which `_close_owed` reaches in its `finally` for each taken
+  sink it handed to no closer, and which `_put_back_rest` reaches for the ordered members a
+  release took and did not hand on. So the soak's record keeps a `Take` whose close never ran,
+  and nothing in it says so. Two consequences, each shown by a forced probe of that review on
+  the change's tree, with a `KeyboardInterrupt` raised from `_inline_close_choice` between a
+  `shutdown()`'s take and its close, and neither met unforced. A log whose owed read follows a
+  put-back take finds the sink owed and arms nothing, so no `Arm` follows that `Take`: the record
+  reads `note arm write take`, then `note write` for the second log, and a second `shutdown()`
+  takes the sink and closes it at count 2 with no finding. And when a sink's last take is one
+  that was put back, `orphan_late_write` (`tests/soak_known.py`) answers `True`, so the known row
+  explains a record whose sink the library still owes a close, which that row's item says it is
+  not: after one close at count 1, a second log that arms and writes, and a second `shutdown()`
+  interrupted that way, the record carries `late-write@1`, the row explains it, and
+  `_CloseRegistry.owes` answers `True` for the sink. The review's counter on `put_back` counted
+  none over 1,500 soak items (seeds 0 to 499, in the three forms), and its self-check counted the
+  one an interrupted stop makes. A third consequence is read from the oracle on a constructed
+  record and was not forced through the library: a put-back `Take` stays the earliest take no
+  close has discharged, so `take_of_each_close` (`tests/model_oracles.py`) gives it the next
+  close, and a Shape A pair that follows a log's `Note` and `Write` after the put-back take then
+  reads as owed. It predates that change: the take is recorded under either order. **Closed by**
+  an event for the put-back in the soak's record, wrapped by name like the other four, which the
+  known row and the repeat rule read as that take's undoing.
 
 - **zizmor's `self-repository` finding is open on five workflows** (no invariant: it concerns the
   workflows, not the library; recorded by SPEC-099's session on 2026-11-25, when the alert on its
