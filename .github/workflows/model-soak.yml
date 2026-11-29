@@ -19,6 +19,10 @@ on:
         description: "LOG_FOUNDRY_MODEL_SEEDS for this run, at most 5,000 seeds; empty for this run's window"
         required: false
         default: ""
+      burn:
+        description: "MEASUREMENT: busy loops to run beside the soak"
+        required: false
+        default: "0"
   # The only way the job body runs on a runner before a merge: a schedule fires only from the
   # default branch. The paths are what defines the soak or installs what it runs, every module
   # under tests/ the model file and conftest.py import included, derived and held by the test.
@@ -89,6 +93,15 @@ jobs:
           seeds="$(poetry run python scripts/model-soak-report.py seeds --event="$EVENT" --asked="$ASKED" --run-number="$RUN_NUMBER")"
           echo "seeds=$seeds" >> "$GITHUB_OUTPUT"
 
+      - name: Burn
+        env:
+          BURN: ${{ inputs.burn }}
+        run: |
+          n="${BURN:-0}"
+          i=0
+          while [ "$i" -lt "$n" ]; do (while :; do :; done) & i=$((i+1)); done
+          nproc; uptime
+
       # A bare pytest, so it inherits addopts' -n 12: at -n 4 the same items took three times as long.
       - name: Soak
         env:
@@ -103,3 +116,14 @@ jobs:
         env:
           SEEDS: ${{ steps.seeds.outputs.seeds }}
         run: poetry run python scripts/model-soak-report.py report soak.xml "$SEEDS" --summary "$GITHUB_STEP_SUMMARY"
+
+      - name: Measure
+        if: always()
+        run: python3 scripts/measure-overrun.py soak.xml; uptime
+
+      - name: Upload
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: soak-xml
+          path: soak.xml

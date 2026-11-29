@@ -1222,6 +1222,7 @@ def _interleaving(
     err = capfd.readouterr().err
     if soak is not None:
         soak.report = _judge_soak(soak, ledger, err)
+        soak.calls_seen = list(ledger.calls)
 
     ends = sum(sink.count("span.end") for sink in ledger.sinks)
     orphans = sum(sink.count("orphan") for sink in ledger.sinks)
@@ -1353,9 +1354,28 @@ def _soak_item(
     record_property("model_tree", log_foundry.__file__)
     soak = _SoakRecord()
     interleave = _interleaving if run is None else run
-    with _rerun_on_failure(request, seed, concurrent=True, soak=True):
-        interleave(seed, form, monkeypatch, capfd, soak)
+    try:
+        with _rerun_on_failure(request, seed, concurrent=True, soak=True):
+            interleave(seed, form, monkeypatch, capfd, soak)
+    finally:
+        _measure(soak, record_property)
     _soak_verdict(soak, request, seed, record_property, known)
+
+
+def _measure(soak: _SoakRecord, record_property: Callable[[str, object], None]) -> None:
+    """MEASUREMENT ONLY (SPEC-109): records every call's margin past its budget."""
+    calls = getattr(soak, "calls_seen", None)
+    if not calls:
+        record_property("m_none", "1")
+        return
+    rows = sorted(((c.ended - c.began) - c.budget, c.name, c.budget) for c in calls)
+    worst = rows[-1]
+    record_property("m_worst", f"{worst[0]:.4f}|{worst[1]}|{worst[2]}")
+    record_property("m_n", str(len(rows)))
+    over = [r for r in rows if r[0] > 0.3]
+    record_property("m_over03", ";".join(f"{m:.4f}|{n}|{b}" for m, n, b in over))
+    one, five, fifteen = os.getloadavg()
+    record_property("m_load", f"{one:.1f}/{five:.1f}/{fifteen:.1f}/{os.cpu_count()}")
 
 
 def _soak_verdict(
