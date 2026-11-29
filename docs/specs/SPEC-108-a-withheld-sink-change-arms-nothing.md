@@ -462,13 +462,18 @@ added after the audit. That README's list names the six, and its counts are rede
 method. Each probe runs as `PYTHONPATH=src python <probe> [arguments]`, and its exit code says what
 it found, checked in this order:
 
+- 2 when one of the probe's premises fails. Every premise is one that holds on `6430b618` and on
+  the built tree alike: an arrival the choreography waits for, the retarget's verdict, the
+  `withheld` mark, and `withheld_saw` where the attribute exists. The premises are checked before
+  any defect, so a broken premise exits 2 even on a tree that still closes the sink twice;
 - 3 when a sink it watches is written after its last close, or written and never closed;
 - 1 when the installed sink is closed twice at one write count;
-- 2 when one of the probe's premises fails;
 - 0 otherwise.
 
-So a broken choreography cannot read as a defect. `spec108_residual_no_write.py` has no `control`
-order and ignores the argument.
+So a broken choreography cannot read as a defect, and a defect cannot hide a broken choreography.
+(An earlier draft checked 3 and 1 before 2, and the plan review found that a premise recorded at
+the end of a run then exited 1 when broken on a tree that still double-closes.)
+`spec108_residual_no_write.py` has no `control` order and ignores the argument.
 
 **The soak's known-shape file.** `tests/soak_known.py`'s module docstring says Shape A's two causes
 cannot be told apart. After this spec it says what a record of Shape A's shape can be:
@@ -938,3 +943,9 @@ changes.
   `shutdown()` the worker stays retired and a traced call writes nothing, so the worker case cannot
   arise. The fork test runs a fresh interpreter on `tests/_spec108_fork_child.py`, because
   `run_in_child` leaves through `os._exit` and no exit drain would run.
+- **2026-11-29, corrected by the build.** The probes check their premises before any defect, so
+  the exit order is 2, 3, 1, 0: with 3 and 1 first, a premise recorded at the end of a run exited
+  1 when broken on a tree that still closes twice (the plan review). Every probe premise holds on
+  `6430b618` and on the built tree alike. The stale-take test's sentence "on ``fenced`` its arm
+  stays regardless" is still true under the keyed withhold, since a swap's stale take records no
+  `withheld_saw`, so it is left as it is.
