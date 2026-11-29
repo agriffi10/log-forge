@@ -44,8 +44,10 @@ changes.
   follows the sink's last remaining take (FR-003).
 - The constructed-record corpus, three forced runs through the library, and a mutant for every new
   check (FR-004).
-- The record: §12's item moved under `### Resolved`, the soak decision refined, and every docstring
-  and count that says the soak wraps four names or runs eight wiring items (FR-005).
+- The record: §12's item moved under `### Resolved`, the soak decision refined, every docstring
+  and count that says the soak wraps four names or runs eight wiring items, and the earliest-take
+  rationale in `take_of_each_close`'s docstring checked against the code and corrected where it is
+  stale. The pairing rule itself is unchanged (FR-005).
 
 ### Out of Scope
 
@@ -64,7 +66,8 @@ changes.
 - **The `KNOWN` rows and the ceilings.** Every row keeps its name, item and kind. `ORPHAN_LATE_WRITE`'s
   predicate is still `orphan_late_write`; only that function's body changes (FR-003). No ceiling in
   `tests/soak_ceilings.py` changes, and no row is added or removed.
-- **`KINDS`.** The new wiring signature is not a kind a row may explain, as `untaken` is not.
+- **`KINDS`'s value.** It stays `("repeat", "late-write")`, so the new wiring signature is not a
+  kind a row may explain, as `untaken` is not. Only its docstring changes (FR-005).
 - **`scripts/pr-queue/` and `.github/workflows/model-soak.yml`.** The queue reads only a filing's
   key, and the workflow's `-k` expression and paths already select everything this spec touches. So
   neither changes, and `pr-queue-test.sh` and `pr-queue-soak-test.sh` are not owed.
@@ -122,9 +125,13 @@ unless a later `Take`, recorded after the `PutBack`, took it again.
 **One entry, one take.** A `PutBack.entry` names exactly one `Take` for two reasons:
 
 - **The record keeps every entry alive.** `_SoakRecord` holds each `_Close` its take wrapper is
-  handed, for the length of the test. CPython reuses an `id()` once its object dies, and an entry
-  dies once its close is discharged. Without this, a later take's entry could carry an earlier
-  take's `id()`, and one `PutBack` would match both. A `_Close` holds no sink (its docstring,
+  handed in a new attribute, `entries: list[object]`, for the length of the test, and lists it
+  under its docstring's `Attributes:`. CPython reuses an `id()` once its object dies, and an entry
+  dies once its close is discharged. Without this, a later take's entry could carry the `id()` of
+  an earlier take that is still pending in the record, one whose entry finished with no `Close`
+  recorded, and a `PutBack` would then match both. Only such a take can collide, since a take
+  whose close was recorded is no longer pending, but keeping every entry alive closes the case
+  without the walk having to know which takes those are. A `_Close` holds no sink (its docstring,
   `src/log_foundry/_lifecycle.py:282`), so keeping it alive keeps no sink alive, and the record
   and what it holds are dropped with the test.
 - **The library hands an entry to one take at a time.** Every take site asks `Runtime.held` first,
@@ -171,7 +178,7 @@ shows it as `("put-back", by)`, so a projection compared against a fixed record 
       (invariant 5).
 - [ ] When that `PutBack` reaches `_SoakRecord.add`, `_state._closes.owes(sink)` is true and
       `_state._lock._is_owned()` is true (invariant 5).
-- [ ] After that run, the soak record holds the very object whose `id()` the `Take.entry` names
+- [ ] After that run, `soak.entries` holds the very object whose `id()` the `Take.entry` names
       (`is`, not `==`) (invariant 5).
 - [ ] `_sink_record` over a record with a `PutBack` contains `put-back(_put_back_ordered)`, and
       `_projection` shows `("put-back", "_put_back_ordered")` (invariant 5).
@@ -198,10 +205,16 @@ list of pending takes:
 return type are unchanged.
 
 **Why identity and not order.** A put-back removes the take it names, not the earliest pending one.
-Two takes can be pending at once: a take whose release `releasable` refuses (`:2851`) leaves a
-`Take` with no `Close`, for example. And a re-arm and a second take can land between a take and its
-put-back. In either case, removing the earliest take would leave the take that was undone to
-discharge the next close.
+No second take of a sink can land between a take and its put-back: the taken entry stays in flight
+until `put_back` discharges it (`finish`, `:744`), `held` is true all that time (`:1676-1677`), and
+every take site refuses a held sink (`:5263`, `:6683`, `:6745`). But two takes can still be pending
+in the record at once where a take records no close: a take whose release `releasable` refuses
+(`:2851`), which is a forked child's refusal of a sink its parent recorded, leaves a `Take` with no
+`Close`. A later take of the sink, once re-armed, is then pending beside it. If that later take is
+put back, removing the earliest would leave the take that was undone to discharge the next close.
+The concurrent half forks nothing, so the two rules agree on every record the soak makes today;
+identity is what keeps the walk right where they would not, and FR-004's "two pending, the later
+put back" case constructs it.
 
 **The signature.** `check_unowed_repeat` (`:900`) reads `pair_takes` once. For each unpaired
 `PutBack` it adds the key `unpaired-put-back@<index>`, where `<index>` is that `PutBack`'s position
@@ -235,9 +248,13 @@ that take. It did. The verdict is clean, as it is today, but now for the right r
 
 #### Acceptance Criteria:
 
-- [ ] On every record of the existing oracle corpus, `pair_takes(events).owners` equals what
-      `take_of_each_close` returned at `6430b618`, and `undone` and `unpaired` are empty
-      (invariant 5).
+- [ ] A committed test, `test_a_record_with_no_put_back_pairs_as_before` in
+      `tests/test_model_oracles.py`, runs over a fixed corpus of today's records: every record of
+      `test_the_unowed_repeat_rule`'s parametrisation and of
+      `test_each_close_discharges_the_earliest_take_left`, with `SHAPE_A` and `FENCED`. For each it
+      asserts `pair_takes(events).owners` against a literal, the value `take_of_each_close`
+      returns at `6430b618`, computed once at build and written in, and that `undone` and
+      `unpaired` are empty (invariant 5).
 - [ ] The third consequence's constructed record gives `{"CloseBroken:repeat@2"}`, the same set as
       the record with the `Take`/`PutBack` pair and the second log removed (invariant 5).
 - [ ] The first consequence's constructed record gives `owners` naming the second `Take` and
@@ -259,6 +276,9 @@ changes:
 - **Its last take is the last one no `PutBack` undid.** The row's two clauses that compare with the
   last take, "the late writer's last `Note` comes before it" and "nothing arms the sink after it",
   read that take.
+- **It refuses when no take stands.** When every `Take` was undone, the row answers `False`, as it
+  does today for a record with no `Take`. Its docstring's `Raises: None.` holds: without the guard,
+  reading the last standing take would raise `IndexError`.
 - **It refuses after a trailing put-back.** When any `PutBack` is recorded after that take, the row
   answers `False`. The sink was returned to the owed record after the last take that stood, so the
   library still owes it a close at the end of the record, and a late write before that close is not
@@ -275,9 +295,10 @@ is the first `shutdown()`'s, and both the second log's `Arm` and the `PutBack` f
 explains nothing, by either clause, and the sink's finding has no known shape.
 
 **The first consequence, read by the row.** A log whose owed read followed a put-back take finds
-the sink owed and arms nothing. Its `Note` is either before the undone `Take` (it read in the window
-between the library's pop and the put-back) or after the `PutBack`. Either way it precedes the next
-`Take` that stands. So if that log's write lands after the close that `Take` owns, the row reads it
+the sink owed and arms nothing. Its `Note` can be anywhere before the next standing `Take`: before
+the undone `Take`, between that `Take` and its `PutBack` (the take section and `_close_owed`'s
+`finally` are separate sections of `_state._lock`, `:5258` and `:5341`), or after the `PutBack`.
+Wherever it is, it precedes the next `Take` that stands. So if that log's write lands after the close that `Take` owns, the row reads it
 against the take that stood. That is a log that passed its owed check before the take that closed
 the sink, which is the orphan item's race, and the row explains it as it would with no put-back.
 
@@ -307,6 +328,8 @@ last recorded `Take` is undone". Each is reddened by a record of its own below.
 - [ ] `[Note(T1), LOG_ARM, Write(T1), Note(T2), Take(entry=1), PutBack(entry=1), Take(entry=2),
       _close(1), Write(T2)]` with one late write gives `True`. The late writer passed its check
       before the take that stood (invariant 5).
+- [ ] `[Write(T1), Take(entry=1), PutBack(entry=1), _close(1), Write(T2)]` with
+      `Closes(2, (1,), (1,))` gives `False` and raises nothing: no take stands (invariant 5).
 
 ### FR-004: The proof: a constructed corpus, forced runs through the library, and a mutant for every new check
 
@@ -323,19 +346,19 @@ below and asserts its `pair_takes` lists and its `check_unowed_repeat` signature
 
 | Case | Record (the oracle file's helpers) | Asserted |
 |---|---|---|
-| the third consequence | `_NOTE _LOG_ARM _WRITE Take(E1) PutBack(E1) _NOTE2 _WRITE2 Take(E2) _close(2) _SWAP_ARM Take(E3) _close(2)` | `undone == [3]`; `{"CloseBroken:repeat@2"}` |
-| the first consequence | `_NOTE _LOG_ARM _WRITE Take(E1) PutBack(E1) _NOTE2 _WRITE2 Take(E2) _close(2)` | `owners == [7]`, `undone == [3]`; no signature |
-| a re-arm and a second take after the put-back | `_NOTE _LOG_ARM _WRITE Take(E1) PutBack(E1) _LOG_ARM Take(E2) _close(1)` | `owners == [6]`, `undone == [3]` |
-| two pending, the later put back | `Take(E1) _BY_WRITER Take(E2) PutBack(E2) _close(0)` | `owners == [0]`, `undone == [2]` |
-| a put-back between Shape A's takes | `_NOTE _LOG_ARM _WRITE Take(E1) _close(1) _SWAP_ARM Take(E2) PutBack(E2) Take(E3) _close(1)` | `undone == [6]`; `{"CloseBroken:repeat@1"}` |
-| a put-back naming no take | `_WRITE Take(E1) PutBack(E2) _close(1)` | `unpaired == [2]`; `{"CloseBroken:unpaired-put-back@2"}` |
-| a put-back naming a discharged take | `_WRITE Take(E1) _close(1) PutBack(E1)` | `unpaired == [3]`; `{"CloseBroken:unpaired-put-back@3"}` |
-| one entry on two pending takes | `_WRITE Take(E1) Take(E1) PutBack(E1) _close(1)` | `unpaired == [3]`, `undone == []`; the unpaired signature at 3 |
-| a put-back whose sink a later take closes | `_NOTE _LOG_ARM _WRITE Take(E1) PutBack(E1) Take(E2) _close(1)` | `owners == [5]`; no signature |
+| the third consequence | `_NOTE _LOG_ARM _WRITE Take(entry=E1) PutBack(entry=E1) _NOTE2 _WRITE2 Take(entry=E2) _close(2) _SWAP_ARM Take(entry=E3) _close(2)` | `undone == [3]`; `{"CloseBroken:repeat@2"}` |
+| the first consequence | `_NOTE _LOG_ARM _WRITE Take(entry=E1) PutBack(entry=E1) _NOTE2 _WRITE2 Take(entry=E2) _close(2)` | `owners == [7]`, `undone == [3]`; no signature |
+| a re-arm and a second take after the put-back | `_NOTE _LOG_ARM _WRITE Take(entry=E1) PutBack(entry=E1) _LOG_ARM Take(entry=E2) _close(1)` | `owners == [6]`, `undone == [3]` |
+| two pending, the later put back | `Take(entry=E1) _BY_WRITER Take(entry=E2) PutBack(entry=E2) _close(0)` | `owners == [0]`, `undone == [2]` |
+| a put-back between Shape A's takes | `_NOTE _LOG_ARM _WRITE Take(entry=E1) _close(1) _SWAP_ARM Take(entry=E2) PutBack(entry=E2) Take(entry=E3) _close(1)` | `undone == [6]`; `{"CloseBroken:repeat@1"}` |
+| a put-back naming no take | `_WRITE Take(entry=E1) PutBack(entry=E2) _close(1)` | `unpaired == [2]`; `{"CloseBroken:unpaired-put-back@2"}` |
+| a put-back naming a discharged take | `_WRITE Take(entry=E1) _close(1) PutBack(entry=E1)` | `unpaired == [3]`; `{"CloseBroken:unpaired-put-back@3"}` |
+| one entry on two pending takes | `_WRITE Take(entry=E1) Take(entry=E1) PutBack(entry=E1) _close(1)` | `unpaired == [3]`, `undone == []`; the unpaired signature at 3 |
+| a put-back whose sink a later take closes | `_NOTE _LOG_ARM _WRITE Take(entry=E1) PutBack(entry=E1) Take(entry=E2) _close(1)` | `owners == [5]`; no signature |
 
 In `tests/test_soak_known.py`:
 
-- `test_the_late_write_predicate` gains FR-003's four put-back records as cases, each asserting
+- `test_the_late_write_predicate` gains FR-003's five put-back records as cases, each asserting
   the live row's answer and what `explain_run` gives against that row alone. Its existing cases are
   unchanged.
 - `test_an_unpaired_put_back_is_never_known` asserts that a planted row of kind
@@ -348,14 +371,17 @@ In `tests/test_soak_known.py`:
 - forces a `KeyboardInterrupt` from `_lifecycle._inline_close_choice` between a `shutdown()`'s
   take and its close, so the library's own `_close_owed` `finally` puts the sink back;
 - uses the model's own recorder feeding the record, as a soak item does;
-- ends with a plain `shutdown()` that closes whatever is still owed;
+- reads the record and makes every assertion first, and only then runs a plain cleanup
+  `shutdown()` that closes whatever is still owed. The cleanup is outside the asserted projection
+  and signatures: the second run's `owes(sink)` and `late-write@1` hold only before it;
 - runs under `no_close_left_in_flight`.
 
 The three runs are:
 
 - `test_a_forced_put_back_before_a_second_log_reads_as_its_takes_undoing`, for the first
   consequence. One log, the interrupted `shutdown()`, a second log on a thread named `late-log`,
-  then a `shutdown()`. The projection is `note arm write take put-back note write take close@2`.
+  then a `shutdown()`, which is part of the asserted steps. The projection is
+  `note arm write take put-back note write take close@2`.
   FR-001's `PutBack` criteria hold. `owners` names the second take, and there is no signature.
 - `test_a_forced_put_back_of_the_last_take_is_not_the_orphan_late_write`, for the second
   consequence. One log, a `shutdown()` closing at 1, a second log on `late-log` that arms and
@@ -366,11 +392,12 @@ The three runs are:
   the interrupted `shutdown()`, a second log on `late-log`, and a `shutdown()`. Then a planted
   change arm, made as the probe makes it: a function named `_swap_sink` calling the registry's
   `arm` under `_state._lock`, since the library's own swap is not forced. Then `_close_owed()`. The
-  signatures are `{"CloseBroken:repeat@2"}`, and they equal the control run's, which makes the same
-  steps with no interrupted `shutdown()`. Read against `FIXTURE` and the record's projection, never
+  signatures are `{"CloseBroken:repeat@2"}`, read after that `_close_owed()` and before the
+  cleanup, and they equal the control run's, which makes the same steps with no interrupted
+  `shutdown()`. Read against `FIXTURE` and the record's projection, never
   against the live `KNOWN`.
 
-**Which tests are live content.** The four new cases of `test_the_late_write_predicate` and the
+**Which tests are live content.** The five new cases of `test_the_late_write_predicate` and the
 second forced run read the live `orphan-write-after-close` row, so the spec that closes the orphan
 item removes them with it. They join `LIVE_CONTENT_TESTS` in `tests/test_soak_future_edits.py`, so
 `test_closing_the_orphan_item_costs_only_its_own_rows_tests` still expects exactly what closing the
@@ -393,6 +420,7 @@ oracle file's new test reads no live content and stays out.
 | the row's body reverted to `6430b618`'s, with neither the filter nor the refusal (a regression check, not a single-check mutant) | the second forced run, and FR-003's second-consequence case |
 | the take wrapper recording `entry=0` | the first forced run's `entry` assertion |
 | the record not keeping entries alive | FR-001's `is` criterion |
+| the no-standing-take guard reading `takes` instead of `standing` | FR-003's every-take-undone case (`IndexError`) |
 | `put_back` removed from `_WRAPPED` | `test_the_soak_is_wired`'s literal and `check_selection` |
 
 **The future edits.** `tests/test_soak_future_edits.py` passes unchanged except for
@@ -403,13 +431,14 @@ fails exactly itself.
 #### Acceptance Criteria:
 
 - [ ] Every row of the corpus table passes, asserting the lists and signatures it names, and so do
-      the four new late-write cases and `test_an_unpaired_put_back_is_never_known` (invariant 5).
+      the five new late-write cases, `test_a_record_with_no_put_back_pairs_as_before` and
+      `test_an_unpaired_put_back_is_never_known` (invariant 5).
 - [ ] Each forced run passes with the projection, signatures and verdict above, and asserts that
       the interrupt fired exactly once (invariant 5).
 - [ ] Each mutant in the table is planted once and reddens its named case, and each is reverted.
       The build's pull request body lists each mutant with the case that reddened it
       (invariant 5).
-- [ ] `tests/test_soak_future_edits.py` passes, with the five new live-content tests in
+- [ ] `tests/test_soak_future_edits.py` passes, with the six new live-content tests in
       `LIVE_CONTENT_TESTS` (invariant 5).
 - [ ] `pytest --collect-only -q -k "<the nightly job's -k expression>"` under
       `LOG_FOUNDRY_MODEL_SOAK=1 LOG_FOUNDRY_MODEL_SEEDS=0-1` collects 6 soak items and the nine
@@ -465,13 +494,53 @@ a put-back:**
   record"), and the docstrings of `take_of_each_close`, `check_unowed_repeat` and `owed_between`.
 - `tests/soak_known.py`: the module docstring's paragraph beginning "The order guarantees that one
   direction and no more" (`:37-44`), and `orphan_late_write`'s docstring, its third paragraph. The
-  Shape A paragraph is not touched (*Scope*).
-- `tests/soak_verdict.py`: `KINDS`'s docstring names `unpaired-put-back` beside `untaken`.
+  Shape A paragraph is not touched (*Scope*). The rewritten module paragraph names neither
+  `orphan_late_write` nor `ORPHAN_LATE_WRITE`, because `closing_edit` in
+  `tests/test_soak_future_edits.py` asserts that neither name is left in the file once the row is
+  removed (`:307`), and the module docstring is not one of the statements it removes.
+- `tests/soak_verdict.py`: `KINDS`'s docstring and `explain`'s docstring (`:99`, which names
+  `untaken` as never explained) both name `unpaired-put-back` beside `untaken`.
+- `tests/test_soak_known.py`: the module docstring's "The late-write predicate's corpus isolates
+  one clause per row, so each clause's mutant reddens its own row and no other" (`:3-4`) holds for
+  the rows with no put-back only. The refusal-removed mutant reddens two of the new rows, the
+  two-takes-then-put-back row and the last-take-put-back row. The docstring says so, and says that
+  each put-back row is named by the mutant it reddens.
+- `tests/test_soak_future_edits.py`: `LIVE_CONTENT_TESTS`'s docstring (`:77-81`, "The five … The
+  sixth … The seventh …") counts the new members: the row's predicate corpus is now ten cases, the
+  forced choreography and the new forced put-back run go with the row, and the closing test is
+  last.
 - `scripts/model-soak-report.py`: `WIRING`'s docstring, "The eight items" (`:83`).
 - `tests/test_model_soak_workflow.py`: `check_selection`'s docstring, "the eight of the wiring set"
   (`:313`), and the JUnit builder's "all eight passing" (`:666`).
 - `docs/component-inventory.md`: the model oracles row names `PutBack`, `Take.entry`, `pair_takes`
   and `Pairing`.
+
+**The earliest-take rationale, checked against the code.** `take_of_each_close`'s docstring
+(`tests/model_oracles.py:873-877`) justifies pairing a close with the earliest pending take this
+way: a `configure()` hands its close to a closer thread that has not started when a `shutdown()`
+takes the re-armed sink and closes it inline. The same justification is in
+`test_each_close_discharges_the_earliest_take_left`'s docstring (`tests/test_model_oracles.py:1682`)
+and in the soak decision's *Why a writer's arm, and the earliest take* (`:88-94`). Read at
+`6430b618`, that interleaving cannot happen. The sink change's take leaves its entry in flight
+until its closer's release discharges it (`release`, `finish`), and that comes after the closer's
+`sink.close()` has entered and so after its `Close` is recorded. `held` is true for that whole time,
+and `_close_owed` refuses a held sink (`:5263`). So a `shutdown()` cannot take the sink until the
+sink change's close has been recorded, and the two closes cannot enter in the reverse of their
+takes' order. The build reads the source again at the branch head:
+
+- **If the sentence is stale there, as it is at `6430b618`,** the build rewrites it in all three
+  places to say what is true. Earliest-take pairing stays, by the settled decision, whose
+  *Rejected* list keeps latest-take pairing. In the library a sink's next take waits for its close,
+  so a sink's takes and closes alternate in the record. The exceptions are a take that records no
+  close, either a put-back, which this spec now undoes, or a release `releasable` refuses, which is
+  a forked child's and which the concurrent half never makes. So in every record the soak makes
+  today the earliest and the latest pending take are one take, and the rule's choice does not decide
+  a verdict. The decision's History entry for SPEC-110 says the rationale was corrected and the
+  rule was not.
+- **If it is possible there,** because a change since `6430b618` lets a take land while a close of
+  the sink is still in flight, the build leaves the sentence, names in the docstring the take site
+  and the condition that admit it, and adds a constructed record of it to
+  `test_each_close_discharges_the_earliest_take_left`.
 
 The build greps again rather than trusting this list:
 `git grep -n -i -w -E 'four|eight' -- tests scripts docs/decisions docs/architecture.md`, read for
@@ -488,7 +557,17 @@ lines, so the build also reads each docstring above whole.
       by SPEC-110. `docs/decisions/index.yaml` is regenerated.
 - [ ] No docstring or comment in `tests/` or `scripts/`, and no sentence in the soak decision or in
       §12's open items, still says that the soak wraps four names, that the wiring set has eight
-      items, or that the soak records nothing of a put-back.
+      items, or that the soak records nothing of a put-back. `explain`'s, `KINDS`'s,
+      `LIVE_CONTENT_TESTS`'s and `tests/test_soak_known.py`'s module docstrings say what FR-005
+      lists for them.
+- [ ] `tests/soak_known.py`'s module docstring names neither `orphan_late_write` nor
+      `ORPHAN_LATE_WRITE`, and the clearing and orphan-closing scenarios of
+      `tests/test_soak_future_edits.py` pass.
+- [ ] The earliest-take rationale in `take_of_each_close`'s docstring, in
+      `test_each_close_discharges_the_earliest_take_left`'s and in the soak decision either names a
+      take site and condition that admit two takes of one sink before their closes at the branch
+      head, with a constructed record of it, or no longer claims the `configure()`/`shutdown()`
+      interleaving. The pairing rule itself is unchanged.
 - [ ] `sh scripts/docs-lint.sh`, `sh scripts/spec-lint.sh` and
       `poetry run python scripts/docstring-lint.py` pass.
 
@@ -547,7 +626,7 @@ def take_of_each_close(events: Sequence[SinkEvent]) -> list[int | None]:
 def take(registry: Any, sink: Any, rule: Any) -> Any:
     by = sys._getframe(1).f_code.co_name
     taken = real_take(registry, sink, rule)
-    soak.keep(taken)                      # held for the test, so an id() names one entry
+    soak.entries.append(taken)            # held for the test, so an id() names one entry
     soak.add(sink, Take(by=by, entry=id(taken)))
     return taken
 
@@ -559,6 +638,8 @@ def put_back(registry: Any, sink: Any, close: Any) -> None:
 # tests/soak_known.py, inside orphan_late_write
 pairing = pair_takes(events)
 standing = [i for i, e in enumerate(events) if isinstance(e, Take) and i not in pairing.undone]
+if not standing:
+    return False
 last_take = standing[-1]
 if any(isinstance(e, PutBack) for e in events[last_take + 1 :]):
     return False
@@ -572,7 +653,8 @@ tests/
 ├── test_invariants_model.py      # _WRAPPED's fifth row, the wrappers, _sink_record, wiring tests
 ├── soak_known.py                 # orphan_late_write's body and docstrings (a clearing file)
 ├── soak_verdict.py               # KINDS's docstring only
-├── test_model_oracles.py         # test_a_put_back_undoes_the_take_it_names
+├── test_model_oracles.py         # test_a_put_back_undoes_the_take_it_names,
+│                                 # test_a_record_with_no_put_back_pairs_as_before
 ├── test_soak_known.py            # the late-write cases, the unpaired case, three forced runs
 ├── test_model_soak_workflow.py   # docstrings only
 └── test_soak_future_edits.py     # LIVE_CONTENT_TESTS
@@ -592,7 +674,7 @@ One pull request. It changes `tests/model_oracles.py`, `tests/soak_known.py` and
 
 - `Take.entry`, `PutBack` and `SinkEvent` in `tests/model_oracles.py`.
 - `_WRAPPED`'s fifth row, the take wrapper's `entry` and kept entry, the put-back wrapper, and
-  `_SoakRecord.keep`.
+  `_SoakRecord.entries`.
 - `_sink_record`'s and `_projection`'s rendering.
 - `WIRING`'s ninth item, `test_the_soak_is_wired`'s literal and unpaired assertion, and the
   take-order test's `entry` assertion.
@@ -605,7 +687,8 @@ One pull request. It changes `tests/model_oracles.py`, `tests/soak_known.py` and
 
 ### Phase 3: The corpus, the forced runs and the mutants (FR-004)
 
-- The oracle corpus, the late-write cases, the unpaired case and the three forced runs.
+- The oracle corpus, the no-put-back pairing test, the late-write cases, the unpaired case and the
+  three forced runs.
 - `LIVE_CONTENT_TESTS`.
 - Each mutant planted once, reddened by its case and reverted, with the list kept for the pull
   request body.
@@ -615,6 +698,8 @@ One pull request. It changes `tests/model_oracles.py`, `tests/soak_known.py` and
 - §12's item resolved, and the timing item's counts.
 - The soak decision, its History, and the regenerated decisions index.
 - The docstrings, the counts and the inventory row.
+- The earliest-take rationale, checked against the source at the branch head and rewritten where
+  it is stale.
 
 ## Evidence
 
