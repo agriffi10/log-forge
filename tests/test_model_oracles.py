@@ -1817,7 +1817,7 @@ def test_a_put_back_undoes_the_take_it_names(
     close with the take that closed it; a put-back between Shape A's takes excuses nothing; two
     takes pending, the later put back, leaves the earlier to own the close, which only identity
     gets right; and a put-back that names no pending take, a discharged one, or two at once is
-    ``unpaired-put-back``, a wiring failure. Each case asserts the whole pairing and every
+    ``unpaired-put-back``, which no row explains. Each case asserts the whole pairing and every
     signature, and each mutant of the walk reddens the case named for it in SPEC-110's table.
     """
     found = pair_takes(events)

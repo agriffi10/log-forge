@@ -141,8 +141,15 @@ unless a later `Take`, recorded after the `PutBack`, took it again.
   still named by that one take.
 
 This is read from the code at `6430b618` and was not measured. FR-002 reads a `PutBack` that names
-no pending take, or more than one, as a wiring failure, so a change to either premise shows up as a
-named failure and cannot hide in the verdict.
+no pending take, or more than one, as `unpaired-put-back`, a failure no row explains, so a change
+to either premise shows up as a named failure and cannot hide in the verdict. That signature has
+a third cause, which is not a fault of the soak's record: a close the take's owner did not make,
+such as a caller's wrapper closing its own member while the library holds a take of that member,
+discharges the pending take as if it were the take's own, and the library's correct put-back of
+that take then names a take already paired (`Take(X) Close PutBack(X)`). No night meets it today,
+because the concurrent forms hand the library plain recorders and no caller's wrapper, so every
+close of a sink is made by the take that owns it. It still fails the soak item, by name, which is
+the safe direction: a reader of a red night finds it under its own signature, not in a verdict.
 
 **Where it shows.** `_sink_record` (`tests/test_invariants_model.py:1316`) renders a `PutBack` as
 `put-back(<by>)` among the marks before a close. `_projection` (`tests/test_soak_known.py:628`)
@@ -224,7 +231,9 @@ put back" case constructs it.
 **The signature.** `check_unowed_repeat` (`:900`) reads `pair_takes` once. For each unpaired
 `PutBack` it adds the key `unpaired-put-back@<index>`, where `<index>` is that `PutBack`'s position
 in the sink's events. These keys come after the `untaken` keys and before the `repeat` ones. Like
-`untaken`, it is a wiring failure of the soak itself. It is not in `KINDS`, so no row explains it,
+`untaken`, it is most often a wiring failure of the soak itself, and it can also come from a close
+the take's owner did not make (FR-001, *One entry, one take*). It is not in `KINDS`, so no row
+explains it,
 whatever row a clearing pull request plants, and a soak item carrying it fails. `KINDS`'s docstring
 names it beside `untaken`.
 

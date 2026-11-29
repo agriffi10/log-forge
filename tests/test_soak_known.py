@@ -50,7 +50,14 @@ from model_oracles import (
 )
 from soak_known import Known
 from test_invariants_model import Recorder, _install, _sink_record, _SoakRecord, _spy_on_takes
-from test_model_oracles import FENCED, SHAPE_A, UNPAIRED_RECORDS, closes_of, open_item_leads
+from test_model_oracles import (
+    FENCED,
+    SHAPE_A,
+    THIRD_CONSEQUENCE,
+    UNPAIRED_RECORDS,
+    closes_of,
+    open_item_leads,
+)
 from test_shutdown_mid_swap import Sink, _force_fenced
 
 if TYPE_CHECKING:
@@ -106,6 +113,26 @@ Written with the forced run's thread names and labels, so that
 :func:`test_a_forced_put_back_of_the_last_take_is_not_the_orphan_late_write` holds this fixed
 record to what the library records. The library still owes the sink a close here, so the late
 write is not the orphan item's.
+"""
+
+THIRD_FORCED: list[SinkEvent] = [
+    Note("MainThread"),
+    LOG_ARM,
+    Write("MainThread"),
+    Take(by="_close_owed", entry=1),
+    PutBack(entry=1, by="_put_back_ordered"),
+    Note(LATE_LOG),
+    Write(LATE_LOG),
+    Take(by="_close_owed", entry=2),
+    _close(2),
+    Arm(by_writer=False, by="_swap_sink"),
+    Take(by="_close_owed", entry=3),
+    _close(2),
+]
+"""SPEC-110's third consequence as the forced run records it: a take put back, then Shape A at 2.
+
+:func:`test_a_forced_put_back_before_shape_a_reads_as_a_repeat` holds it to the library's record,
+and :func:`test_no_known_row_explains_shape_a` holds the live table to never explaining it.
 """
 
 
@@ -343,8 +370,9 @@ def test_a_row_of_another_kind_is_never_honoured() -> None:
 def test_an_unpaired_put_back_is_never_known(events: list[SinkEvent], index: int) -> None:
     """SPEC-110 FR-002: a planted row claiming ``unpaired-put-back`` explains nothing.
 
-    The model is the ``untaken`` case above: an unpaired put-back is a wiring failure of the soak
-    itself, its kind is not in ``KINDS``, and a clearing pull request's row cannot excuse it. The
+    The model is the ``untaken`` case above: an unpaired put-back is a wiring failure of the soak,
+    or a close the take's owner did not make, which no night meets today; its kind is not in
+    ``KINDS``, and a clearing pull request's row cannot excuse it. The
     signature is asserted first, so a rule that dropped it could not pass vacuously.
     """
     planted = Known(
@@ -665,8 +693,25 @@ PLANTED = Known("fenced-rearm", FENCED_LEAD, "repeat", _swap_predicate)
 """The row a clearing pull request could add for the open ``fenced`` item, which must be refused."""
 
 
+_SHAPE_A_RECORDS: dict[str, tuple[list[SinkEvent], str]] = {
+    "shape-a": (SHAPE_A, "CloseBroken:repeat@1"),
+    "fenced": (FENCED, "CloseBroken:repeat@1"),
+    "third-consequence": (THIRD_CONSEQUENCE, "CloseBroken:repeat@2"),
+    "third-forced": (THIRD_FORCED, "CloseBroken:repeat@2"),
+}
+"""Every record of Shape A the guard reads, with the one signature each must carry.
+
+The two third-consequence records are Shape A after a take the library put back (SPEC-110): a
+row keyed on the put-back, which neither of the first two carries, would otherwise explain them
+with every test green.
+"""
+
+
 def _shape_a_explainers(known: Sequence[Known]) -> dict[str, list[str]]:
-    """Returns, for Shape A's record and the forced ``fenced`` record, the rows that explain it.
+    """Returns, for each record of Shape A, the rows that explain it.
+
+    The records are :data:`_SHAPE_A_RECORDS`: Shape A's, the forced ``fenced`` one, and the
+    third consequence, constructed and as the forced run records it.
 
     Args:
       known: The rows to read against.
@@ -677,11 +722,10 @@ def _shape_a_explainers(known: Sequence[Known]) -> dict[str, list[str]]:
     Raises:
       None.
     """
-    records = {"shape-a": SHAPE_A, "fenced": FENCED}
     found: dict[str, list[str]] = {}
-    for name, record in records.items():
+    for name, (record, signature) in _SHAPE_A_RECORDS.items():
         events = list(record)
-        assert soak_verdict.signatures_of(events, closes_of(events)) == ["CloseBroken:repeat@1"], (
+        assert soak_verdict.signatures_of(events, closes_of(events)) == [signature], (
             f"{name} is no longer a repeat close, so explaining nothing here would prove nothing"
         )
         rows = soak_verdict.explain_run([(events, closes_of(events))], known)
@@ -694,8 +738,13 @@ def test_no_known_row_explains_shape_a() -> None:
 
     The open ``fenced`` item's record is Shape A's exactly, and a regression of the swap item
     SPEC-097 closed records the same, so a row for either would read the regression as known.
+    SPEC-110 adds Shape A after a put-back take, constructed and forced, which a row keyed on the
+    put-back could explain without touching the first two.
     """
-    assert _shape_a_explainers(soak_known.KNOWN) == {"shape-a": [], "fenced": []}
+    found = _shape_a_explainers(soak_known.KNOWN)
+    assert found == {name: [] for name in _SHAPE_A_RECORDS}, (
+        f"a live row explains a record of Shape A: {found}"
+    )
 
 
 def test_a_planted_fenced_row_is_refused_though_its_item_is_open() -> None:
@@ -706,7 +755,100 @@ def test_a_planted_fenced_row_is_refused_though_its_item_is_open() -> None:
     """
     assert PLANTED.item in open_item_leads()
     planted = (*FIXTURE, PLANTED)
-    assert _shape_a_explainers(planted) == {"shape-a": ["fenced-rearm"], "fenced": ["fenced-rearm"]}
+    assert _shape_a_explainers(planted) == {
+        "shape-a": ["fenced-rearm"],
+        "fenced": ["fenced-rearm"],
+        "third-consequence": [],
+        "third-forced": ["fenced-rearm"],
+    }
+
+
+def _put_back_repeat(events: Sequence[SinkEvent], closes: Closes) -> bool:
+    """A hostile repeat row's predicate: the sink's record carries a put-back.
+
+    Args:
+      events: One sink's events.
+      closes: Its close record, unread.
+
+    Returns:
+      Whether any event is a :class:`PutBack`.
+
+    Raises:
+      None.
+    """
+    del closes
+    return any(isinstance(event, PutBack) for event in events)
+
+
+PUT_BACK_REPEAT = Known("put-back-repeat", FENCED_LEAD, "repeat", _put_back_repeat)
+"""A row a clearing pull request could add that reads Shape A after a put-back as known."""
+
+
+def test_a_planted_put_back_row_is_refused_though_its_item_is_open() -> None:
+    """SPEC-110: a repeat row keyed on a put-back explains Shape A after one, and the guard sees it.
+
+    Neither Shape A's record nor the forced ``fenced`` one carries a put-back, so with only those
+    two the guard would read this row as harmless; the third consequence's two records name it.
+    """
+    assert PUT_BACK_REPEAT.item in open_item_leads()
+    found = _shape_a_explainers((*FIXTURE, PUT_BACK_REPEAT))
+    assert found == {
+        "shape-a": [],
+        "fenced": [],
+        "third-consequence": ["put-back-repeat"],
+        "third-forced": ["put-back-repeat"],
+    }, found
+
+
+def foreign_kinds(rows: Sequence[Known]) -> list[str]:
+    """Returns one finding per row whose kind is neither a sink kind a row may explain nor overrun.
+
+    ``explain`` reads only rows of a kind in ``soak_verdict.KINDS`` and ``explain_overrun`` only
+    the ``OVERRUN`` row, so a row of any other kind explains nothing; held here, outside the
+    clearing files, so a row claiming ``untaken`` or ``unpaired-put-back`` is named at once
+    rather than lying inert in the clearing file (SPEC-110).
+
+    Args:
+      rows: The rows to check.
+
+    Returns:
+      ``<name>: kind <kind> is not one a row may explain`` for each such row, in order.
+
+    Raises:
+      None.
+    """
+    allowed = (*soak_verdict.KINDS, soak_verdict.OVERRUN)
+    return [
+        f"{row.name}: kind {row.kind} is not one a row may explain"
+        for row in rows
+        if row.kind not in allowed
+    ]
+
+
+def test_every_known_row_has_a_kind_a_row_may_explain() -> None:
+    """SPEC-110: every live row's kind is a sink kind in ``KINDS``, or the overrun kind."""
+    assert foreign_kinds(soak_known.KNOWN) == []
+
+
+@pytest.mark.parametrize(
+    ("rows", "says"),
+    [
+        ((FIXTURE_ROW, OVERRUN_ROW), ""),
+        (
+            (FIXTURE_ROW, Known("explains-unpaired", "A fixture lead", "unpaired-put-back")),
+            "explains-unpaired: kind unpaired-put-back is not one a row may explain",
+        ),
+        (
+            (Known("explains-untaken", "A fixture lead", "untaken"),),
+            "explains-untaken: kind untaken is not one a row may explain",
+        ),
+    ],
+    ids=["a-sink-row-and-the-overrun-row", "unpaired-put-back", "untaken"],
+)
+def test_the_kind_check_can_actually_fail(rows: tuple[Known, ...], says: str) -> None:
+    """SPEC-110: the kind check names a row of a kind no reading honours, and is silent otherwise."""
+    found = foreign_kinds(rows)
+    assert found == ([says] if says else []), found
 
 
 def test_a_soak_record_names_who_armed_and_took_and_what_came_after() -> None:
@@ -1170,6 +1312,7 @@ def test_a_forced_put_back_before_shape_a_reads_as_a_repeat(
         *late,
         *shape_a,
     ], _projection(second)
+    assert _projection(second) == _projection(THIRD_FORCED), _projection(second)
     found = soak_verdict.signatures_of(first, control.record.closes())
     assert found == ["CloseBroken:repeat@2"], found
     assert soak_verdict.signatures_of(second, undone.record.closes()) == found, (

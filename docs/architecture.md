@@ -2721,8 +2721,9 @@ an item leaves this list when a spec closes it, not because the arc names it.
   in-flight entry its take returned, which every `Take` now records as `entry` and the record
   keeps alive for the test. `pair_takes` (`tests/model_oracles.py`), the one walk the repeat rule
   and the late-write row both read, removes the take a put-back names; a put-back that names no
-  pending take, or more than one, is `unpaired-put-back`, a wiring failure of the soak that no
-  row may explain. `orphan_late_write` reads the last take no put-back undid and refuses once a
+  pending take, or more than one, is `unpaired-put-back`, which no row may explain: a wiring
+  failure of the soak, or a close the take's owner did not make, such as a caller's wrapper
+  closing its own member, which no night meets because the concurrent forms use no such wrapper. `orphan_late_write` reads the last take no put-back undid and refuses once a
   put-back follows it. So the second consequence now stays red, `late-write@1` with no known
   shape; the third reads `repeat@2`, as the same steps do with no put-back; and the first reads
   clean against the take that did close the sink. Three forced runs in

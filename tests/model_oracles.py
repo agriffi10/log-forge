@@ -916,8 +916,18 @@ def pair_takes(events: Sequence[SinkEvent]) -> Pairing:
     order and keeps the takes still pending. A :class:`Take` joins them. A :class:`PutBack`
     removes the one pending take whose ``entry`` equals its own; when no pending take names that
     entry, or more than one does, the put-back is **unpaired** and nothing is removed, which the
-    repeat rule reports as a wiring failure of the soak itself. A :class:`Close` discharges the
-    earliest take still pending, or gets ``None`` when none is left.
+    repeat rule reports as ``unpaired-put-back``. A :class:`Close` discharges the earliest take
+    still pending, or gets ``None`` when none is left.
+
+    **An unpaired put-back has three causes.** The record missed the take (the take wrapper is
+    broken), or one ``id()`` named two entries (the record stopped keeping them alive): both are
+    wiring failures of the soak. The third needs no fault in either. A close that the take's
+    owner did not make, such as a caller's wrapper closing its own member while the library
+    holds a take of that member, discharges the pending take as if it were the take's own; the
+    library's correct put-back of that take then names a take already paired, which the walk
+    reads as ``Take(X) Close PutBack(X)``. No soak night can meet it today: the concurrent forms
+    hand the library plain recorders and no caller's wrapper, so every close of a sink is made
+    by the take that owns it.
 
     **By identity, not order.** No second take of a sink lands between a take and its put-back:
     the taken entry stays in flight until the put-back discharges it, ``Runtime.held`` answers
@@ -1007,9 +1017,13 @@ def check_unowed_repeat(events: Sequence[SinkEvent]) -> None:
 
     SPEC-110: the takes are :func:`pair_takes`'s, so no close is paired with a take a put-back
     undid. A put-back that names no pending take, or more than one, is reported as
-    ``unpaired-put-back@<index>``, its position in the sink's events: like ``untaken``, a wiring
-    failure of the soak itself, which no known row may explain. The keys come in that order:
-    ``untaken``, then ``unpaired-put-back``, then ``repeat``.
+    ``unpaired-put-back@<index>``, its position in the sink's events, and no known row may
+    explain it. It is a wiring failure of the soak, a missed take or a reused ``id()``, or a
+    close the take's owner did not make, such as a caller's wrapper closing its own member,
+    which uses up the pending take before the library's correct put-back of it; the concurrent
+    forms hand the library no caller's wrapper, so no night meets that third cause today
+    (:func:`pair_takes`). The keys come in that order: ``untaken``, then ``unpaired-put-back``,
+    then ``repeat``.
 
     Args:
       events: One sink's events, in the order recorded.

@@ -62,7 +62,10 @@ as a `PutBack` naming, by `id()`, the in-flight entry its take returned, which e
 records as `entry` and the record keeps alive for the test, so one `id()` names one entry.
 `pair_takes` removes the take a put-back names, by identity and not by order, so the repeat rule
 pairs no close with a take that closed nothing. A put-back naming no pending take, or more than
-one, is `unpaired-put-back`, a wiring failure of the soak that no known row may explain. The
+one, is `unpaired-put-back`, which no known row may explain: a wiring failure of the soak, or a
+close the take's owner did not make, such as a caller's wrapper closing its own member, which
+uses up the pending take before the library's correct put-back. No night meets the second today,
+because the concurrent forms hand the library plain recorders and no caller's wrapper. The
 late-write row reads the last take no put-back undid and explains nothing once a put-back follows
 it, because the library then still owes the sink a close and the orphan item's sink is owed
 nothing. A put-back excuses no repeat close: it returns a sink already owed, so it is neither a
@@ -139,12 +142,14 @@ falls back on a value it cannot parse.
 
 - **Refined** by SPEC-110: the soak wraps `_CloseRegistry.put_back` as a fifth name and records a
   `PutBack` naming the entry its take returned; a put-back undoes that take by identity, an
-  unpaired one is a wiring failure no row explains, and the late-write row explains nothing after
+  unpaired one is a failure no row explains, and the late-write row explains nothing after
   a trailing put-back. The wiring set holds nine items. The earliest-take rationale was corrected:
   ~~a sink change can hand its close to a closer thread that a `shutdown()`'s inline close
   overtakes~~ cannot happen, since a sink's next take waits for its close; the rule is unchanged.
-  The fence was rewritten to fit the register's byte cap, dropping "where one caller makes it
-  exact", which the title states, and naming the repeat rule more briefly. Body refined in place.
+  The fence was rewritten to fit the register's byte cap: it drops "where one caller makes it
+  exact", which the title states, names the sequential repeat rule more briefly, no longer names
+  `model-soak.yml`, and says "a log entering … writing" for "a log that entered … wrote". Body
+  refined in place.
 - **Reversed in part** by SPEC-109, on Andrew's decision of 2026-11-27. ~~A gating assertion
   excused as known~~ was on the *Do NOT build* list without exception; now a small overrun of
   calls given no timeout, each at most 0.5 s past the bound, is the known shape

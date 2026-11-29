@@ -12,8 +12,9 @@
 - **One pairing walk.** `pair_takes` in `tests/model_oracles.py` returns a `Pairing` (`owners`,
   `undone`, `unpaired`), and `take_of_each_close`, `check_unowed_repeat` and the late-write row all
   read it. A put-back removes the pending take it names, by identity rather than by order. A
-  put-back that names no pending take, or more than one, is `unpaired-put-back`, a wiring failure
-  of the soak that no known row may explain, since `KINDS` in `tests/soak_verdict.py` excludes it.
+  put-back that names no pending take, or more than one, is `unpaired-put-back`, which no known
+  row may explain, since `KINDS` in `tests/soak_verdict.py` excludes it: a wiring failure of the
+  soak, or a close the take's owner did not make, which no night meets today.
   A record with no put-back pairs exactly as before.
 - **The late-write row reads the take that stood.** `orphan_late_write` in `tests/soak_known.py`
   reads the last take no put-back undid, and explains nothing once a put-back follows that take,
@@ -27,8 +28,9 @@
 - **The measured rate.** No put-back has been met unforced so far: a counter on `put_back` counted
   none over 1,500 soak items, and a differential run counted none in 371,666 takes (SPEC-110
   *Evidence*, measured on `d307e376`). The consequences were reached only by forcing an interrupt.
-- **Deviations:** none from the reviewed spec. Nothing under `src/` changed, so no release note is
-  owed.
+- **Deviations:** none from the reviewed spec. The unowed-repeat parametrisation and the
+  earliest-take record moved into module constants, unchanged in content, and the collected test
+  ids for them are identical. Nothing under `src/` changed, so no release note is owed.
 
 ## What changed from earlier specs?
 

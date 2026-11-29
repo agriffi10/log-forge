@@ -1226,8 +1226,8 @@ def _install(monkeypatch: pytest.MonkeyPatch, soak: _SoakRecord) -> None:
     close it, and against that take such a log's ``Note`` reads true: it passed its owed check
     before it. The late-write row reads the last take no put-back undid, and explains nothing
     once a put-back follows that take, since the library then still owes the sink a close. A
-    put-back that names no single pending take is ``unpaired-put-back``, a wiring failure no row
-    explains. Nor is every log that passed its owed check before a take recorded with no ``Arm``
+    put-back that names no single pending take is ``unpaired-put-back``, which no row explains:
+    a wiring failure, or a close the take's owner did not make (``pair_takes`` names the causes). Nor is every log that passed its owed check before a take recorded with no ``Arm``
     after it: another log arming the sink later leaves one, and the late-write row, which is
     narrower than "passed before the take" on purpose, declines.
 
@@ -1354,7 +1354,8 @@ def _sink_record(index: int, keys: list[str], events: list[SinkEvent], closes: C
             between = " ".join(marks) or "nothing"
             lines.append(
                 f"  close {seen}: entered at {event.count}, returned at {returned}, on "
-                f"{event.thread}{gap}; arms, writes and takes before it: {between}"
+                f"{event.thread}{gap}; arms, notes, writes, takes and put-backs before it: "
+                f"{between}"
             )
             previous = event.at
             seen += 1
