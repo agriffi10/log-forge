@@ -1,8 +1,8 @@
 ---
 type: Spec
 id: SPEC-108
-title: "A Sink Change a Shutdown Withheld Arms Nothing"
-description: "Stops a configure(sink=...) that a concurrent shutdown() overtook from arming the sink that shutdown() already closed, on every retarget verdict, unless the same section cedes a kept sink into that sink's graph, and has the worker arm the sink it is about to write when nothing owes it, as the orphan path does, so the sink a caller installs is closed once, after its last write, rather than a second time at the same write count by a later shutdown() or the exit."
+title: "A Sink Change a Shutdown Withheld Arms Nothing Where the Shutdown Saw Its Worker"
+description: "Stops a configure(sink=...) that a concurrent shutdown() overtook from arming the sink that shutdown() already closed, when the shutdown's take saw the worker the change retargets or the retarget declined, unless the same section cedes a kept sink into that sink's graph, so the sink a caller installs in the order the nightly soak met is closed once, after its last write, rather than a second time at the same write count."
 spec_status: In Progress
 depends_on: [SPEC-097, SPEC-099]
 ---
@@ -13,9 +13,8 @@ A caller who installs a sink with `configure(sink=…)` while another thread is 
 have that sink closed twice: once by the `shutdown()`, and again, with nothing written in between,
 by a later `shutdown()` or by the process exit. The two closes run one after the other and lose no
 event, but a sink's `close()` is the caller's own code, and invariant 5 promises it runs once. This
-spec makes the change that the `shutdown()` overtook leave that sink alone, and makes every writer
-of the sink, the worker included, answer for its own write, so the sink is closed once, after its
-last write.
+spec makes the change that the `shutdown()` overtook leave that sink alone wherever nothing can
+write it afterwards, so the sink is closed once.
 
 SPEC-097 FR-001 built the mark that tells a change a stop has closed its sink: a `_close_owed`
 take that takes the sink a published change installs marks the change `withheld`. It kept the
@@ -53,126 +52,143 @@ because the sink is the same, and A's take lands between that check and C's deci
 eighteen traced hits the verdict was `fenced` (seventeen) or `unfenced` (one) and `withheld` was
 true, so SPEC-097's mark worked and only the kept arm undid it.
 
-**Why the change's arm cannot simply be dropped.** On the no-worker branch of `_shutdown_worker`,
-the first `_close_owed` take can run while no worker exists at all, so it cannot decline for a late
-worker's signal. A worker W built after that take, on S0, can then be retargeted by a change the
-take already marked withheld: W's epoch has not been passed, so the reassign succeeds, the retarget
-answers `fenced`, and W can then write S1 after S1's close. With the change's arm withheld and
-nothing else changed, S1 is written after its last close and owed by nothing, so neither a later
-`shutdown()` nor the exit closes it. Today the kept arm happens to cover that write.
+**The mechanism: a keyed withhold.** Andrew chose it on 2026-11-29 ("Keyed withhold"). It is three
+edits in `src/log_foundry/_lifecycle.py`, and nothing else in `src/` changes.
 
-**So every writer arms for itself.** This spec has three parts:
+1. `_Operation` gains `withheld_saw: Worker | None`. `_close_owed`'s take section sets it beside
+   `withheld = True`, to the worker that section read (`_state.worker_exists()`). Each marking take
+   overwrites it, so the last one wins.
+2. On the worker branch, the arm after a retarget moves below the `joins` computation, before the
+   cedes, and becomes
+   `if joins or not (op.withheld and (outcome.verdict == "declined" or op.withheld_saw is worker))`.
+   Here `worker` is the one this call's first section read and retargeted.
+3. On the no-worker branch, the arm becomes `if not op.withheld or joining:`.
 
-1. A withheld change arms nothing, on every verdict, unless the same locked section cedes a kept
-   sink into `new_sink`'s graph. Then it arms `new_sink`, because a ceded sink is closed only
-   through its holder, and `_CloseRegistry.cede` relies on that holder being owed. The rule is the
-   same on both branches. Andrew decided the exception on 2026-11-29 ("Keep the arm only for a
-   cede") after the plan review measured a withhold without it losing a close (see *The cede
-   exception* below).
-2. The worker arms the sink it is about to write when nothing owes it. Before each sink call on the
-   drain thread, `Worker._emit` calls `_lifecycle.rearm_if_released` on the very object that call
-   then writes. On the engine path it arms only a sink the engine will call, one that offers
-   `deliver`, since `_engine.run_delivery` returns `None` without calling a sink that does not.
-   That is the orphan path's arm on its owed miss (`_note_orphan_emit`), made on the worker path,
-   so both delivery paths now arm for their own write (invariant 6).
-3. `Worker.retarget` rebinds `_held` before `self.sink` in its reassign section, so after a
-   retarget that no other retarget overlaps, the drain thread never reads a sink it does not hold.
-   That is why the worker's owed check and its write cannot straddle a take. A take requires
-   `not Runtime.held(sink)`, and `Worker.may_be_inside` is true while the thread lives and the sink
-   is in `_held`. Two unserialized retargets, after `config.py`'s "proceeded alongside" line, can
-   still leave `self.sink` out of `_held` through the fence's prune of the displaced sink
-   (`worker.py:1998`). That case predates this spec, is announced as "may be closed twice", and is
-   not changed here.
+So a withheld change arms nothing when the marking take saw the worker it retargets, or when the
+retarget declined, as today. It still arms when the marking take saw no worker, and whenever its
+section cedes a kept sink.
 
-The other writers already arm for themselves: an orphan log on its owed miss, a worker built later
-at its build (`_get_worker`), and a factory sink by `rearm_if_released`. The exit drain is
-`_shutdown_worker` too, so its takes are the same takes.
+**Why it is safe: a take that saw the worker means that worker cannot write the sink again.**
+Assume a take took `installing` and saw the worker W that the change retargets.
 
-**The one consequence, accepted by Andrew on 2026-11-29 ("Accept, record it").** With four threads,
-an orphan log that passed its owed check before the stop's take writes to the sink after the close
-while a concurrent change installing that same sink is still deciding. Today that change's arm
-happens to close the sink again after that write. After this spec the write is the open §12 item
-*An orphan log that passed its owed check before a `shutdown()` took its sink writes after the
-close, and the sink is owed nothing*, which already occurs with no sink change. Andrew accepted it
-before the mechanism was revised to add the worker's arm. The revision does not change it: the
-worker's arm answers only the worker's own writes, and the cede exception keeps the arm wherever a
-cede depends on it. So this is still the only interleaving known to lose an accidental close: every
-arm the withhold now drops is one that no cede needs, and every writer after the take arms for
-itself, except this orphan log, which passed its check before the take. FR-002 records it.
+- Every take that proceeds while a worker exists comes after some stop retired that worker and
+  called `Worker.claim_stop`, which takes `Worker._lock`. On the worker branch that is
+  `_shutdown_worker`'s entry section, and on the late-worker loop it is the section before its
+  takes. The one take that can run with a worker existing and unclaimed is the no-worker branch's
+  first take with a late worker, and that take declines while the current signal is that worker's
+  unset event
+  (`docs/decisions/sink-lifecycle/a-stop-never-takes-while-the-current-signal-is-the-unset-event-of-a-worker-built-since-its-entry.md`).
+- `Worker.retarget` reads the retirement count and reassigns inside one `Worker._lock` section.
+  Either the reassign came first, in which case `installing` is in W's `_held` and `Runtime.held`
+  keeps the take off it until W's thread has ended; or the reassign comes after the claim, reads
+  the moved count and answers `declined`.
+- A process builds one worker: `_get_worker` builds only when `_state.worker_exists()` is `None`,
+  and nothing clears `_state._worker`. A forked child clears `_swaps_running`, so no change carries
+  a mark across a fork. So `withheld_saw is worker` means "a worker existed at the take".
 
-**The cede exception, and its accepted cost.** On either branch, `_swap_sink` can cede a kept owed
-sink into the graph `new_sink` installs: the worker branch's `joins`, which include the displaced
-sink when `fenced_out` holds, and the no-worker branch's `joining`. A ceded sink leaves the owed
-record with no close, because its holder's close forwards to it. With the arm withheld, that
-holder is not owed, so the ceded member is owed by nothing. The plan review measured this with a
-caller's wrapper W whose `inner` is K:
+When the take saw no worker, the worker the change retargets was built after the take and may write
+`installing`, so the arm stays, exactly as on `main`. No withheld decision therefore leaves a live
+worker's sink owed by nothing. That matters because four SPEC-087 guard paths read "in use" from the
+owed record: the stale loop's `in_use`, the first and second swap `_Keep`'s `remaining`, and
+`_close_owed`'s pass-over. A design that leaves the live sink unowed opens a window in which they
+close a sink under a live write (*Scope*, Out).
 
-1. A no-worker stop's first take closes W and marks the change C withheld.
-2. A late worker built on K arms K and writes it.
-3. C retargets the worker from K to W and gets `fenced`.
-4. C arms nothing but cedes K.
-5. K is written after its last close and owed by nothing.
+**What the keyed withhold leaves, recorded.** Two narrow double closes remain, both in sequence and
+both losing nothing, and both are invariant 5's recorded exceptions after this spec (FR-004).
 
-This happened in 5 of 5 runs of the reviewer's `cede_wrap.py` on the plan's tree. The no-worker
-branch has had the same gap since SPEC-097, since it cedes `joining` and skips its arm when
+- **The residual.** A no-worker stop's first take, made before any worker existed, marks a change.
+  That change keeps its arm when it retargets the late worker built after that take. Where that
+  worker writes nothing to `installing` afterwards, `installing` is closed a second time in
+  sequence at the same write count. This is unchanged from `main`, and narrower than the exception
+  it replaces, which covered every `fenced` retarget.
+- **The cede cost.** On either branch, `_swap_sink` can cede a kept owed sink into the graph
+  `new_sink` installs: the worker branch's `joins`, which include the displaced sink when
+  `fenced_out` holds, and the no-worker branch's `joining`. A ceded sink leaves the owed record with
+  no close, because its holder's close forwards to it, so `_CloseRegistry.cede` relies on the holder
+  being owed. Without the arm, a ceded member written after the stop's close would be owed by
+  nothing. Andrew decided on 2026-11-29 to "Keep the arm only for a cede", and accepted the cost.
+  In that case the holder, a caller's wrapper W over K in the measured case, which the stop already
+  closed, is closed a second time in sequence at the same write count, as on `main`. Its member is
+  closed after its last write.
+
+The no-worker branch has had a gap since SPEC-097: it cedes `joining` and skips its arm when
 withheld. Measured by this spec's author with an order that needs no worker (FR-001), it is on
-`main` today. Under Andrew's rule, C arms W whenever it cedes, so K's last close comes after its
-last write. The cost, which he accepted: in that case W, already closed by the stop, is closed a
-second time in sequence at the same write count, which is today's behaviour there, and no close is
-lost. FR-004 records it as a recorded exception of invariant 5 and as a narrowed open item in §12.
+`main` today, leaving K written after its last close and owed by nothing. The cede exception closes
+it.
+
+**The orphan-log sliver, accepted by Andrew on 2026-11-29 ("Accept, record it").** Wherever the
+withhold now drops an arm, an orphan log that passed its owed check before the stop's take, on a
+fourth thread, writes to the sink after the close. Today the change's arm happens to close the sink
+again after that write. After this spec that write is the open §12 item *An orphan log that passed
+its owed check before a `shutdown()` took its sink writes after the close, and the sink is owed
+nothing*, which already occurs with no sink change. He accepted it before the mechanism was
+replaced. The keyed withhold drops arms in fewer cases than the design he accepted it for. It is
+still the only interleaving known to lose an accidental close: the worker the change retargets
+cannot write again, a worker built later is impossible in the process, and every other writer arms
+on its own miss.
 
 ## Scope
 
 ### In Scope
 
-- `_swap_sink` arming nothing for a withheld change, on every retarget verdict and on both
-  branches, unless the same section cedes a kept sink into `new_sink`'s graph, and
-  `Worker.retarget` rebinding `_held` before `self.sink` (FR-001).
-- The worker arming the sink it is about to write when nothing owes it, and holding every write a
-  caller relied on to the close it is owed, with the one recorded consequence (FR-002).
+- The keyed withhold on `_swap_sink`'s worker branch and the cede exception on both branches, with
+  `_Operation.withheld_saw` (FR-001).
+- Holding every write a caller relied on to the close it is owed, and showing that the design
+  opens no window for the guard paths (FR-002).
 - The four forced probes brought into the repo, and the soak's known-shape file and its tests
   brought to the fixed record (FR-003).
-- The record: the decision file, invariants 5 and 6, `docs/architecture.md` §12, SPEC-097 FR-001's
-  superseded clause, and the pending release notes (FR-004).
+- The record: the decision file, invariant 5's exceptions, `docs/architecture.md` §12, SPEC-097
+  FR-001's superseded clause, and the pending release notes (FR-004).
 
-**The twin paths** (invariant 6). The two delivery paths are the orphan path, which arms on its
-owed miss in `_note_orphan_emit`, and the worker path, which after this spec arms on its miss in
-`Worker._emit`. The worker path has two sink calls, the engine's `run_delivery` and each 1.x
-`emit` attempt, and both arm. `_swap_sink` has two branches, no-worker and worker, and the worker
-branch has three verdicts, `fenced`, `unfenced` and `declined`. The retarget reaches `fenced` by a
-reassign or by a same-sink answer at once. One rule holds on all of them: a withheld change does
-not arm unless its section cedes. The stopping calls are a `shutdown()` on another thread and the exit drain, which are both
-`_shutdown_worker`, on its worker branch and on its no-worker branch with a late worker.
+**The twin paths** (invariant 6). `_swap_sink` has two branches, no-worker and worker, and the
+worker branch has three verdicts, `fenced`, `unfenced` and `declined`. The retarget reaches `fenced`
+by a reassign or by a same-sink answer at once. The marking takes are every `_close_owed` take:
+- the worker branch's take after its stop;
+- the no-worker branch's first take, with or without a late worker;
+- the late-worker loop's retake while a publishing worker drains;
+- the final pass.
+
+Each one sets `withheld_saw` to what it read, and the last mark wins. The stopping calls are a
+`shutdown()` on another thread and the exit drain, both `_shutdown_worker`. The no-worker branch's
+rule and the worker branch's rule agree on the cede exception. They differ only in the key, which
+the no-worker branch does not need, since it retargets no worker.
 
 ### Out of Scope
 
-- **Keying the withhold on whether the marking take saw the worker the change retargets.**
-  Rejected. That design keeps the arm when the take ran before any worker existed, so it fixes
-  `probe_sequential.py` and `probe_built_after_first_take.py` (0 of 5 runs each written after the
-  last close). But it leaves the residual double close: `probe_residual_no_write.py` closes S1
-  twice at count 1 in 5 of 5 runs.
+**The rejected designs, each measured, 5 runs per probe unless stated:**
+
+- **The universal withhold alone** (`if not op.withheld:` on every verdict). Rejected because it
+  loses a close. `probe_sequential.py` and `probe_built_after_first_take.py` each left S1 written
+  after its last close and owed by nothing in 5 of 5 runs, where the worker built after a no-worker
+  stop's first take writes the closed sink.
+- **The universal withhold plus the worker's own arm.** Here `Worker._emit` arms the sink it is
+  about to write on an owed miss, and `Worker.retarget` rebinds `_held` before `sink`. Rejected
+  after three successive findings:
+  - an engine-arm straddle, in which `a1_engine_arm_straddle.py` closed S1 twice at count 1 in 5 of
+    5 until the engine-path arm was gated on `_probe`;
+  - the cede, in which `cede_wrap.py` exited 4 in 5 of 5 with K written after its last close;
+  - the four guard windows, in which the sweep's rows 3a, 3b, 3c and 2 (`r3/rows.py`) were
+    reachable 5 of 5 each, against none on `main`.
+- **That design plus a four-site guard** on the stale loop, both `_Keep`s and `_close_owed`'s
+  pass-over. It is correct, with the rows at 0, but larger, and Andrew did not choose it.
 - **A write counter**, so that a withheld change could tell a sink written after the stop's take.
-  Rejected as unneeded once every writer arms for itself.
-- **Closing the cede exception's double close.** The holder a stop already closed is still closed a
-  second time in sequence at one count. That needs a cede that does not depend on an owed holder,
-  which is not designed. FR-004 leaves it open in §12 as a narrowed item.
+  Rejected as unneeded.
+- **Closing the residual and the cede cost.** Both stay open in §12 as one narrowed item (FR-004).
+  Closing the residual needs a mark that can tell whether a late worker wrote `installing` after
+  the take. Closing the cede cost needs a cede that does not depend on an owed holder. Neither is
+  designed.
 - **The orphan late-write item's own fix.** The §12 item *An orphan log that passed its owed check
   before a `shutdown()` took its sink writes after the close…* stays open, and FR-004 adds one
   sentence to it.
-- **Relabelling the soak's arms.** The worker's arm records in the soak as a non-writer arm by
-  `rearm_if_released`, printed `arm(change:rearm_if_released)`, as a factory sink's arm already
-  does. The repeat rule does not need to read it as a writer's arm. The worker makes it just before
-  its sink call, so a close it makes owed follows a write, which moves the count. An arm with no
-  write after it would be a real second close at one count, and the soak should report that red.
-- **The soak's timing ceiling** (SPEC-109).
+- **Anything outside `_lifecycle.py` in `src/`.** No change to `worker.py` or `sinks/`.
 - **Any `configure()` docstring claim about closes.** `config.py`'s *Every sink this has been given
   is closed* paragraph belongs to a separate §12 item, and this spec neither edits it nor makes it
   stronger.
 - **A new `KNOWN` row** in `tests/soak_known.py`, for this shape or any other.
 - **Invariant 5's exception for a change that starts after a `shutdown()` and retargets a worker
   built during it**, which says the change may "leave the sink that change installs open until a
-  later `shutdown()` or the exit closes it" (in `docs/invariants.md` a struck clause sits between
-  "may" and "leave", so the quote starts at "leave"). It still holds where the stop does not take
+  later `shutdown()` or the exit closes it". In `docs/invariants.md` a struck clause sits between
+  "may" and "leave", so the quote starts at "leave". It still holds where the stop does not take
   the sink, which is the order with no log call, and it stays.
 - **`README.md`.** It says nothing about this behaviour and is not changed.
 
@@ -180,29 +196,34 @@ not arm unless its section cedes. The stopping calls are a `shutdown()` on anoth
 
 ## Functional Requirements
 
-### FR-001: A withheld sink change arms nothing unless it cedes, and the worker holds a sink before it can read it
+### FR-001: A withheld change arms nothing where its marking take saw the worker, except for a cede
 
 #### Description:
 
-Once a stop's `_close_owed` take has taken the sink a change installs and marked the change
-`withheld`, the change arms nothing for a second close, unless the same locked section cedes a kept
-sink into `new_sink`'s graph. Then it arms `new_sink`, because the cede needs an owed holder. This
-holds whether the retarget answered `fenced` (by a reassign or at once on the same sink),
-`unfenced` or `declined`, and on the no-worker branch. A change that is not withheld arms as it
-does today. A retarget that raises arms nothing, as today.
+The three edits of the Overview's *mechanism*, in `src/log_foundry/_lifecycle.py`:
 
-- On the no-worker branch the arm's condition becomes `if not op.withheld or joining:`.
-- On the worker branch the arm after a retarget moves below the `joins` computation, before the
-  cedes, and becomes `if not op.withheld or joins:`. `joins` never holds `new_sink`, so computing it
-  before the arm reads the same record.
+- **The key.** `_Operation` gains `withheld_saw: Worker | None`, initialised `None`. In
+  `_close_owed`'s take section, the loop that sets `swap.withheld = True` also sets
+  `swap.withheld_saw = worker`, the value that section read from `_state.worker_exists()`. A later
+  marking take overwrites it.
+- **The worker branch.** The arm after a retarget moves below the `joins` computation, before the
+  cedes, and becomes
+  `if joins or not (op.withheld and (outcome.verdict == "declined" or op.withheld_saw is worker))`.
+  `joins` never holds `new_sink`, so computing it first reads the same record.
+- **The no-worker branch.** The arm becomes `if not op.withheld or joining:`.
 
-The tests of the cede exception are derived from the reviewer's `cede_wrap.py`, in which S1 is a
-caller's wrapper W over K, and K is the sink the worker was delivering to. That is the worker
-branch, run both with W's `close()` forwarding to K and without (`noforward`). The no-worker twin
-uses an order that needs no worker, measured under *Evidence*:
+A change that is not withheld arms as it does today. A retarget that raises arms nothing, as today.
 
-1. `configure(sink=W)`, then a log outside a span that reads W from the config and is held before
-   its arm.
+The tests of the cede exception come from the reviewer's `cede_wrap.py`. In it, S1 is a caller's
+wrapper W over K, and K is the sink the worker was delivering to. It is the worker branch, run with
+W's `close()` forwarding to K and without (`noforward`). There, the marking take is a no-worker
+stop's first take, which saw no worker, so the key alone keeps the arm. The test holds the outcome
+as `main`'s.
+
+The no-worker twin uses an order that needs no worker, measured under *Evidence*:
+
+1. `configure(sink=W)`, then a log outside a span reads W from the config and is held before its
+   arm.
 2. `configure(sink=K)` returns at once with nothing owed. The held log then arms W and writes W,
    so W is owed while the config names K.
 3. A `shutdown()` A enters with no worker and is held at its swap wait.
@@ -212,192 +233,132 @@ uses an order that needs no worker, measured under *Evidence*:
 7. A returns.
 8. C is released. Its no-worker branch finds K owed and kept by W's graph, so K is in `joining`.
 
-On `main`, and on a withhold with no cede exception, C arms nothing and cedes K, so K is written
-after its last close and owed by nothing. Under the rule, C arms W, and K is closed after its last
-write.
+On `main`, C arms nothing and cedes K, so K is written after its last close and owed by nothing.
+Under the rule, C arms W, and K is closed after its last write.
 
-In `Worker.retarget`'s second `self._lock` section, the one that reads the retirement count and
-reassigns, the `_held` rebind moves before the `self.sink` assignment, and the method's docstring
-says why. The drain thread reads `self.sink` with no lock. With the old order, it could read the
-new sink before `_held` held it, so a take could pass `Runtime.held` and close a sink the thread
-was about to write. The claim is for a retarget no other retarget overlaps: an unserialized pair
-can still leave `self.sink` out of `_held` through the fence's prune of the displaced sink
-(`worker.py:1998`), which predates this spec, is announced by `config.py` as "may be closed
-twice", and is not changed here.
+**The worker branch's `joins` term needs its own test.** In `cede_wrap.py` the key keeps the arm
+regardless. A test must reach a worker-branch cede whose marking take saw the worker. The plan
+derives the order. One candidate, read from the code and not run:
+
+1. The stop's last take, which saw W, takes W's graph root and K after W's thread ended.
+2. A log that resolved K from an earlier config arms K and writes it.
+3. The change, `fenced`, finds K owed and kept, so K is in `joins`.
 
 `tests/test_worker_predicate_roster.py` keys each predicate by its text and occurrence. Its rows
-for `not op.withheld` and `not (op.withheld and outcome.verdict == 'declined')` are replaced by
-rows for the two new conditions, each with its reason.
+for `not op.withheld` and `not (op.withheld and outcome.verdict == 'declined')` are replaced by rows
+for the two new conditions, and the `withheld_saw is worker` term gets a row of its own, each with
+its reason.
 
-**Docstrings that become false or incomplete, for revision:**
+**Docstrings to revise:**
 
 - `_swap_sink`'s "The owner then arms ``new_sink`` **whether or not the worker adopted it**", and
-  its `declined` bullet's "the new one is armed anyway". Both become: a withheld change arms
-  nothing on any verdict unless its section cedes, because every writer arms for itself.
-- `_swap_sink`'s three sentences that place the cede in the section that arms its holder: "is made
+  its `declined` bullet's "the new one is armed anyway", become the keyed rule with its reason.
+- `_swap_sink`'s three sentences that place the cede in the section that arms its holder ("is made
   only here, of a kept sink, in the section that arms the graph holding it", "ceded in the section
-  that arms the graph holding it" and "The cede is made in the section that arms the holder".
-  These stay true only because of the exception, and each gains that reason.
+  that arms the graph holding it", "The cede is made in the section that arms the holder") stay
+  true because of the cede exception, and each gains that reason.
 - `_CloseRegistry.cede`'s "A ceded sink is neither owed nor in flight, by design, because its
   holder is owed" stays true, and gains that a withheld change keeps its arm for exactly this.
-- `_Operation.withheld`'s attribute line "so the change does not arm that sink again" gains
-  "unless its section cedes a kept sink into that sink's graph".
+- `_Operation`'s `withheld` attribute line gains the key and the cede exception, and `withheld_saw`
+  gets its own line.
+- `_close_owed`'s *SPEC-097 adds two things to the take* paragraph names `withheld_saw`.
 
 A test this FR watches red against a tree other than the branch is run as *Watching a test red
-against another tree*, under Implementation Phases, says: pytest's `pythonpath` otherwise runs the
-worktree's own `src/`.
+against another tree*, under Implementation Phases, says.
 
 #### Acceptance Criteria:
 
-- [ ] A deterministic test of the retarget path in `tests/test_shutdown_mid_swap.py`, derived from
-      `spec108_forced_retarget.py`, has the retarget answer `fenced` with a reassign and the change
-      marked `withheld`. S1 is closed once, at its last write count, after the exit drain's take
-      (`_lifecycle._close_owed()`) has run (invariant 5).
-- [ ] A deterministic test of the same-sink sub-path, which makes no log call outside a span, has
-      the retarget answer `fenced` with `previous is S1` and the change marked `withheld`. S1 is
-      closed once, at its last write count, after the exit drain's take has run (invariants 5
-      and 6).
-- [ ] Each of the two tests is red against the current `_swap_sink` condition, with S1 closed twice
-      at one write count, and is watched red once in the build.
-- [ ] A forced test derived from `cede_wrap.py`, in both its forwarding and `noforward` variants,
-      ends with K's last close entered after K's last write and K not owed after the exit drain's
-      take. W's closes are exactly two, in sequence, at one write count, which is the recorded
-      exception. The test is watched red once against a tree whose withhold has no cede exception,
-      where K is written after its last close, the probe's exit 4 (invariants 2 and 5).
-- [ ] A forced test of the no-worker twin, the order above, reaches the same result. It is watched
-      red once against `src/` at `bf2f71d5` and once against a tree whose withhold has no cede
-      exception, where K is written after its last close and owed by nothing (invariants 5 and 6).
-- [ ] Each test's control, the same choreography with the change deciding before the stop's last
-      take, closes S1 once at its last write count, with the change not withheld (invariant 5).
+- [ ] A forced test of the retarget path in `tests/test_shutdown_mid_swap.py`, derived from
+      `spec108_forced_retarget.py`, has the retarget answer `fenced` with a reassign, the change
+      marked `withheld` and `withheld_saw` the retargeted worker. S1 is closed once, at its last
+      write count, after the exit drain's take (`_lifecycle._close_owed()`) has run (invariant 5).
+- [ ] A forced test of the same-sink sub-path, which makes no log call outside a span, has the
+      retarget answer `fenced` with `previous is S1` and the same mark. S1 is closed once, at its
+      last write count, after the exit drain's take has run (invariants 5 and 6).
+- [ ] Each of the two is watched red once against `src/` at `6430b618`, with S1 closed twice at one
+      write count. Each control, with the change deciding before the stop's last take, closes S1
+      once with the change not withheld (invariant 5).
 - [ ] In both forced tests, `_lifecycle.owes_close(S1)` is false when `configure()` returns
       (invariant 5).
-- [ ] A test records, each time `Worker.retarget` assigns the worker's `sink`, whether `_held`
-      already holds that sink. It holds it on every assignment, and the test is watched red once
-      with the two statements swapped back (invariant 5).
-- [ ] `tests/test_worker_predicate_roster.py` passes with the two rows replaced, and no other row
-      changes (invariant 6).
+- [ ] A forced test from `cede_wrap.py`, in both forms, ends with K's last close entered after K's
+      last write and K not owed after the exit drain's take. W's closes are exactly two, in
+      sequence, at one write count, the recorded cede cost. It is watched red once against the
+      universal-withhold tree, where K is written after its last close (invariants 2 and 5).
+- [ ] A forced test of the no-worker twin reaches the same result in both forms. It is watched red
+      once against `src/` at `6430b618`, where K is written after its last close and owed by
+      nothing (invariants 5 and 6).
+- [ ] A forced worker-branch test whose marking take saw the worker and whose section cedes a kept
+      member written after the take ends with that member's last close after its last write. It is
+      watched red once with the `joins or` term removed (invariants 5 and 6).
+- [ ] `tests/test_worker_predicate_roster.py` passes with the replaced and added rows, and no other
+      row changes (invariant 6).
 - [ ] These pass with no change to their bodies (invariants 5 and 6):
       `test_a_no_worker_swap_does_not_arm_a_sink_a_concurrent_shutdown_closed_since_the_write`,
       `test_a_retarget_answering_declined_does_not_arm_a_sink_a_concurrent_shutdown_closed` and
       `test_a_stale_take_by_a_second_change_does_not_withhold_the_first_changes_arm` in
       `tests/test_shutdown_mid_swap.py`, and
       `tests/test_shutdown_lifecycle.py::test_a_declined_swap_does_not_re_arm_a_sink_a_stop_closed_so_the_trade_is_reversed`.
-      The stale-take test's docstring sentence "on ``fenced`` its arm stays regardless" becomes
-      false and is corrected.
+      The stale-take test's docstring sentence "on ``fenced`` its arm stays regardless" is
+      corrected if it has become false.
 
-### FR-002: The worker arms the sink it is about to write when nothing owes it
+### FR-002: Nothing a caller relied on is lost, and no guard path sees an unowed live sink
 
 #### Description:
 
-`Worker._emit` reads `self.sink` once into a local for the engine path, arms that local with
-`_lifecycle.rearm_if_released` when the engine will call it, and passes it to
-`_engine.run_delivery`. On each 1.x attempt it calls `rearm_if_released` on the sink it read for
-that attempt (`sink = self.sink`) before `sink.emit`.
+The arm the keyed withhold drops is one no writer needs: the worker it retargets cannot write
+`installing` after the take, by the Overview's argument. This FR holds that from the outside, on
+four kinds of order.
 
-**The engine-path arm is made only for a sink the engine will call.** `_engine.run_delivery`
-returns `None` without calling a sink that offers no `deliver` (`sinks/_engine.py:2078-2080`), and
-the 1.x loop then reads `self.sink` again. An arm made before that `None` arms an emit-only sink
-the engine never writes, and a reassign landing between the two reads leaves that sink armed and
-unwritten, so a later take closes it a second time at one count. A reviewer forced this with a
-zero-budget `configure(sink=S2)` whose retarget answers `unfenced`: S1 was closed twice at count 1
-in 5 of 5 runs with the arm unrestricted, and once in 5 of 5 with the engine-path arm made only
-when `_engine._probe(target) is not None`. The shape is the plan's to choose, a gate on the probe
-in `_emit` or the arm moved into `run_delivery` after its `_probe`. The requirement is that no arm
-on the engine path precedes a `None` return. A gate in `_emit` imports `_probe` from
-`log_foundry.sinks.verdict`, its home, since `mypy --strict` refuses the `_engine` re-export.
+- **Writers after the close.** An orphan log made after the close arms on its owed miss. A traced
+  call made after the close writes through the orphan path or the process's one worker, and is
+  owed its close.
+- **The late worker.** A worker built after a no-worker stop's first take, retargeted to S1 by a
+  change that take marked, writes S1. These are the reviewer's `probe_sequential.py` and
+  `probe_built_after_first_take.py`. The take saw no worker, so the arm stays and S1 is closed after
+  that write. These are guard tests: they pass on `main`, and they fail on the universal withhold.
+- **The guard windows.** The sweep's rows 3a and 3c (`r3/rows.py`) build a worker live on a sink a
+  withheld change installed. Row 3a has the stale loop's `in_use`, and row 3c has `_close_owed`'s
+  pass-over. Under a design that leaves that sink unowed, they close a sink while the worker writes
+  through it. Under the keyed withhold the sink is owed, so no close overlaps a write. These are the
+  second-angle tests that the design opens no window.
+- **The first window.**
+  `test_a_retarget_answering_fenced_keeps_its_arm_and_closes_the_sink_once_after_its_write` forces
+  the expired-wait window. There, a `shutdown()` whose wait for a `fenced` change runs out stops the
+  worker, takes B and closes it, and that take saw the worker. It asserts today that B is owed when
+  `configure()` returns. After this spec B is closed once. It is renamed for what it now asserts,
+  for example `test_a_retarget_answering_fenced_after_an_expired_wait_closes_the_sink_once`, and its
+  docstring says why the arm is withheld.
 
-**The probe-gate residual.** With the gate in `_emit`, its probe and the one inside
-`run_delivery` are two reads. They can disagree only if another thread changes a live sink's
-`deliver`, `emit` or counters between them. `_emit`'s docstring and the decision's *Not covered*
-say so.
-
-Those are the worker's only two sink calls, the ones
-`tests/test_soak_known.py`'s write-site roster names. When the record owes the sink, the check is
-one unlocked dict lookup per call. The lock is taken only on a miss. The drain thread already takes
-`_state._lock` there for a `_FactorySink`, whose `_hand` calls `rearm_if_released(self)` on the
-thread that emits to it, and at that call the drain thread holds no other library lock, so no new
-lock order is added. The arm is the same `_CloseRegistry.arm` the orphan path makes, so whatever
-ownership decides at the close is decided the same way on both paths.
-
-`rearm_if_released`'s docstring is rewritten for its new caller. It says the drain thread calls it
-before each sink call, and why that call still makes no `Runtime._move`: a worker exists whenever
-it is called there, either live, which is `RUNNING`, or retired, with a retirement counted, which is
-`CLOSED`, so the arm cannot change the stored state. `Worker._emit`'s docstring says it arms the
-sink it writes when nothing owes it. `tests/test_lifecycle_races.py`'s disposition for
-`("rearm_if_released", "arm", 0)` names the worker's call beside the setter's.
-
-**The writes this FR holds to their close.** First, a worker built after a no-worker stop's first
-take, retargeted to S1 by a change that take marked withheld, which then writes S1. Its tests are
-derived from the reviewer's `probe_sequential.py` and `probe_built_after_first_take.py`. Second, the
-same order with nothing written to S1 after the reassign, from `probe_residual_no_write.py`. Third,
-an orphan log made after the close, which arms on its owed miss, and a traced call made after the
-close, which builds a worker that arms at its build.
-
-**The rewritten first-window test.**
-`test_a_retarget_answering_fenced_keeps_its_arm_and_closes_the_sink_once_after_its_write` forces
-the expired-wait window, in which a `shutdown()` whose wait for a `fenced` change runs out stops
-the worker, takes B and closes it. It asserts today that B is owed when `configure()` returns. Its
-stop's take comes after the drain thread ended, so after this spec B is closed once. It is renamed
-for what it now asserts, for example
-`test_a_retarget_answering_fenced_after_an_expired_wait_closes_the_sink_once`, and its docstring
-says the arm is withheld.
-
-**The recorded consequence.** An orphan log that passed its owed check before the stop's take, on
-a fourth thread while a change installing that sink is still deciding, writes after the close and
-is now owed nothing, as the open §12 item *An orphan log that passed its owed check before a
-`shutdown()` took its sink writes after the close…* already records with no sink change. The
-change's arm used to close the sink again after that write by accident. Andrew accepted the loss of
-that accidental close on 2026-11-29, before the worker's arm was added, and the worker's arm does
-not reach it. No criterion below forces this case, since its fix is that item's.
-
-**No claim-ordering test.** An earlier draft specified a test holding a change inside
-`Worker.retarget`'s reassign section while a stop waits at `claim_stop`, expecting `fenced`. That
-order cannot reach `fenced`, because both stop sections move `retirements` before `claim_stop`, so
-the held retarget answers `unfenced`. The claim ordering is no longer the safety argument, so the
-test is dropped rather than rewritten for `unfenced`. FR-001's `_held` test holds the order that
-the argument now rests on.
+**The recorded consequence.** The orphan-log sliver of the Overview: an orphan log that passed its
+owed check before the stop's take writes after the close and is owed nothing, as the open §12
+orphan item already records. No criterion below forces it, since its fix is that item's.
 
 A test this FR watches red against a tree other than the branch is run as *Watching a test red
-against another tree*, under Implementation Phases, says: pytest's `pythonpath` otherwise runs the
-worktree's own `src/`.
+against another tree*, under Implementation Phases, says.
 
 #### Acceptance Criteria:
 
-- [ ] A forced test derived from `probe_built_after_first_take.py` builds W after a no-worker
-      stop's first take and retargets it to S1 by a change that take marked withheld. W writes S1,
-      and S1's last close entered after that write, with S1 not owed after the exit drain's take
-      (invariants 2, 5 and 6).
-- [ ] The test runs over an emit-only S1 and over an S1 offering `deliver`, each against the tree
-      whose engine-path arm is restricted as this FR requires. With the `rearm_if_released` call
-      removed from the 1.x attempt only, the emit-only case fails because S1 was written after its
-      last close. With it removed from the engine path only, the `deliver` case fails for the same
-      reason. The build watches each once (invariant 6). Without the restriction, removing the 1.x
-      arm is an equivalent mutant, since the engine-path arm already arms an emit-only sink.
-- [ ] A forced test derived from the reviewer's `a1_engine_arm_straddle.py` holds the worker inside
-      `run_delivery` for an emit-only S1 after the residual order, and a zero-budget
-      `configure(sink=S2)` then reassigns the worker to S2 with an `unfenced` retarget. S1 is closed
-      once, at count 1, and the test is watched red once against a tree whose engine-path arm is
-      unrestricted, where S1 is closed twice at count 1 (invariants 5 and 6).
-- [ ] A forced test derived from `probe_sequential.py` reaches the same result, and both forced
-      tests are watched red once against a tree with FR-001's two changes and without this FR's
-      arm (invariants 5 and 6).
-- [ ] A forced test derived from `probe_residual_no_write.py`, in which W writes nothing to S1
-      after the reassign, closes S1 once at count 1, and is watched red once against `src/` at
-      `bf2f71d5`, where S1 is closed twice at count 1 (invariant 5).
 - [ ] After a withheld change's `configure()` returns, a level call made outside any span writes
       S1, `_lifecycle.owes_close(S1)` is then true, and after the exit drain S1's last close entered
       after that write (invariants 2 and 5).
-- [ ] After a withheld change's `configure()` returns, a traced call builds a worker that writes S1,
-      and after a `shutdown()` S1's last close entered after that write (invariants 2 and 5).
+- [ ] After a withheld change's `configure()` returns, a traced call writes S1, and after a
+      `shutdown()` and the exit drain S1's last close entered after that write (invariants 2 and 5).
+- [ ] Forced tests derived from `probe_sequential.py` and `probe_built_after_first_take.py` end with
+      S1's last close entered after the late worker's write to it and S1 not owed after the exit
+      drain's take. Each is watched red once against the universal-withhold tree, where S1 is
+      written after its last close and owed by nothing (invariants 2, 5 and 6).
+- [ ] Forced tests derived from rows 3a and 3c record every close and write of the watched sinks.
+      Each ends with no close of a sink overlapping a write of it, and no two closes of one sink at
+      once. Each is watched red once against the universal-withhold tree, where a close overlaps a
+      worker write (invariants 5 and 6).
 - [ ] The rewritten first-window test, under its new name, asserts the retarget answered `fenced`,
       B was closed once by the stop, `_lifecycle.owes_close(B)` is false when `configure()` returns,
       and after the exit drain B has one close, after its last write (invariant 5).
 - [ ] `poetry run pytest --collect-only -q` lists no test named
       `test_a_retarget_answering_fenced_keeps_its_arm_and_closes_the_sink_once_after_its_write`
       (invariant 5).
-- [ ] These pass with no edit (invariants 3 and 6): `tests/test_runtime_state.py`'s
-      `test_lock_counts_are_pinned`, `tests/test_runtime_holder.py`, and
-      `tests/test_soak_known.py::test_every_place_the_library_hands_a_sink_a_batch_is_known`.
+- [ ] `tests/test_runtime_state.py`'s `test_lock_counts_are_pinned` passes with no edit
+      (invariant 3).
 - [ ] FR-001's and this FR's forced tests and controls call no `time.sleep` to order their threads,
       and each wait on an event in them is bounded (invariant 5).
 
@@ -411,15 +372,16 @@ audit's later probes live:
 - `spec108_forced_retarget.py`, from the investigation's `forced_shape_a_retarget.py`;
 - `spec108_forced_same_sink.py`, from `forced_shape_a.py` with its log call outside a span taken
   out, the form measured under *Evidence*;
-- `spec108_residual_no_write.py`, from the reviewer's `probe_residual_no_write.py`;
-- `spec108_cede.py`, from the reviewer's `cede_wrap.py`. It runs the worker-branch order by
-  default and FR-001's no-worker twin with `no-worker`, and takes `noforward` for a W that does
-  not close K. It reproduces the narrowed §12 item.
+- `spec108_residual_no_write.py`, from the reviewer's `probe_residual_no_write.py`, which reproduces
+  the recorded residual;
+- `spec108_cede.py`, from the reviewer's `cede_wrap.py`. It runs the worker-branch order by default
+  and FR-001's no-worker twin with `no-worker`, takes `noforward` for a W that does not close K, and
+  reproduces the cede cost.
 
 Each probe's first docstring line names SPEC-108, as the probe directory's README asks of a file
 added after the audit. That README's list names the four, and its counts are rederived by its own
-method. Each probe runs as `PYTHONPATH=src python <probe> [arguments]`, and its exit code says
-what it found, checked in this order:
+method. Each probe runs as `PYTHONPATH=src python <probe> [arguments]`, and its exit code says what
+it found, checked in this order:
 
 - 3 when a sink it watches is written after its last close;
 - 1 when the installed sink is closed twice at one write count;
@@ -429,16 +391,19 @@ what it found, checked in this order:
 So a broken choreography cannot read as a defect. `spec108_residual_no_write.py` has no `control`
 order and ignores the argument.
 
-`tests/soak_known.py`'s module docstring says Shape A's two causes cannot be told apart. After this
-spec it says what a record of Shape A's shape can be: a regression of SPEC-097's swap item or of
-SPEC-108, or the narrowed open item of the cede exception, whose holder records exactly that shape.
+**The soak's known-shape file.** `tests/soak_known.py`'s module docstring says Shape A's two causes
+cannot be told apart. After this spec it says what a record of Shape A's shape can be:
+
+- a regression of SPEC-097's swap item or of SPEC-108;
+- the narrowed open item, whose residual and cede cost both record exactly that shape.
+
 The record cannot tell these apart, so still no row may explain it.
 `test_no_known_row_explains_shape_a` stays.
 
-The forced `fenced` record, `FENCED` in `tests/test_model_oracles.py`, becomes the record of the
-fixed library: one write, one `_close_owed` take and one close, with no `arm(change:_swap_sink)`
-after the take. Its docstring and `SHAPE_A`'s say why. The tests in `tests/test_soak_known.py` that
-read it follow:
+**The `FENCED` record.** The forced `fenced` record, `FENCED` in `tests/test_model_oracles.py`,
+becomes the record of the fixed library: one write, one `_close_owed` take and one close, with no
+`arm(change:_swap_sink)` after the take. Its choreography's take saw the worker. Its docstring and
+`SHAPE_A`'s say why. The tests in `tests/test_soak_known.py` that read it follow:
 
 - `_shape_a_explainers` reads Shape A's record, which stays a repeat;
 - the record-naming test reads `arm(change:_swap_sink)` from Shape A's record and asserts it absent
@@ -446,42 +411,42 @@ read it follow:
 - the close-record test reads one close from `FENCED`;
 - the live re-recording test matches the new `FENCED`.
 
-`test_a_planted_fenced_row_is_refused_though_its_item_is_open` keeps its shape for the narrowed
-item. `FENCED_LEAD` becomes the narrowed item's lead, which is still under `### Open`, so the
-planted row passes the open-item check and is caught by the Shape A check, which is what
-`test_no_known_row_explains_shape_a` exists for. The test also asserts that the old `fenced` lead is
-no longer an open lead. Changing `tests/soak_known.py` runs the model soak
-on the pull request (`.github/workflows/model-soak.yml`), which is wanted here, since the worker's
-arm adds an arm to the soak's records.
+**The planted-row test.** `test_a_planted_fenced_row_is_refused_though_its_item_is_open` keeps its
+shape for the narrowed item. `FENCED_LEAD` becomes the narrowed item's lead, which is still under
+`### Open`, so the planted row passes the open-item check and is caught by the Shape A check, which
+is what `test_no_known_row_explains_shape_a` exists for. The test also asserts that the old `fenced`
+lead is no longer an open lead.
+
+Changing `tests/soak_known.py` runs the model soak on the pull request
+(`.github/workflows/model-soak.yml`).
 
 A test this FR watches red against a tree other than the branch is run as *Watching a test red
-against another tree*, under Implementation Phases, says: pytest's `pythonpath` otherwise runs the
-worktree's own `src/`.
+against another tree*, under Implementation Phases, says.
 
 #### Acceptance Criteria:
 
-- [ ] Against `src/` at `bf2f71d5`, `spec108_forced_retarget.py` and `spec108_forced_same_sink.py`
-      exit 1 forced and 0 as `control`, `spec108_residual_no_write.py` exits 1, and
-      `spec108_cede.py no-worker` exits 3, in 10 of 10 runs each (invariant 5).
-- [ ] Against the built `src/`, the first three probes exit 0 in every order, and `spec108_cede.py`
-      exits 1 in each of its four forms (W closed twice in sequence at one count, the recorded
-      exception) and never 3, in 10 of 10 runs each (invariant 5).
+- [ ] Against `src/` at `6430b618`, in 10 of 10 runs each (invariant 5):
+      `spec108_forced_retarget.py` and `spec108_forced_same_sink.py` exit 1 forced and 0 as
+      `control`, `spec108_residual_no_write.py` exits 1, and `spec108_cede.py no-worker` exits 3.
+- [ ] Against the built `src/`, in 10 of 10 runs each (invariant 5): the retarget and same-sink
+      probes exit 0 in both orders; `spec108_residual_no_write.py` exits 1, the recorded residual;
+      and `spec108_cede.py` exits 1 in each of its four forms, the recorded cede cost, and never 3.
 - [ ] Each probe exits 2 when one of its premises is broken by hand, for example its retarget
       verdict or the hold that parks the change (invariant 5).
-- [ ] `tests/soak_known.py`'s docstring names SPEC-108 and no longer says the two causes cannot be
-      told apart, and `soak_known.KNOWN` gains no row (invariant 5).
+- [ ] `tests/soak_known.py`'s docstring names SPEC-108 and the narrowed item and no longer says the
+      two causes cannot be told apart, and `soak_known.KNOWN` gains no row (invariant 5).
 - [ ] `test_no_known_row_explains_shape_a` passes and still asserts that no live row explains Shape
       A's record (invariant 5).
 - [ ] The planted-row test asserts that the old `fenced` lead is not in `open_item_leads()`, that
       the narrowed item's lead is, and that `_shape_a_explainers` reads the planted row with
       `_swap_predicate` under that lead as explaining Shape A's record (invariant 5).
 - [ ] `test_the_forced_fenced_choreography_records_the_fixed_record` passes against the new
-      `FENCED`, and fails against it with the current `_swap_sink` condition restored, which the
-      build watches once (invariant 5).
+      `FENCED`, and fails against it with the `_swap_sink` condition of `6430b618` restored, which
+      the build watches once (invariant 5).
 - [ ] The model soak's pull-request run on the spec's branch is green, and it is settled on that
       run, not before the push (invariant 5).
 
-### FR-004: The record says every writer arms for itself and a withheld change arms only for a cede
+### FR-004: The record says when a withheld change arms
 
 #### Description:
 
@@ -491,111 +456,117 @@ The completion ritual (`docs/process/completion-ritual.md`) records the rest.
 `docs/decisions/pipeline/a-shutdown-waits-for-a-swap-in-flight-to-decide-and-a-swap-releases-only-what-the-record-owes.md`
 is rewritten in place:
 
-- its fence says a withheld change does not arm on any verdict unless its section cedes a kept
-  sink into `new_sink`'s graph, and that the worker arms the sink it is about to write when nothing
-  owes it;
-- Part 3 says so. It gives the blocker order as the reason the worker's arm is needed, the `_held`
-  order as the reason its check and its write cannot straddle a take, and the cede order as the
-  reason for the exception, with Andrew's answer of 2026-11-29;
-- *Not covered* drops the expired-wait `fenced` double close, and adds the cede exception's double
-  close and the probe-gate residual;
-- a `### 2026-11-29` History entry says SPEC-108 reverses SPEC-097 FR-001's kept `fenced` and
-  `unfenced` arm, and why.
+- its fence says that a withheld change arms nothing when its marking take saw the worker it
+  retargets or the retarget declined, and that it arms when the take saw no worker or its section
+  cedes;
+- Part 3 says so, with the Overview's argument and Andrew's two answers of 2026-11-29;
+- *Not covered* drops the expired-wait `fenced` double close, and adds the residual, the cede cost
+  and the four-guard window, the last named as the reason the universal withhold was not taken;
+- a `### 2026-11-29` History entry says SPEC-108 narrows SPEC-097 FR-001's kept `fenced` and
+  `unfenced` arm to a take that saw no worker, and why.
 
 **The invariants.** `docs/invariants.md` §5 strikes in place, marked as struck by SPEC-108, the
 exception "and where such a `shutdown()` gave up waiting on a change whose retarget answered
 `fenced`, that change arms again the installed sink the `shutdown()` closed, which is then closed a
-second time at the same write count". In its place, a narrower recorded exception is added: a
-withheld change whose section cedes a kept sink into the graph it installs still arms that graph,
-so where a stop had already closed it, that graph's root, a caller's wrapper in the measured case,
-is closed a second time in sequence at the same write count, and its member is closed after its
-last write (SPEC-108, `architecture.md` §12). It keeps the exception for a change that starts after
-a `shutdown()` and retargets a worker built during it. Invariant 6's paragraph on the two delivery
-paths gains one sentence: each arms the sink it is about to write when nothing owes it (SPEC-108).
+second time at the same write count". In its place it records two narrower exceptions (SPEC-108,
+`architecture.md` §12):
+
+- a change that a no-worker stop's first take marked before any worker existed keeps its arm when
+  it retargets the worker built after that take, so where that worker writes nothing to the sink
+  afterwards, the sink is closed a second time in sequence at the same write count;
+- a withheld change whose section cedes a kept sink into the graph it installs still arms that
+  graph, so where a stop had already closed it, that graph's root, a caller's wrapper in the
+  measured case, is closed a second time in sequence at the same write count, and its member is
+  closed after its last write.
+
+The exception for a change that starts after a `shutdown()` and retargets a worker built during it
+is kept.
 
 **`docs/architecture.md` §12: narrowed, not resolved.** The item *A `fenced` retarget whose stop's
-wait ran out re-arms the sink the stop closed…* stays under `### Open`, rewritten in place as a
-narrowed item. Its new lead is: **A withheld sink change that cedes a kept sink into the graph it
-installs still arms that graph, so a graph root a stop already closed is closed a second time at
-the same write count.**
+wait ran out re-arms the sink the stop closed…* stays under `### Open`, rewritten in place to the
+residual and the cede cost. Its new lead is: **A sink change a shutdown withheld still arms the
+sink it installs where the marking take saw no worker or its section cedes a kept sink, so that
+sink can be closed a second time at the same write count.**
 
-This spec decides to keep an open item rather than move the whole item to `### Resolved`, for
-three reasons:
+This spec decides to keep an open item rather than move it to `### Resolved`, for three reasons:
 
-- §12 is where a defect against an invariant that nothing has scheduled lives, and this double
-  close is one against invariant 5's "once".
-- Its soak record is Shape A's exactly. A scheduled night that meets it goes red, and
-  `FILED_NIGHTS` files a night under a §12 lead, so it needs a lead to be filed under.
-- The item's history, the two windows and the runner's record, belongs with what is left of it.
+- §12 is where a defect against an invariant that nothing has scheduled lives, and both closes
+  are defects against invariant 5's "once".
+- Both record Shape A's soak record exactly. A scheduled night that meets them goes red, and
+  `FILED_NIGHTS` files a night under a §12 lead.
+- The item's history belongs with what is left of it.
 
-On `main` the item already names run 46081483295 and carries the diagnosis. What changes is the
-following:
+On `main` the item already names run 46081483295 and carries the diagnosis. What changes:
 
 - the old lead is kept in the body, struck, with the two windows SPEC-108 closes, the expired wait
-  and the late-worker order, recorded as closed by SPEC-108;
+  and the soak's late-worker order whose last take saw the worker, recorded as closed by SPEC-108;
 - its **Closed by** route, a `fenced` arm that can tell a sink the worker wrote to, is struck and
-  followed by the route taken for those windows, the worker's own arm. A new **Closed by** for the
-  cede case names what it needs: a cede that does not depend on an owed holder;
+  followed by the route taken, the keyed withhold. A new **Closed by** names what each residual
+  case needs, as *Scope* states it;
 - its sentence that the probe and the diagnosis are not in the repository yet is replaced by the
-  four probes' paths, with `spec108_cede.py` as the narrowed case's reproduction;
+  four probes' paths;
 - its two stale passages, the `tests/soak_known.py` docstring and invariant 5's exceptions, are
   marked as corrected by SPEC-108.
 
-The resolved SPEC-097 item changes in three places. Its bound "**On `fenced` and `unfenced`, the
-swap's arm stays.** It is the only arm the worker's new sink gets" is struck and marked superseded
-by SPEC-108. Its closure clause "on `fenced` and `unfenced` it keeps its arm" is marked the same
-way. Its last sentence, which calls the `fenced` item open, says that SPEC-108 closed its expired-wait
-window and names the narrowed item. The orphan late-write item gains one sentence saying that the
-sliver FR-002 records now reaches it.
+**The resolved SPEC-097 item** changes in three places:
+
+- its bound "**On `fenced` and `unfenced`, the swap's arm stays.** It is the only arm the worker's
+  new sink gets" is marked as narrowed by SPEC-108, to a take that saw no worker;
+- its closure clause "on `fenced` and `unfenced` it keeps its arm" is marked the same way;
+- its last sentence, which calls the `fenced` item open, says that SPEC-108 closed its expired-wait
+  window and names the narrowed item.
+
+The orphan late-write item gains one sentence saying that the sliver FR-002 records now reaches it.
 
 **SPEC-097.** SPEC-097 FR-001's sentence "On `fenced` and `unfenced` the arm stays, because it is
 the only arm the worker's new sink gets" is struck in place and marked superseded by SPEC-108
-FR-001.
+FR-001, which keeps it only for a take that saw no worker or a cede.
 
-**The release notes.** A caller can see this change only as a sink closed once, so step 6 owes the
-pending release notes an entry. `v1.3.0` is released, so the next release gets a new pending file,
-`docs/release-notes/v1.3.1.md`. It is headed as "The next log-foundry release" with its number
-decided at tagging, as the pending notes before 1.3.0 were. Its *Fixed* entry says the following:
+**The release notes.** A caller can see this change only as a sink closed once where it was closed
+twice, and a member closed where it was left unclosed. So step 6 owes the pending release notes an
+entry. `v1.3.0` is released, so the next release gets a new pending file,
+`docs/release-notes/v1.3.1.md`. It is headed as "The next log-foundry release", with its number
+decided at tagging, as the pending notes before 1.3.0 were.
 
-- a sink a `configure()` installs during a concurrent `shutdown()` is now closed once, after its
-  last write;
-- a sink inside the graph that `configure()` installs is now closed after its last write in the
-  narrow case where 1.3.0 left it written after its close and never closed again;
-- one case remains. Where the graph installed holds the sink the library was delivering to, and the
-  `shutdown()` had already closed the installed sink, that sink is closed a second time in
-  sequence, and no close is lost. *Known gaps* carries it.
+Its *Fixed* entry says:
 
-It names the 1.3.0 known gap it closes, *A sink `configure()` installs can still be closed twice,
-one close after the other, in a narrow race with `shutdown()`*, and 1.3.0's remaining expired-wait
-case ("Two cases remain" under that release's SPEC-097 entry). It claims no close for a write an
-orphan log made while the `shutdown()` was taking the sink.
+- a sink a `configure()` installs during a concurrent `shutdown()` that had already seen the
+  worker is now closed once, after its last write;
+- a sink inside the graph a `configure()` installs is now closed after its last write in the narrow
+  case where 1.3.0 left it written after its close and never closed again.
+
+It names the 1.3.0 known gap it closes in the measured order, *A sink `configure()` installs can
+still be closed twice, one close after the other, in a narrow race with `shutdown()`*, and 1.3.0's
+remaining expired-wait case ("Two cases remain" under that release's SPEC-097 entry). Its *Known
+gaps* section carries the residual and the cede cost, each in sequence and losing nothing. The notes
+claim no close for a write an orphan log made while the `shutdown()` was taking the sink.
 
 #### Acceptance Criteria:
 
 - [ ] The decision file's `description`, Part 3 and *Not covered* no longer say a withheld change
-      arms on `fenced` or `unfenced`. Its `description` names the worker's arm and the cede
-      exception, *Not covered* names the cede double close and the probe-gate residual, and its
-      History opens with a `### 2026-11-29` entry naming SPEC-108 and SPEC-097 FR-001. After that,
+      arms on every `fenced` or `unfenced` retarget, and they name the key and the cede exception.
+      *Not covered* names the residual, the cede cost and the four-guard window. Its History opens
+      with a `### 2026-11-29` entry naming SPEC-108 and SPEC-097 FR-001. After that,
       `sh scripts/gen-index.sh` leaves no diff.
-- [ ] In `docs/invariants.md` §5 the expired-wait `fenced` exception is struck through and marked
-      SPEC-108, the narrower cede exception names SPEC-108, and the late-worker exception reads as
-      it does at `bf2f71d5`. Invariant 6 names SPEC-108 in its paragraph on the two delivery paths.
+- [ ] In `docs/invariants.md` §5, the expired-wait `fenced` exception is struck through and marked
+      SPEC-108, the two narrower exceptions name SPEC-108, and the late-worker exception reads as it
+      does at `6430b618`.
 - [ ] The old `fenced` lead is not in `open_item_leads()` and the narrowed lead is. The narrowed
       item records the two windows as closed by SPEC-108, its sentence "The probe and the diagnosis
       are not in the repository yet" is gone, and the four probe paths appear in it.
 - [ ] In the resolved SPEC-097 item, the sentence "On `fenced` and `unfenced`, the swap's arm
-      stays." and the clause "on `fenced` and `unfenced` it keeps its arm" are each struck and
-      marked superseded by SPEC-108, and that item's last sentence names the narrowed item.
+      stays." and the clause "on `fenced` and `unfenced` it keeps its arm" are each marked as
+      narrowed by SPEC-108, and that item's last sentence names the narrowed item.
 - [ ] The orphan late-write item names SPEC-108 and the sliver in one sentence.
 - [ ] SPEC-097 FR-001's kept-arm sentence is struck and followed by "superseded by SPEC-108
       FR-001".
-- [ ] `docs/release-notes/v1.3.1.md` exists, its heading begins "The next log-foundry release",
-      its *Fixed* entry names SPEC-108 and the 1.3.0 known gap by its heading, and its *Known gaps*
-      carries the cede case.
+- [ ] `docs/release-notes/v1.3.1.md` exists, and its heading begins "The next log-foundry release".
+      Its *Fixed* entry names SPEC-108 and the 1.3.0 known gap by its heading, and its *Known gaps*
+      carries the residual and the cede cost.
 - [ ] `sh scripts/spec-lint.sh`, `sh scripts/docs-lint.sh` and
       `poetry run python scripts/docstring-lint.py` exit 0.
-- [ ] Serves invariants 5 and 6: invariant 5's list of recorded exceptions swaps one for a narrower
-      one, invariant 6 gains the worker's arm, and this FR is where both are written.
+- [ ] Serves invariant 5: its list of recorded exceptions swaps one broad exception for two narrower
+      ones, and this FR is where that is written.
 
 ---
 
@@ -607,58 +578,47 @@ on the remote. `a804042` is its annotated tag object, which points at the commit
 
 ## Data Model
 
-No type changes. The one attribute this spec reads, as it stands:
-
 ```python
 # src/log_foundry/_lifecycle.py, _Operation
-self.withheld: bool  # set True, under _state._lock, by a _close_owed take of self.installing
+self.withheld: bool                  # set True, under _state._lock, by a _close_owed take of self.installing
+self.withheld_saw: Worker | None     # new: the worker that take read (_state.worker_exists()); last mark wins
 ```
 
 ## API / Interface Contract
 
-No public surface changes. The private shapes the build changes, as the measured trees wrote them:
+No public surface changes. The private shapes the build changes, as the measured keyed tree wrote
+them:
 
 ```python
-# src/log_foundry/_lifecycle.py, _swap_sink, no-worker branch
-if not op.withheld or joining:   # was: if not op.withheld:
+# src/log_foundry/_lifecycle.py, _close_owed's take section
+for swap in tuple(_state._swaps_running):
+    installing = swap.installing
+    if installing is not None and any(installing is sink for sink in taken):
+        swap.withheld = True
+        swap.withheld_saw = worker          # new: what this section read from worker_exists()
+
+# _swap_sink, no-worker branch
+if not op.withheld or joining:              # was: if not op.withheld:
     _state._closes.arm(new_sink)
     armed = True
 
-# src/log_foundry/_lifecycle.py, _swap_sink, worker branch, after Worker.retarget returns:
-# the arm moves below the joins computation, before the cedes
-joins = [...]                    # unchanged
-if not op.withheld or joins:     # was, above joins: if not (op.withheld and outcome.verdict == "declined"):
+# _swap_sink, worker branch, after Worker.retarget returns: the arm moves below joins
+joins = [...]                               # unchanged
+if joins or not (
+    op.withheld
+    and (outcome.verdict == "declined" or op.withheld_saw is worker)
+):                                          # was, above joins: if not (op.withheld and outcome.verdict == "declined"):
     _state._closes.arm(new_sink)
 for sink in joins:
     _state._closes.cede(sink)
-
-# src/log_foundry/worker.py, Worker.retarget, second self._lock section
-if not same:
-    self._held = [held for held in self._held if held is not new_sink] + [new_sink]  # moved first
-    self.sink = new_sink
-    self._sink_generation += 1
-
-# src/log_foundry/worker.py, Worker._emit (one shape; the plan may instead move the arm into
-# _engine.run_delivery after its _probe)
-from log_foundry.sinks.verdict import _probe   # not _engine's re-export, which mypy --strict refuses
-target = self.sink
-if _probe(target) is not None:           # arm only a sink the engine will call
-    _lifecycle.rearm_if_released(target)
-delivery = _engine.run_delivery(target, batch, ...)
-...
-sink = self.sink                     # each 1.x attempt
-_lifecycle.rearm_if_released(sink)
-sink.emit(batch)
 ```
 
 ## File & Folder Structure
 
 ```
-src/log_foundry/_lifecycle.py                    # FR-001: the two conditions, _swap_sink's, cede's and _Operation's docstrings; FR-002: rearm_if_released's docstring
-src/log_foundry/worker.py                        # FR-001: retarget's order and docstring; FR-002: _emit's two arms and docstring
-tests/test_shutdown_mid_swap.py                  # FR-001, FR-002: forced tests, controls, cede tests, _held test, renamed first-window test
-tests/test_worker_predicate_roster.py            # FR-001: the two replaced rows
-tests/test_lifecycle_races.py                    # FR-002: the rearm_if_released disposition
+src/log_foundry/_lifecycle.py                    # FR-001: the key, the two conditions, the docstrings
+tests/test_shutdown_mid_swap.py                  # FR-001, FR-002: forced tests, controls, cede tests, guard tests, renamed first-window test
+tests/test_worker_predicate_roster.py            # FR-001: the replaced and added rows
 tests/test_model_oracles.py                      # FR-003: FENCED and SHAPE_A's docstrings
 tests/test_soak_known.py, tests/soak_known.py    # FR-003
 docs/audits/2026-11-14-probes/verification/spec108_forced_retarget.py     # FR-003
@@ -677,127 +637,104 @@ docs/release-notes/v1.3.1.md                     # FR-004: new
 **Watching a test red against another tree.** Several criteria ask for a test to be watched red
 against a tree that is not the branch. Those trees are:
 
-- `src/` at `bf2f71d5`;
-- the tree with FR-001 and without the worker's arm;
-- a tree whose withhold has no cede exception;
-- the tree with the engine-path arm unrestricted;
-- a tree with one arm removed.
+- `src/` at `6430b618`;
+- the **universal-withhold tree**: `src/` at `6430b618` with the worker-branch arm's condition
+  replaced by `if not op.withheld:` and nothing else changed;
+- the built tree with the `joins or` term removed.
 
-`pyproject.toml` sets pytest's `pythonpath = ["src"]`, which goes ahead of `PYTHONPATH`. So
-`PYTHONPATH=<copy>/src poetry run pytest` runs the worktree's own `src/`, and every such watch reads
-green, vacuously. Run it from a whole-repo copy carrying the modified `src/`, or pass
+`pyproject.toml` sets pytest's `pythonpath = ["src"]`, which goes ahead of `PYTHONPATH`, so
+`PYTHONPATH=<copy>/src poetry run pytest` runs the worktree's own `src/` and every such watch reads
+green, vacuously. Run a watch from a whole-repo copy carrying the modified `src/`, or pass
 `-o pythonpath=` with `PYTHONPATH` pointing at the modified `src/`, and confirm which tree ran
 (`log_foundry.__file__`). Watches run single test files only. Never run the whole suite with
-`-o pythonpath=`: `test_model_cells`' void-run guard then fails 644 tests. The probes are plain
-scripts run with `PYTHONPATH`, and are not affected.
+`-o pythonpath=`, because `test_model_cells`' void-run guard then fails 644 tests. The probes are
+plain scripts run with `PYTHONPATH`, and are not affected.
 
 **A red watch must fail for its criterion's reason.** Each forced test records its premise values
-as it runs, for example `owes_close` before the release, the retarget's verdict and the `withheld`
-mark, and asserts them only after the assertion on the close record. A watch against another tree
-then fails on the close record the criterion names, not on a premise that tree changes.
+as it runs, for example `owes_close` before the release, the retarget's verdict, the `withheld` mark
+and `withheld_saw`, and asserts them only after the assertion on the close record. A watch against
+another tree then fails on the close record the criterion names, not on a premise that tree
+changes.
 
-### Phase 1: The library change, its tests and its probes (FR-001, FR-002, the probes of FR-003)
+### Phase 1: The keyed withhold, its tests and its probes (FR-001, FR-002, the probes of FR-003)
 
-- Bring the four probes in, with their exit codes, and run each 10 times in each order against
-  the unchanged `src/`.
+- Bring the four probes in, with their exit codes, and run each 10 times in each form against
+  `6430b618`'s `src/`.
 - Write the retarget and same-sink forced tests and their controls with hold points, and watch
-  each forced test red.
-- Change the conditions, with the cede exception, and the `_held` order. Write the `_held` test
-  and watch it red with the order swapped back. Write the two cede tests and watch each red against
-  a withhold with no cede exception, and the no-worker one against `bf2f71d5`. Then write the blocker tests and watch them red on this tree, which has
-  FR-001 and not yet the worker's arm.
-- Add the worker's two arms, the engine-path one only for a sink the engine will call. Watch each
-  twin case red with its site's call removed, write the straddle test and watch it red with the
-  engine-path arm unrestricted, and write the residual test and watch it red against `bf2f71d5`.
-- Replace the roster row and the races disposition, rewrite the docstrings, write the after-close
-  writer tests, rewrite and rename the first-window test, and run the probes 10 times each against
-  the built `src/`.
+  each forced test red against `6430b618`.
+- Write the cede tests, the late-worker guard tests and the window-row tests. Watch them red
+  against the universal-withhold tree, and watch the no-worker twin red against `6430b618`.
+- Add `withheld_saw` and the two conditions. Derive the worker-branch cede order and watch it red
+  with the `joins or` term removed.
+- Replace and add the roster rows, rewrite the docstrings, write the after-close writer tests,
+  rewrite and rename the first-window test, and run the probes 10 times each against the built
+  `src/`.
 
 ### Phase 2: The soak's known shapes and the record (rest of FR-003, FR-004)
 
 - Rewrite `FENCED`, the tests in `tests/test_soak_known.py` that read it, the planted-row test and
   `tests/soak_known.py`'s docstring, and watch the re-recording test fail with the old condition.
-- Rewrite the decision file, strike the invariant 5 exception, add invariant 6's sentence, move the
-  §12 item to its narrowed lead, mark the resolved SPEC-097 item and SPEC-097's sentence, add the orphan item's
-  sentence, write `docs/release-notes/v1.3.1.md`, and regenerate the indexes.
+- Rewrite the decision file, replace the invariant 5 exception, narrow the §12 item, mark the
+  resolved SPEC-097 item and SPEC-097's sentence, add the orphan item's sentence, write
+  `docs/release-notes/v1.3.1.md`, and regenerate the indexes.
 
 ## Evidence
 
-- **The sites**, read at `bf2f71d5`. Its `_lifecycle.py`, `worker.py` and `sinks/_engine.py` are
-  byte-identical to `72c5001f`'s, since SPEC-106 changed only other files under `sinks/`:
-  - The withhold is set in `_close_owed`'s take section (`src/log_foundry/_lifecycle.py:5271-5274`).
-    The no-worker arm is `if not op.withheld:` (`:6722`), and the worker-branch arm is
-    `if not (op.withheld and outcome.verdict == "declined"):` (`:6740`).
-  - The no-worker branch cedes `joining` and the worker branch cedes `joins` (`:6718-6720`,
-    `:6757-6758`). `_CloseRegistry.cede` (`:697`) says "A ceded sink is neither owed nor in flight,
+- **The sites**, read at `6430b618`. Its `_lifecycle.py`, `worker.py` and `sinks/_engine.py` are
+  byte-identical to `72c5001f`'s:
+  - The withhold is set in `_close_owed`'s take section (`src/log_foundry/_lifecycle.py:5271-5274`),
+    after that section reads `worker = _state.worker_exists()`. The no-worker arm is
+    `if not op.withheld:` (`:6722`). The worker-branch arm is
+    `if not (op.withheld and outcome.verdict == "declined"):` (`:6740`), above `joins`.
+  - The no-worker branch cedes `joining` (`:6718-6720`) and the worker branch cedes `joins`
+    (`:6757-6758`). `_CloseRegistry.cede` (`:697`) says "A ceded sink is neither owed nor in flight,
     by design, because its holder is owed".
-  - `_probe` is defined in `sinks/verdict.py:273` and imported by `sinks/_engine.py:18`.
-  - `rearm_if_released` is at `:4974`. It reads the record unlocked and arms under `_state._lock`
-    on a miss. `_FactorySink._hand` calls it (`src/log_foundry/sinks/_factory.py:426`).
-  - `Worker.retarget` (`src/log_foundry/worker.py:1870`) assigns `self.sink` before rebinding
-    `_held` in its second lock section. `Worker._emit` (`:3444`) calls the sink only at
-    `_engine.run_delivery(self.sink, …)` and at each 1.x `sink.emit(batch)` after
-    `sink = self.sink`.
+  - `Runtime.worker_exists` returns "The process worker if one was ever built, retired or not".
+    `_state._worker` is assigned only in `_get_worker` (`:4698`), inside `if worker is None`.
+    `_clear_after_fork` clears `_swaps_running` (`:1938`).
   - Every `_close_owed` call is in `_shutdown_worker`, which the exit handler registers (`:4729`).
-    Its no-worker branch's first take is the call inside that branch's `try` (`:6130`).
+    `Worker.retarget` (`src/log_foundry/worker.py:1870`) reads the retirement count and reassigns
+    in one `self._lock` section, and `claim_stop` is at `:2105`.
 - **The coordinating session's measurements**, on macOS with Python 3.13.1, a fresh process per
-  run:
-  - Against `src/` at `72c5001f`: the retarget probe closed S1 twice at write counts `[2, 2]` in 10
-    of 10 forced runs and 0 of 10 controls, and the same-sink probe, as written with its log call,
-    closed its installed sink twice in 10 of 10 forced runs and 0 of 10 controls.
-  - Against `git archive v1.2.0`: the retarget probe closed S1 twice forced and once in control.
-  - With the one-line withhold applied: 0 of 10 forced and 0 of 10 control for both.
-  - Five runs each, over the four trees `main`, withhold only, keyed and revised. Here "revised"
-    is the coordinating session's prototype of the three parts, with an engine-path arm that is
-    not restricted to a sink the engine will call. It is not the tree this spec specifies, and it
-    did not close every residual variant (see the next bullet):
-
-    | Probe | `main` | withhold only | keyed | revised |
-    |---|---|---|---|---|
-    | `forced_shape_a_retarget.py` | 5 of 5 double close | 0 | 0 | 0 |
-    | `forced_shape_a.py` | 5 of 5 double close | 0 | 0 | 0 |
-    | `probe_sequential.py` | 0, correct closes after write | 5 of 5 written after the last close, owed nothing | 0 | 0 |
-    | `probe_built_after_first_take.py` | 0 | 5 of 5 written after the last close | 0 | 0 |
-    | `probe_residual_no_write.py` | 5 of 5 double close at count 1 | 0 | 5 of 5 double close | 0 |
-
-  - The second spec review's `a1_engine_arm_straddle.py`, the residual order with the worker held
-    inside `run_delivery` for an emit-only S1 while a zero-budget `configure(sink=S2)` reassigns it
-    `unfenced`, closed S1 twice at count 1 in 5 of 5 runs on that revised prototype and on `main`
-    (through the change's kept arm), and once in 5 of 5 on a tree whose engine-path arm is made
-    only when `_engine._probe(target) is not None`. On the prototype, removing the 1.x arm was an
-    equivalent mutant for both emit-only probes; with the restriction both halves discriminate.
-  - The full suite against the revised prototype failed only the three tests this spec rewrites,
-    plus three soak-tooling tests that fail in a copy without git history and pass in a checkout.
-  - A retarget held inside its reassign section while a stop waited at `claim_stop` answered
-    `unfenced`, with the unconfirmed-drain line written.
+  run, 3 runs each. The keyed tree (the three edits) was compared with `main`'s `src/`:
+  - `forced_shape_a_retarget.py` and `forced_shape_a.py`: 0 double closes, forced and control, on
+    the keyed tree; `main` double-closes 3 of 3.
+  - `probe_sequential.py` and `probe_built_after_first_take.py`: 0, the last close after the last
+    write, as on `main`.
+  - `r3/rows.py` rows 3a, 3b, 3c and 2: 0 of 3 each, with no overlap. They were 5 of 5 red on the
+    universal withhold with the worker's arm, and none on `main`.
+  - `cede_wrap.py`, both forms: K closed after its last write, and W closed twice in sequence at
+    one count, as on `main`.
+  - `cede_no_worker.py`, both forms: fixes `main`. W is closed twice at one count, and K after its
+    last write.
+  - `probe_residual_no_write.py` and `a1_engine_arm_straddle.py`: S1 closed twice at count 1, as on
+    `main`, which is the recorded residual.
+- **Earlier measurements behind the rejected designs**, by the coordinating session and two spec
+  reviews, 5 runs each:
+  - The universal withhold alone: `probe_sequential.py` and `probe_built_after_first_take.py` each
+    written after the last close and owed nothing in 5 of 5.
+  - With the worker's arm, before its engine-path gate: `a1_engine_arm_straddle.py` closed S1 twice
+    at count 1 in 5 of 5. With the gate and without the cede exception, `cede_wrap.py` exited 4 in
+    5 of 5. With the cede exception, the rows were reachable 5 of 5 each.
+  - With the four-site guard added, the rows were 0.
+  - The orchestrator's first measurement, against `72c5001f`: the retarget probe closed S1 twice at
+    `[2, 2]` in 10 of 10 forced runs and 0 of 10 controls, and the same-sink probe with its log
+    call likewise. Against `git archive v1.2.0`, the retarget probe closed S1 twice forced and once
+    in control.
 - **Measured by this spec's author**, on macOS with Python 3.13.1, a fresh process per run, with
   `python -I` and the tree's `src` first on `sys.path`, printing `log_foundry.__file__` to confirm
   the tree:
   - The same-sink probe with its log call outside a span taken out closed S2 twice at `[1, 1]` in 5
-    of 5 forced runs and once at `[1]` in 5 of 5 controls against `src/` at `72c5001f`. With the
-    one-line withhold applied, it closed S2 once at `[1]` in 5 of 5 of each.
-  - The reviewer's three probes, one run each against `main`, the withhold-only tree and the
-    coordinating session's revised prototype, gave the table's verdicts.
-  - A check that records, at each `Worker.retarget` assignment of `sink`, whether `_held` already
-    held it read `[False]` against `main` and `[True]` against the revised prototype.
-  - FR-001's no-worker twin, written as a variant of `cede_wrap.py`, was run 3 times per form and
-    tree. The three trees were `src/` at `bf2f71d5`, the plan's tree (the universal withhold with
-    the worker's restricted arm and the `_held` order), and that tree with the cede exception. The
-    forwarding form ran on all three, and `noforward` on the first and third. On the first two
-    trees, every run left K written after its last close and owed by nothing, the probe's exit 4.
-    On the third, every run closed K after its last write and closed W twice at count 1, exit 3.
-    With W forwarding its close, K's closes entered at `[1, 2, 2]`. The pair at 2 reads as the
-    SPEC-101 exception invariant 5 records for a caller's wrapper that closes its member. With `noforward`,
-    K's one close entered at `[2]`. The reviewer's `cede_wrap.py` on that third tree gave the same
-    W and K closes in both forms, 3 of 3.
-- **Measured by the coordinating session for the cede exception**, 3 runs each, on a tree with the
-  rule and the plan's other changes. `cede_wrap.py`, forwarding and `noforward`, matched `main`
-  exactly: W's closes entered at `[1, 1]`, and K's last close came after its last write.
-  `cede_wrap_written.py` matched `main`, the pre-existing SPEC-101 forward double on K. Every other
-  probe, forced and control, closed its sink once, after its last write: `forced_shape_a_retarget.py`,
-  `forced_shape_a.py`, `probe_built_after_first_take.py`, `probe_sequential.py`,
-  `probe_residual_no_write.py` and `a1_engine_arm_straddle.py`. On the plan's tree, `cede_wrap.py`
-  exited 4 in 5 of 5 runs.
+    of 5 forced runs and once at `[1]` in 5 of 5 controls against `src/` at `72c5001f`.
+  - FR-001's no-worker twin, a variant of `cede_wrap.py`, 3 runs per form and tree. On `main`'s
+    `_lifecycle.py`, every run left K written after its last close and owed by nothing (exit 4), and
+    with `noforward` K was never closed. With the cede exception, every run closed K after its last
+    write and W twice at count 1. With W forwarding its close, K's closes entered at `[1, 2, 2]`.
+    The pair at 2 reads as the SPEC-101 exception invariant 5 records for a caller's wrapper that
+    closes its member.
+  - On the universal-withhold tree (the one-line `if not op.withheld:` on the worker branch), 3
+    runs each: `cede_wrap.py` exited 4 in both forms, with K written after its last close. Rows 3a
+    and 3c exited 4, with a close overlapping a write. On the keyed tree, row 3a exited 0.
 
 ## Revision history
 
@@ -834,3 +771,13 @@ then fails on the close record the criterion names, not on a premise that tree c
   - the probe-gate residual is recorded;
   - the stale-take test's docstring may change;
   - watches use single test files.
+- **2026-11-29, mechanism replaced after the plan's probes.** Withholding the arm on every `fenced`
+  or `unfenced` retarget left the worker's live sink owed by nothing until its next write. In that
+  window four SPEC-087 guard paths, which read "in use" from the owed record, closed a sink under a
+  live write: the sweep's rows 3a, 3b, 3c and 2, each 5 of 5, and none on `main`. On Andrew's answer
+  of 2026-11-29 ("Keyed withhold"), the spec now keys the withhold on whether the marking take saw
+  the worker the change retargets, and keeps the cede exception. The worker's arm, its engine gate
+  and the `_held` reorder are removed, and `worker.py` no longer changes. The keyed design was
+  first recorded as rejected because it leaves the residual double close. It is now chosen, and
+  that residual becomes a recorded exception of invariant 5, beside the cede cost. The window rows
+  become FR-002's second-angle tests, and the rejected designs are recorded with their numbers.
