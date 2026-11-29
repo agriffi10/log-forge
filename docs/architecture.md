@@ -1579,11 +1579,12 @@ an item leaves this list when a spec closes it, not because the arc names it.
   invariant 3's *Guarded* clause that the exit drain's retries fit the budget, the pipeline
   decision *A backlog drains in larger batches, and capacity is not a setting*, whose emit stays
   inside the interval, and the sink-lifecycle decision on the exit decline, whose trade names only
-  a prediction that runs long. The README and the pending v1.2.1 notes are qualified in the same
+  a prediction that runs long. The README and the release notes (`docs/release-notes/v1.3.0.md`,
+  pending as `v1.2.1.md` at the time) are qualified in the same
   change that files this item. SPEC-105 added a qualification at each of these sites, since
   none carried one, naming what can still overrun (a sink that slows during the exit, a retry
   after a call that failed at once, a first exit batch longer than the budget) and pointing
-  here, and narrowed the README's and the v1.2.1 notes' caveat to those, dropping "a batch the
+  here, and narrowed the README's and those notes' caveat to those, dropping "a batch the
   exit has grown since". **Closed by**, for the first shape, SPEC-105 (landed: the fit bound,
   marked closed above, except its remainder, and recorded under *Resolved*). The item stays open
   for the first shape's remainder, the second and third shapes, and a sink slow from its very
@@ -1785,9 +1786,68 @@ an item leaves this list when a spec closes it, not because the arc names it.
   closed, which the record cannot tell apart; it was not diagnosed further, and 600 repeats of
   seed 386 alone met it on neither tree. The runner's first two scheduled nights and one
   dispatch, 45,000 items, did not meet it. A scheduled night that does goes red, as designed.
+  **Met on the runner since** (the record read from the run's log for the 1.3.0 release
+  preparation): run 46081483295, a dispatch of `Model soak` on `main` at `da282e8b` on
+  2026-11-27, failed one item, `[http-seed53526]`, of the 15,008 tests its pytest summary counts,
+  with `CloseBroken:repeat@4` on one sink. Before the first close the record lists a writer's
+  arm (`arm(writer:_note_orphan_emit)`), four writes, a take by `_close_owed` and then an
+  `arm(change:_swap_sink)`; before the second, a take by `_close_owed` and nothing else. The
+  second close is at the same count, 2.2 ms after the first, on another runner thread, and
+  nothing follows the last close. That is the no-load records' shape, a first take by
+  `_close_owed` with only a `_swap_sink` arm between the two takes, at their size of gap. It
+  was a dispatch, and the queue reads only scheduled nights, so no filing was owed.
   **What the no-load record is owed** is a diagnosis that tells the two apart: 4 ms between the
   closes does not look like a stop's wait running out, so the closure above may not be the one
   it needs.
+  **That diagnosis was made on 2026-11-28: the no-load record is a second window of this
+  item's record, with a different cause, and it is not a regression of the swap item SPEC-097
+  closed.** No stop's wait runs out. In the one order measured, four things coincide while a
+  single `shutdown()` is still running. That `shutdown()` enters while no worker is live and
+  no sink change is in flight, so it waits on none. A span on another thread builds a worker
+  during it. A `configure(sink=S)` that starts after that shutdown entered retargets that
+  worker. And a log made outside any span, after that `configure()`, writes S on its own
+  thread and arms it as its writer, which is what leaves S owed for the shutdown to take; the
+  runner's record above has that arm, `arm(writer:_note_orphan_emit)`, before its first take.
+  The shutdown's last `_close_owed` take then takes S, marks the change withheld
+  (`_lifecycle.py:5274`; this line and the next are at `a03c1fa9`) and closes S. The change
+  then arms S anyway, since its retarget answered `fenced` and the withhold applies only to a
+  `declined` retarget (`_lifecycle.py:6740`,
+  `if not (op.withheld and outcome.verdict == "declined")`). The next `shutdown()`, or the
+  exit, closes S again at the same write count. The two closes are in sequence, with nothing
+  written between them. **Measured** by the coordinating session on 2026-11-28 with a probe
+  that holds those calls at those points, `forced_shape_a_retarget.py`, against `src/` at
+  `da282e8b` and against a `git archive` of `v1.2.0`: forced, the newly configured sink is
+  closed twice at one write count on both trees, and with the probe's `control` order, in
+  which the change decides before the shutdown's last take, once on both. Re-run for the 1.3.0
+  release preparation on macOS under Python 3.13.1, five times in each order against `src/`
+  at `a03c1fa9`, which is `da282e8b`'s unchanged, and against `v1.2.0`'s: every forced run
+  closed that sink twice, at write counts `[2, 2]`, with the retarget answering `fenced` and
+  no stderr line written, and every control run closed it once. So the window is in 1.2.0.
+  **The log made outside any span is necessary in that order** (measured in the first diff
+  review of the release preparation on 2026-11-29, with that one call removed from the probe
+  and nothing else changed, three runs in each order on each tree, and re-run for the
+  preparation with the same result): every run closed S once, the stopping shutdown of the
+  forced order closed the old sink where it had closed S, and on this tree the change was not
+  marked withheld. **The exit makes the second close as a second `shutdown()` does** (measured
+  for the preparation with a copy of the probe that makes no second `shutdown()` and reports
+  from an `atexit` handler registered before the library's, three runs in each order on each
+  tree): forced, S's second close came on the main thread after the probe's `main()` had
+  returned, at the same write count as the first, and control, S was closed once. **Not
+  measured:** the probe's order also has a second span whose events the worker is writing to
+  S while the change's fence flush is in flight, and it was not removed separately; no other
+  order of calls was forced, and the diagnosis describes a sub-path with no log made outside
+  a span, which was not run here; and how long a `shutdown()` leaves the window open was not
+  timed. **The probe and the diagnosis are not in the repository yet**: they arrive
+  with the spec that fixes this, which also says whether the closure named above, written for
+  the first window, serves both. Two passages are stale until that spec corrects them, and
+  neither is rewritten here. `tests/soak_known.py` still says the two cannot be told apart.
+  And invariant 5's recorded exceptions (`docs/invariants.md`, from "a `shutdown()` that a
+  sink change in flight does not let take its decision") say that a sink change which starts
+  after a `shutdown()` and retargets a worker built during it "may leave the sink that change
+  installs open" until a later `shutdown()` or the exit closes it, and tie the second close
+  to a `shutdown()` that "gave up waiting": in this window no wait runs out, and the sink is
+  closed twice rather than left open. A scheduled night that meets this record still goes
+  red.
 - **A signal handler that interrupts `_FactorySink`'s claim read inside `yielding()` and calls
   `shutdown()` still deadlocks** (SPEC-097's build; invariants 1 and 3; read from the code, not
   reproduced). `flush()`, `shutdown()` and a sink-changing `configure()` wrap their wait in
@@ -2022,15 +2082,7 @@ an item leaves this list when a spec closes it, not because the arc names it.
   by** the arc's CI track timing the step when it edits those files, which is what verifying it
   takes, and then anchoring each number to a commit or deleting it, as
   `docs/process/completion-ritual.md` asks of a volatile number.
-- **Tagging the pending release `v1.3.0` without renaming its notes file silently ships generated
-  notes** (found by SPEC-093's completion ritual, 2026-11-20; unfixed under the audit scope
-  freeze). `release.yml` reads curated notes from `docs/release-notes/${GITHUB_REF_NAME}.md`, by the
-  exact tag name, and falls back to `--generate-notes` with only a workflow warning when that file
-  is missing. The pending notes are `docs/release-notes/v1.2.1.md`, and since SPEC-093 and SPEC-094
-  add keyword arguments their opener says the release may be numbered 1.2.1 or 1.3.0. Tagged
-  `v1.3.0` with the file unrenamed, the release gets a changelog built from commit subjects and a
-  green job. **Closed by** renaming the file to the chosen tag in the commit that is tagged, or by
-  `release.yml` refusing a tag whose curated notes are missing when a pending notes file exists.
+- ~~**Tagging the pending release `v1.3.0` without renaming its notes file silently ships generated notes**~~ → **closed by the 1.3.0 release preparation** (no spec); struck and moved under *Resolved*.
 - **Reply shapes beside decision A's still read as full delivery** (found by SPEC-093's second diff
   review, 2026-11-22; unfixed under the audit scope freeze). SPEC-093 FR-003 made a reply that
   names no event adjudicate none of it, and kept "every other combination" as before. Two of those
@@ -2335,11 +2387,45 @@ an item leaves this list when a spec closes it, not because the arc names it.
   an injected client or connection open, and since SPEC-107 `RabbitMQSink` does
   (`docs/decisions/sink-lifecycle/rabbitmqsink-closes-the-channel-it-opened-and-never-a-connection-it-was-handed.md`,
   which speaks for that sink alone). The other sinks that take an injected `client=`, `producer=`,
-  `stream=` or `opener=` were not read for this item. Whether these two sinks change or the
-  README's universal wording does is a product call that has not been made. **Closed by** that
-  ruling, the sink or README change it asks for, and then a roster derived from the sinks that
-  asserts what the ruling says of every injected client, which SPEC-107 deliberately did not build
+  `stream=` or `opener=` were not read for this item. ~~Whether these two sinks change or the
+  README's universal wording does is a product call that has not been made.~~ **Closed by** a
+  ruling on whether these two sinks go on closing a client they were handed, the sink or README
+  change that ruling asks for, and then a roster derived from the sinks that asserts what the
+  ruling says of every injected client, which SPEC-107 deliberately did not build
   because it would have ruled on sinks that spec did not change.
+  **The README names the two since the 1.3.0 release preparation** (2026-11-29, Andrew's
+  decision; no sink changed). Its *Ownership* rule for an injected resource now reads "It
+  leaves an injected one open for you to manage, except that `AzureEventHubsSink` closes a
+  `producer=` you passed in, and `NATSSink` closes a `client=` you passed in, without flushing
+  or draining it first", "It" being a sink's own `close()`, and the 1.3.0 notes say the same
+  under *Known gaps* and in SPEC-107's entry. So the README no longer contradicts the code, and
+  this item's lead describes it as it was filed. For that sentence the other sinks were read, at
+  `a03c1fa9`, from each sink's `close`
+  and release bodies and a search of `src/log_foundry/sinks/` for a call that closes, stops,
+  disconnects or releases what the sink was handed, and not run: `ClickHouseSink`,
+  `MongoDBSink`, `PostgresSink`, `SQLiteSink`, the Redis pair and `RabbitMQSink` close it only
+  under an ownership flag, the two SQL sinks committing on it first; the AWS sinks,
+  `GooglePubSubSink`, `HTTPSink` with the sinks built on it, and `LoggingSink` close nothing
+  they were handed; and `KafkaSink`, `SentrySink` and the stream sinks flush what they were
+  handed and do not close it. **The sentence's first half was too broad as well, and the same
+  preparation qualified it.** It said a resource the sink opens itself is closed on
+  `shutdown()`, and six sinks build a client they never close; it now excepts them: "except
+  that the four AWS sinks and `GooglePubSubSink` never close the client they build, and
+  `KafkaSink` flushes the producer it builds without closing it". The bullet now speaks only
+  of what a sink's own `close()` does, and leaves when the library calls it to the
+  *`configure(...)`* paragraph, since a sink that never receives an event may not be closed at
+  all (the last open item below). Read at `a03c1fa9`, and run in the first diff review with a
+  recording client for each sink, owned and injected, which agreed:
+  each builds its client in `__init__` when none is passed (`sinks/sqs.py:211`, `sns.py:200`,
+  `kinesis.py:96`, `firehose.py:93`, `pubsub.py:173`, `kafka.py:332`); the four AWS `close`
+  methods have no body but a docstring, `GooglePubSubSink.close` waits for its unconfirmed
+  publishes and `KafkaSink.close` flushes the producer; none of the six has a base class or a
+  finalizer, and none of the six modules holds a `.close()`, `.stop()` or `.shutdown(` call.
+  `SentrySink` is not named there because it builds no client: it imports `sentry_sdk` and
+  flushes it, and `HTTPSink` holds no connection between requests. **The
+  ruling is still open**: whether these two sinks should
+  leave an injected client open, as `RabbitMQSink` now does, has not been decided, and this
+  item stays open for it and for the roster.
 
 - **`RabbitMQSink.close()` in a forked child closes the channel and the owned connection it
   inherited** (invariant 12; SPEC-107, Out of Scope, 2026-11-27; present before SPEC-107, which
@@ -2413,7 +2499,125 @@ an item leaves this list when a spec closes it, not because the arc names it.
   (*Two timing tests fail…*, above). So two of the four are answered, and the two `NATSSink`
   sightings are what this item is still open for.
 
+- **A sink that never receives an event is closed in some orders of calls and left unclosed in
+  others** (invariant 5, whose promise is for a sink the library wrote to; found in the first
+  diff review of the 1.3.0 release preparation on 2026-11-29 and widened by the second and the
+  third the same day; present on `v1.2.0`, apart from the one order marked below; recorded and
+  not fixed, and not ruled on). Measured in the second
+  diff review with a recording sink, on `src/` at `a03c1fa9` and on a `git archive` of `v1.2.0`,
+  and re-run for the preparation with the same result on both trees; the corpus is in neither
+  tree. `work()` is a traced call that logs once, and each count is `close()` calls by the end
+  of the process:
+  - `configure(s)`, `shutdown()`: `s` zero. The same with `flush()` before the `shutdown()`,
+    and with no `shutdown()` at all, only the exit.
+  - `configure(a)`, `configure(b)`, `work()`, `shutdown()`: `a` zero, and `b`, which took the
+    events, one.
+  - `configure(a)`, `work()`, `flush()`, `configure(b)`, `shutdown()`: `b`, which took no
+    event, one, made by the `shutdown()`. Without the `shutdown()`: one, made at exit.
+  - `configure(a)`, a log outside any span, `configure(b)`, `shutdown()`: `b` one, made by the
+    `shutdown()`.
+  - `configure(a)`, `work()`, `flush()`, `configure(b)`, `configure(c)`: `b` one, made by the
+    swap to `c`.
+  - A `FileSink` and a `SQLiteSink`, each built, configured and shut down with nothing
+    logged: no `close()` call, and the descriptor each opened at construction still open after
+    the `shutdown()`. With one log between, each was closed once and its descriptor released.
+
+  Three more orders, measured in the third diff review on 2026-11-29 on the same two trees and
+  re-run for the preparation with the same results:
+  - `configure(a)`, `work()`, `shutdown()`, `configure(b)`: `b`, configured after the
+    `shutdown()` and never logged to, zero, on both trees. With `configure(c)` after it, `b`
+    and `c` both zero. With a log outside any span between those two, `b`, which took it,
+    one, made by the swap, and `c`, which took nothing, one, made at exit.
+  - `configure(a)`, then, inside the process's first traced call while it is still open, a
+    log and `configure(b)`: `a`, which took no event, one on this tree, made by the swap, and
+    zero on `v1.2.0`. The same with that span held open on another thread while the main
+    thread swaps. This is the one order in which the trees differ.
+  - `configure(FilteringSink(a, predicate=lambda e: False))`, `work()`, `shutdown()`: the
+    member `a`, which received nothing, one, on both trees.
+
+  No rule is read from these rows. An earlier revision of this item read the first six as
+  leaving unclosed only a sink installed before the process's first log or traced call, and
+  as always closing one installed after it. The third review's orders contradict both: in
+  the first of them a sink installed after logging began is left unclosed, and in the
+  second, on this tree, a sink installed before the first log is closed.
+  Invariant 5 promises a close to "a sink the library wrote to", and its observable to
+  "every sink that received an event", so the invariants page does not say otherwise, and the
+  item *A sink a swap installs is closed twice… when an orphan log armed it…*, under
+  *Resolved*, already records a sink closed once at count 0. Two sites did say otherwise. The
+  README, under *`configure(...)`*, said "Every sink you pass here is closed, once"; the
+  preparation rewrote that paragraph to what every row above bears, a close for a sink that
+  receives events, save for an expired timeout and a forked child's inherited sink, which the
+  README documents elsewhere, and no promise for one that never does, and reworded *Ownership*
+  to speak only of what a sink's own `close()` does. **`configure()`'s docstring still states the
+  unqualified claim** (`src/log_foundry/config.py:306-307` at `a03c1fa9`: "Every sink this has
+  been given is closed (SPEC-045), whatever races the call and however many are
+  outstanding"), which the first two rows falsify; the preparation changed nothing under
+  `src/`, so it stands until this item is ruled on. Whether the library should close a sink it
+  was handed and never wrote to is a product call that has not been made. **Closed by** that
+  ruling; then either a close owed from the `configure()` that hands a sink over or the
+  behaviour kept as it is, held in either case by a test of the rows above; and with it
+  `configure()`'s docstring corrected to what the code then does, and invariant 5's observable
+  saying of a sink that received no event only what every one of those rows bears.
+
+- **A `shutdown()` made before anything is logged is not terminal** (no invariant is named,
+  since none was read for this item; found in the third diff review of the 1.3.0 release
+  preparation on 2026-11-29; measured on `src/` at `a03c1fa9` and on a `git archive` of
+  `v1.2.0`, and re-run for the preparation with the same result on both; recorded and not
+  fixed). `shutdown()`,
+  `configure(a)`, then a traced call that logs: a worker is built, `a` receives the span's
+  three events, and the exit closes `a` once. `configure(a)`, `shutdown()`, then the traced
+  call: the same. The corpus is in neither tree. Two rows of the README's `flush()` and
+  `shutdown()` table, under *Flushing and shutdown*, say otherwise of `shutdown()` and are the
+  sites to correct: "Worker survives", which reads "**no** — it never comes back", and
+  "Repeatable", which reads "idempotent, but only the first call does anything". The
+  preparation did not edit them. **Closed by** a decision on whether a `shutdown()` that
+  found no worker should be terminal, and then those two rows, and any other site that calls
+  `shutdown()` terminal without that condition, saying what the code does.
+
+- **`tests/test_sanitize.py::test_the_finite_path_is_not_measurably_more_expensive` failed
+  once under load and was not investigated** (no invariant is claimed, since the failure was
+  not examined; seen in the third diff review of the 1.3.0 release preparation on 2026-11-29,
+  on a branch that changed only documents): in a full parallel run made while that review's
+  probes were running, the float path took 0.0805 s against the integer path's 0.0028 s, and
+  the test passed alone with `-n 0`. `docs/spec-delivery/SPEC-104-nats-abandoned-publish-latch-ages.md`
+  records one earlier failure of the same test in a full run. **Closed by** reproducing it
+  under a recorded load, and then by a change to the test or the library as that shows.
+
+- **A sink configured and logged to from an `atexit` handler that runs after the library's
+  exit drain is never closed** (invariant 5: a sink that received an event and has no
+  close; one row of the third diff review's corpus for the 1.3.0 release preparation,
+  2026-11-29, re-run for the preparation on `src/` at `a03c1fa9` and on a `git archive` of
+  `v1.2.0` with the same result; recorded and not fixed). An `atexit` handler registered
+  before the library registers its own runs after it. With such a handler calling
+  `configure(sink=b)` and then logging once, after `configure(a)` and a traced call: `a`
+  receives its three events and is closed once by the exit drain, and `b` then receives one
+  event and is closed zero times. With the handler logging to `a` instead, `a` receives
+  that fourth event after its one close and is not closed again. The README's paragraph
+  under *`configure(...)`* names the first of these as an exception, since no other section
+  described it. **Closed by** a decision on whether anything is owed to a sink written
+  after the library's exit drain, and then the code or that paragraph saying so.
+
 ### Resolved
+
+- ~~**Tagging the pending release `v1.3.0` without renaming its notes file silently ships generated
+  notes**~~ (found by SPEC-093's completion ritual, 2026-11-20; unfixed under the audit scope
+  freeze). `release.yml` reads curated notes from `docs/release-notes/${GITHUB_REF_NAME}.md`, by the
+  exact tag name, and falls back to `--generate-notes` with only a workflow warning when that file
+  is missing. The pending notes are `docs/release-notes/v1.2.1.md`, and since SPEC-093 and SPEC-094
+  add keyword arguments their opener says the release may be numbered 1.2.1 or 1.3.0. Tagged
+  `v1.3.0` with the file unrenamed, the release gets a changelog built from commit subjects and a
+  green job. **Closed by** renaming the file to the chosen tag in the commit that is tagged, or by
+  `release.yml` refusing a tag whose curated notes are missing when a pending notes file exists.
+  → **closed by the 1.3.0 release preparation** (2026-11-29, no spec, on Andrew's decision that
+  the release is 1.3.0 because it adds public API), by the first of those two closures. The
+  preparation renamed the file to `docs/release-notes/v1.3.0.md` with `git mv` and rewrote its
+  title and opener, which no longer leave the number open, in the commit that also wrote the
+  `CHANGELOG.md` section and the `docs/spec-delivery/RELEASES.md` row, so a `v1.3.0` tag cut from
+  that commit or a later one finds its notes by name. The second closure was not built:
+  `release.yml` still falls back to generated notes, with only a warning, when a tag has no
+  file of its name, so the next release whose pending notes carry a provisional number is
+  exposed the same way. `RELEASES.md`'s paragraph *The notes file is coupled to the tag by
+  NAME* is where that warning lives.
 
 - ~~**A fork test that runs in the test worker that ran the OTel mapping tests takes about a hundred
   times longer, and two such tests then miss their 5 s windows on CI**~~ (no invariant: it concerns

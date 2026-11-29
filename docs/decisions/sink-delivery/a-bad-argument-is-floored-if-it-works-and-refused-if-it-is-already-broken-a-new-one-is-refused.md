@@ -29,8 +29,8 @@ topic name to end so, so that sink could never deliver. `message_group_id` or
 `message_deduplication_id` passed to a sink that is not FIFO, by its name or by `fifo=False`, is a
 `ValueError` naming each one, *an argument the chosen backend cannot use*: a standard destination
 never reads either, so accepting it ignores an argument because another was given. On `SQSSink`
-that refuses a call that delivered, with the ids ignored, and is one of three refusals the pending
-release notes list as a compatibility change. It is the category `LogstashSink(url=…, host=…)`
+that refuses a call that delivered, with the ids ignored, and is one of three refusals the 1.3.0
+release notes (`docs/release-notes/v1.3.0.md`) list as a compatibility change. It is the category `LogstashSink(url=…, host=…)`
 already sat in, an argument the backend cannot consume, not the validation of an unread value that
 the "do NOT" above forbids. **The recorded exception is `fifo=False` on a `.fifo` name**, accepted on
 both sinks because AWS does not say a standard name cannot end so, and SPEC-016 FR-006 tests that

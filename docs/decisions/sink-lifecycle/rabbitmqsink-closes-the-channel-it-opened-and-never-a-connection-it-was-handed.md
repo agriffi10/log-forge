@@ -69,10 +69,11 @@ reference, so the caller's connection object stays reachable through the library
 `configure()` replaces the sink; at `71fb3b9c` the reference was dropped at close.
 
 **What this does not settle.** It speaks for `RabbitMQSink` alone and rules on no other sink.
-`AzureEventHubsSink` and `NATSSink` each close an injected client at close today, against the same
+`AzureEventHubsSink` and `NATSSink` each close an injected client at close today~~, against the same
 README sentence, and whether those sinks or that sentence's universal wording move has not been
-decided (`docs/architecture.md` §12, "`AzureEventHubsSink` and `NATSSink` each close a client the
-caller passed in…"). Nor does it
+decided~~. The sentence moved on 2026-11-29 and now names the two as its exceptions
+(*History*); whether those sinks change has not been decided (`docs/architecture.md` §12,
+"`AzureEventHubsSink` and `NATSSink` each close a client the caller passed in…"). Nor does it
 touch a forked child: `RabbitMQSink` compares no pid, so a caller's own `close()` in a child runs
 the same release as in the parent (§12, "`RabbitMQSink.close()` in a forked child closes the
 channel and the owned connection it inherited").
@@ -91,6 +92,15 @@ connection's reference; do NOT write the ownership test a second time; do NOT re
 rule for another sink.
 
 ## History
+
+### 2026-11-29
+
+- **The README's *Ownership* sentence now names its two exceptions** (the 1.3.0 release
+  preparation, Andrew's decision; no sink changed, and nothing this decision rules on moved).
+  The rule quoted at the head of this entry is the README's as it read when the choice was
+  made. It now adds that `AzureEventHubsSink` closes a `producer=` it was passed and `NATSSink`
+  a `client=` it was passed. *What this does not settle* is corrected to say so: the wording
+  has moved, and the ruling on those two sinks is still open.
 
 ### 2026-11-27
 
