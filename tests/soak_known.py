@@ -111,6 +111,7 @@ KNOWN: tuple[Known, ...] = (ORPHAN_LATE_WRITE,)
 
 FILED_NIGHTS: dict[str, str] = {
     "45975518690-1": "Two timing tests fail `test (py3.12)` on a loaded 4-CPU runner",
+    "46248424269-1": "An orphan log that passed its owed check before a `shutdown()` took its sink writes after the close, and the sink is owed nothing",
 }
 """Each scheduled night a clearing pull request filed: ``"<run id>-<attempt>"`` to its §12 lead.
 
