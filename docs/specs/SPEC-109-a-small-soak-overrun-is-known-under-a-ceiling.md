@@ -12,7 +12,8 @@ depends_on: [SPEC-099]
 Every call the model test makes must return within its own timeout plus `EPSILON`, one second.
 That bound gates the default suite. It also runs inside every item of the nightly soak, where a
 failure turns the night red and stops the PR queue until a pull request files it (SPEC-099). On a
-loaded 4-CPU runner a call that returns at once has been measured taking 1.029 s to 1.263 s. The
+loaded 4-CPU runner a call that returns at once has been measured taking 1.029 s to 1.263 s, and
+up to 1.880 s under artificial load beyond any real night (*Evidence*). The
 night of 2026-11-27 failed this way on one item in 15,000, and that night had to be filed by hand
 under §12's open item *Two timing tests fail `test (py3.12)` on a loaded 4-CPU runner*. Every
 remedy that read the kernel's run-queue counters was measured and rejected (§12 says why). On
@@ -81,7 +82,12 @@ yes to this spec specifically.
 
 ## Functional Requirements
 
-Line numbers are at `72c5001f`.
+Line numbers are at `72c5001f`. **Every new test's name contains none of the nightly job's `-k`
+terms** (`test_soak_the_close_count_under_concurrency`, `test_the_soak_is_wired`,
+`test_the_soak_records_the_worker_path`, `test_a_name_the_soak_cannot_wrap_fails_it`). `-k` matches
+substrings, so a test whose name held one would run in the nightly job, and the planted stall's
+holds would land in the soak's own run. The names this spec gives are below, and the build keeps
+them free of those terms.
 
 ### FR-001: A soak item whose only gating failure is a small overrun of calls given no timeout ends as a known shape
 
@@ -95,8 +101,12 @@ call and returns the worst `elapsed - budget` when none is over its bound. When 
 raises `_OverBound`, an `AssertionError` subclass:
 
 - its message is the text `_bounded` builds today for the first over-bound call in ledger order;
-- it chains that call's `Stalled` or `BoundExceeded`, as `_bounded` does with `from exc`;
+- it chains that call's `Stalled` or `BoundExceeded` as its `__cause__`, as `_bounded` does with
+  `from exc`;
 - `calls` holds every over-bound call, in ledger order.
+
+`_interleaving`'s `except AssertionError` (`:1277-1280`) still adds the soak's report as a note
+when the close count found something, so `_OverBound` carries it as today's failure does.
 
 The gating item `test_the_accounting_identity_holds_under_every_interleaving` and the three
 `test_the_soak_is_wired` items run `_interleaving` with no soak verdict. For them nothing changes:
@@ -109,8 +119,8 @@ after every other gating assertion (`:1251-1275`) and after the soak has judged 
 gating assertion fails, it fails first and is a plain `AssertionError`, which is never read as an
 overrun. The type decides, not the message text.
 
-**The shape.** In a soak item, `_OverBound` reads as the known shape `starved-instant-call` only
-when all of these hold:
+**The shape.** In a soak item, `_OverBound` reads as the known overrun shape only when all of
+these hold:
 
 - every over-bound call has budget `0.0`, a call given no timeout, which `check_call` raises as
   `Stalled`;
@@ -121,9 +131,9 @@ The item then ends as the non-strict expected failure that known items already e
 FR-002):
 
 - the reason's first line is `soak_verdict.reason` over the close count's shapes, in
-  `explain_run`'s order, followed by the overrun row, each shape named once. On its own it reads
-  `known soak finding: starved-instant-call (§12: <the timing lead>)`, where the lead is the row's
-  `item`, quoted in FR-002;
+  `explain_run`'s order, followed by the overrun row, each shape named once. With the live table
+  and a clean close count it reads `known soak finding: starved-instant-call (§12: <the timing
+  lead>)`, the lead being the row's `item`, quoted in FR-002;
 - the bound's message follows the reason, and then the soak's report when the close count found
   something;
 - the `soak_known` property names the same shapes, comma-joined, in the same order.
@@ -138,7 +148,7 @@ report as a note when the close count found something, and the re-run note. That
 **Where the check sits.** `_soak_item` (`:1318`) catches `_OverBound` outside
 `_rerun_on_failure`, for the reason SPEC-099 gave: inside it, an expected failure would be caught
 as a `pytest.fail` exception and given a re-run note. A failure that does not read as known is
-re-raised as the same exception object, so its notes survive.
+re-raised with a bare `raise`, as the same exception object, so its notes survive.
 
 **The limit's derivation: 0.5 s past the bound.**
 
@@ -161,16 +171,22 @@ re-raised as the same exception object, so its notes survive.
 - **The trade.** On a runner that starved, an item between 0.5 s and about 0.9 s past the bound
   fails outright, and so does the night. That is what Andrew's "many still do" intends.
 - **The shorter fixed waits.** The library's shorter fixed waits already fit inside `EPSILON` and
-  pass today. These are the drain thread's 0.05 s `_SWEEP_WAIT` (`src/log_foundry/worker.py:119`),
-  a take's 0.1 s `_CLOSING_TAKE_WAIT` (`src/log_foundry/_diag.py:189`), and `HTTPSink`'s 0.1, 0.2
-  and 0.4 s backoff, which the model patches out.
+  pass today:
+  - the drain thread's 0.05 s `_SWEEP_WAIT` (`src/log_foundry/worker.py:119`);
+  - a take's 0.1 s `_CLOSING_TAKE_WAIT` (`src/log_foundry/_diag.py:189`);
+  - `HTTPSink`'s 0.1, 0.2 and 0.4 s backoff, which the model patches out;
+  - `CLOSE_OVERLAP_WAIT`, 0.5 s (`src/log_foundry/sinks/_guard.py:16`), inside `close()` of the
+    guarded sinks, which the model does not use.
 
 **Why only calls given no timeout.** The eight measurement dispatches ran 120,000 items, the
-burned ones included. In them, 401 calls ran more than 0.3 s past their budget, and every one had
-budget 0.0. No call with a budget did.
+burned ones included. In them, 416 calls ran more than 0.3 s past their budget: 266 `info` and 150
+`span`, and every one had budget 0.0. No call with a budget did.
 
 **What stays as it was, by Andrew's choice.** The gating CI job, `test (py3.12)` and
 `test (py3.13)`, still holds the 1.0 s bound strictly and can still flake under load.
+
+Every criterion below runs against a fixture table and fixture ceilings, as FR-004's corpus does,
+never against the live `KNOWN`.
 
 #### Acceptance Criteria:
 
@@ -180,24 +196,29 @@ budget 0.0. No call with a budget did.
       message equals `_bounded`'s message for the first over-bound call in ledger order, apart
       from the load-average clause, which matches `load average [0-9.]+ / [0-9.]+ / [0-9.]+ on
       \d+ CPUs`. Its `calls` is every over-bound call, in ledger order (invariant 3).
+- [ ] That `_OverBound`'s `__cause__` is a `Stalled` for a first over-bound call of budget 0.0,
+      and a `BoundExceeded` for one with a budget, each naming that call (invariant 3).
 - [ ] A soak item whose only gating failure is calls with budget 0.0, each at most 1.5 s, and
       whose close count is clean ends `xfailed`. Its reason's first line is
-      `known soak finding: starved-instant-call (§12: <the timing lead>)` and its `soak_known`
-      property is `starved-instant-call` (invariant 3).
+      `known soak finding: <fixture overrun row> (§12: <fixture lead>)`, and its `soak_known`
+      property is the fixture overrun row's name (invariant 3).
 - [ ] The same item with the close count's findings all known ends `xfailed`, and its reason and
-      property name each close-count shape and `starved-instant-call` once (invariant 3).
-- [ ] The soak item fails, with the bound's message as `str(exc)` and the re-run note among its
-      notes, in each of these cases (invariant 3):
+      property name the fixture late-write row and the fixture overrun row, once each
+      (invariant 3).
+- [ ] The soak item fails in each of these cases. What it raises `is` the stand-in's exception
+      object, `str(exc)` is the bound's message, and its notes include `Re-run it alone:`
+      (invariant 3):
       - a call given no timeout past 1.5 s;
       - any over-bound call with a budget above zero;
       - over-bound calls of which any one is outside the shape;
-      - an overrun beside a close-count finding with no known shape, which also carries the
-        soak's report as a note.
+      - an overrun beside a close-count finding with no known shape, whose notes also carry the
+        soak's report.
 - [ ] A gating assertion other than the bound fails the soak item with its own message. So does
       a plain `AssertionError` whose text is a bound message. Neither reads as an overrun
       (invariant 3).
-- [ ] The gating item, given a call with budget 0.0 that took about 1.1 s, still fails, with the
-      message `_bounded` builds for that call; `EPSILON` is still 1.0 (invariant 3).
+- [ ] The gating path, given a call with budget 0.0 that took at least 1.1 s, still fails with
+      the message `_bounded` builds for its first over-bound call; `EPSILON` is still 1.0
+      (invariant 3).
 
 ### FR-002: The shape lives where a clearing pull request cannot widen it
 
@@ -232,45 +253,56 @@ So the budget, the size and the quantifier are out of a clearing pull request's 
 **The two readings stay apart.**
 
 - `KINDS` stays `("repeat", "late-write")`, so `explain` over sink signatures never reads an
-  overrun row, and a sink-kind row whose predicate is `None` explains nothing rather than raising.
+  overrun row.
+- `explain` gains a guard: a sink-kind row whose predicate is `None` explains nothing, rather than
+  raising `TypeError` on the call.
 - An overrun is never explained by a sink-kind row, because `explain_overrun` reads only rows of
   kind `OVERRUN`.
 - `untaken` stays never honoured.
 
 Neither `tests/soak_verdict.py` nor any test imports `STARVED_INSTANT_CALL` by name. Each finds
-the row by kind or by name at test time, as `_live_row` does. So the spec that closes the timing
-item can delete the row and its ceiling without failing a module's collection.
+the row by kind, or by name at test time, as `_live_row` does. So a later change that removes the
+row cannot fail a module's collection.
 
 **The exposure that remains**, stated as SPEC-099 states its own. A clearing pull request could
-add a second overrun row, or one naming another open item after the timing item closes. It cannot
-change what reads as an overrun, only the item the overrun is filed under. A row it adds reads
-`UNMEASURED_CEILING`, 3, and is added only once Andrew has answered that night's escalation.
+add a second overrun row, or one naming another open item. It cannot change what reads as an
+overrun, only the item the overrun is filed under. A row it adds reads `UNMEASURED_CEILING`, 3,
+and is added only once Andrew has answered that night's escalation.
 
-**A row's life.** The existing open-item check, `test_every_known_shape_names_an_open_item`,
-reads every `KNOWN` row, so it covers this one. When the timing item leaves `### Open`, the row
-fails the default suite, and the spec that closes the item removes the row and its ceiling. From
-then on a small overrun fails as it did before this spec.
+**A row's life: starvation is a standing condition, so the row outlives the timing item.** The
+soak's own `-n 12` keeps the runner loaded every night, so a starved call stays possible whatever
+is done about the gating half of the timing item. So whatever closes that half does not end the
+row. The change that closes it leaves the soak half under `### Open` as an item of its own, and
+moves the row's `item` to that item's lead in the same change. The timing item cannot leave
+`### Open` while the row still names it, because `test_every_known_shape_names_an_open_item`,
+which reads every `KNOWN` row, fails. This follows Andrew's decision, which reads as standing. It
+is the orchestrating session's call, recorded as such. Only a decision to end the excuse itself
+removes the row and its ceiling. From then on a small overrun fails as it did before this spec.
 
 #### Acceptance Criteria:
 
-- [ ] `KNOWN` holds a row named `starved-instant-call`, of kind `overrun`, with `predicate is
-      None`. Its `item` equals `FILED_NIGHTS["45975518690-1"]` and is a lead under `### Open`
-      (invariant 3).
+- [ ] `test_the_overrun_row_is_live` finds by name, in the live `KNOWN`, a row named
+      `starved-instant-call`, of kind `overrun`, with `predicate is None`, whose `item` is a lead
+      under `### Open` (invariant 3).
 - [ ] `tests/soak_known.py` defines no function and no numeric constant for the overrun row.
       `OVERRUN_LIMIT == 0.5` and `OVERRUN == "overrun"` are defined in `tests/soak_verdict.py`
       (invariant 3).
-- [ ] `explain_overrun` returns the overrun row:
+- [ ] `test_an_overrun_is_explained_only_by_its_test`, given fixture tables explicitly and never
+      the default, gets the fixture overrun row back:
       - for one call of budget 0.0 at 1.2 s;
       - for one call of budget 0.0 at exactly 1.5 s.
 
-      It returns `None` (invariant 3):
+      It gets `None` back (invariant 3):
       - for a call of budget 0.0 at 1.501 s;
       - for a call of budget 0.2 s at 1.3 s, 0.1 s past its bound and under 1.5 s;
       - for no calls;
       - for a table with no overrun row;
       - for a table holding only a `late-write` row whose predicate holds for everything.
-- [ ] `explain` over a `late-write` signature returns `[]` for a table holding only the overrun
-      row, and its `None` predicate is never called (invariant 3).
+- [ ] `explain` over a `late-write` signature returns `[]` for a table holding only the fixture
+      overrun row, and its `None` predicate is never called (invariant 3).
+- [ ] `test_a_sink_row_with_no_predicate_explains_nothing`:
+      `explain(["CloseBroken:late-write@1"], <events>, <closes>, (Known("x", <fixture lead>,
+      "late-write"),))` returns `[]` and does not raise (invariant 3).
 - [ ] `test_a_row_of_another_kind_is_never_honoured` and `test_every_known_shape_names_an_open_item`
       still pass with the row in `KNOWN` (invariant 3).
 
@@ -292,8 +324,9 @@ of 15,000 items:
   46278684162, 46278689074, 46279936615, 46279941674 and 46279947238.
 
 Every run but 45975518690 had 0 items over the bound. So the most measured rate is still 1 item a
-night. Doubled, that is 2 items, which stays under the ceiling; tripled, it is 3, which passes it.
-The commits on the measurement branch are measurement-only and are never merged.
+night. Doubled, that is 2 items, which stays within the ceiling, since the report breaks it only
+on a count above it. Tripled, it is 3, which passes it. The commits on the measurement branch are
+measurement-only and are never merged.
 
 **The slow-mode runner.** Some runs land on a slower runner: their sessions took 749 to 1,030 s,
 against about 410 to 560 s for the rest. The ceiling rests most on the two unburned slow-mode runs,
@@ -322,12 +355,13 @@ alone, and `pr-queue-test.sh` and `pr-queue-soak-test.sh` are not owed.
 - [ ] `CEILINGS["starved-instant-call"] == 2`, and
       `test_every_ceiling_names_a_row_and_carries_its_derivation` passes over the live file
       (invariant 3).
-- [ ] Over the live rows and ceilings, the report exits 0 for 2 items whose property is
-      `starved-instant-call` and prints `2 x starved-instant-call, ceiling 2`. For 3 such items it
-      exits 1 and prints `Ceiling broken:** starved-instant-call held 3 items, ceiling 2`
+- [ ] `test_the_report_holds_the_overrun_row_to_its_ceiling`, over the live rows and ceilings,
+      exits 0 for 2 items whose property is `starved-instant-call` and prints
+      `2 x starved-instant-call, ceiling 2`. For 3 such items it exits 1 and prints
+      `Ceiling broken:** starved-instant-call held 3 items, ceiling 2` (invariant 3).
+- [ ] Over fixture rows and fixture ceilings, an item whose property names both the fixture
+      late-write row and the fixture overrun row counts once toward each row's total
       (invariant 3).
-- [ ] An item that carries both a late-write shape and `starved-instant-call` counts once toward
-      each shape's total (invariant 3).
 - [ ] `git diff origin/main...HEAD -- scripts/pr-queue/queue.sh scripts/pr-queue/pre-push
       scripts/model-soak-report.py` is empty on the build's branch (invariant 3).
 
@@ -339,69 +373,96 @@ This is a gate, so every check in the new verdict owes a case that asserts its r
 that the case reddens. A case asserts the reason or the message, never only the outcome. Each
 case runs through `_ending`, so an `xfail` cannot escape and mark the test itself.
 
-**The stand-in corpus**, through `_soak_item(..., run=<stand-in>, known=<fixture table>)`. The
-stand-in sets `soak.judged` and `soak.report`, then raises `_OverBound`. It builds the message
-with `_check_bounds` over the calls it is given, or it raises a plain `AssertionError`, as each
-case says. The fixture table holds an overrun row with a fixture lead and the existing fixture
-late-write row. The finite-budget case uses a budget of 0.2 s at 1.3 s because it is over its
-bound and still under 1.5 s, so only the budget test fails it; a 0.5 s budget is over its bound
-only past 1.5 s, where the size test fails it too and the budget test's mutant would survive.
+**The stand-in corpus**, `test_an_overrun_soak_item_reads_known_only_in_its_shape`, runs through
+`_soak_item(..., run=<stand-in>, known=<fixture table>)`. The fixture table holds an overrun row
+with a fixture lead and the existing fixture late-write row. The stand-in:
+
+1. sets `soak.judged` and `soak.report`;
+2. builds `_OverBound` with `_check_bounds` over the calls it is given, or a plain
+   `AssertionError`, as each case says;
+3. adds `soak.report` to it as a note when the report is not empty. It must do this itself,
+   because `_interleaving`'s `except AssertionError` (`:1277-1280`) is what adds that note, and a
+   stand-in never runs that handler;
+4. raises it, keeping a reference to it.
+
+Every failing case asserts that what `_soak_item` raised `is` that object and carries the
+`Re-run it alone:` note. That tells a correct re-raise from `raise AssertionError(str(exc))`.
+
+The finite-budget case uses a budget of 0.2 s at 1.3 s. That call is over its bound and still
+under 1.5 s, so only the budget test fails it. A 0.5 s budget is over its bound only past 1.5 s,
+where the size test fails it too and the budget test's mutant would survive.
 
 | Case | Ends | Asserted |
 |---|---|---|
-| a call of budget 0.0 at 1.2 s | `xfail` | the reason's first line names the overrun row once; the property is its name |
+| a call of budget 0.0 at 1.2 s | `xfail` | the reason's first line names the fixture overrun row once; the property is its name |
 | a call of budget 0.0 at exactly 1.5 s | `xfail` | as above |
 | a call of budget 0.0 at 1.501 s | fails | `str(exc)` names `Stalled:info` and `1.501 s` |
 | a call of budget 0.0 at 2.0 s, a closer-grace stall | fails | `str(exc)` names `2.000 s` |
 | a call of budget 0.2 s at 1.3 s, 0.1 s past its bound and under 1.5 s | fails | `str(exc)` names `BoundExceeded:` |
 | two calls of budget 0.0, the first at 1.2 s and the second at 1.6 s | fails | `str(exc)` names the first; `exc.calls` holds both |
-| an overrun beside a known close-count finding | `xfail` | the reason and property name both shapes, once each |
+| an overrun beside a known close-count finding | `xfail` | the reason and property name both fixture rows, once each |
 | an overrun beside an unknown close-count finding | fails | the notes carry the soak's report and `Re-run it alone:` |
 | an overrun beside an `untaken` sink | fails | as above |
 | a plain `AssertionError` with SPEC-099's `_GATING` text (invariant 2) | fails | `str(exc) == _GATING`; no `soak_known` recorded |
 | a plain `AssertionError` whose text is a bound message | fails | that text; no `soak_known` recorded |
 | no over-bound call and a clean close count | clean | nothing recorded |
 
-**A planted real stall.** Three real `_interleaving` runs each plant a wrapper on
-`log_foundry.api._note_orphan_emit`, the private function every orphan `info()` runs through. The
-wrapper holds its first call on a timed `threading.Event().wait` before calling through, with no
-library lock held, so the run cannot hang. Each run asserts that the plant fired exactly once.
-Around a close-count finding the hold itself may cause, the fixture table carries `repeat` and
-`late-write` rows whose predicates hold for everything, so that the bound alone decides each
-soak run:
+**A planted real stall**, `test_a_planted_stall_meets_the_overrun_verdict`. Three real
+`_interleaving` runs each plant a wrapper on `log_foundry.api._note_orphan_emit`, the private
+function every orphan `info()` runs through. The wrapper holds its first call on a timed
+`threading.Event().wait` before calling through, with no library lock held, so the run cannot
+hang. Each run asserts that the plant fired exactly once. The fixture table carries the fixture
+overrun row and `repeat` and `late-write` rows whose predicates hold for everything, so a
+close-count finding the hold may cause does not decide the item; only the bound does. A spy on
+`soak_verdict.explain_overrun` records the over-bound calls `_soak_item` hands it and calls
+through, so the test reads what the run measured:
 
-- **soak, held 2.5 s:** the elapsed time is at least 1.0 s past the limit, and the soak item fails
-  with `Stalled:info` in its message;
-- **soak, held 1.1 s:** the item ends known, naming the fixture overrun row. The hold sits 0.1 s
-  past the bound and leaves 0.4 s below the limit for the runner's own starvation. In 120,000
-  measured items of 242 calls each, burned runs included, a call ran more than 0.3 s past its
-  budget 401 times;
-- **gating path, `soak=None`, held 1.1 s:** it fails with `_bounded`'s message, and `exc.calls`
-  includes an `info` call of at least 1.1 s.
+- **soak, held 2.5 s.** One-sided: the held call is at least 2.5 s at any load, past the 1.5 s
+  limit, so the item fails naming `Stalled:` at any load.
+- **soak, held 1.1 s.** The held call is at least 1.1 s, so it is always over the bound, but
+  whether starvation keeps it within 1.5 s depends on the runner. §12 records an instant `info()`
+  at 1.067 s under load on a CI leg. So the case decides from what it measured. It asserts that
+  the recorded over-bound calls include an `info` of at least 1.1 s. When every recorded call has
+  budget 0.0 and is at most 1.5 s, it asserts the item ended `xfailed` naming the fixture overrun
+  row; otherwise it asserts a failure whose message is the bound's. Both outcomes are asserted
+  by their reason, so the case stays binary and cannot flake on load.
+- **gating path, `soak=None`, held 1.1 s.** One-sided: it fails with the message `_bounded`
+  builds for the first over-bound call at any load, and `exc.calls` includes an `info` call of at
+  least 1.1 s.
 
-**The report's rows**, in `tests/test_model_soak_workflow.py`'s corpus:
+**The report's rows**, in `tests/test_model_soak_workflow.py`:
 
-- 2 overrun items over the live rows and ceilings: exit 0;
-- 3 overrun items: `Ceiling broken`, exit 1;
-- an overrun `xfail` with the reason but no `soak_known` property: `1 soak items were skipped`,
-  exit 1.
+- `test_the_report_holds_the_overrun_row_to_its_ceiling`, over the live rows and ceilings: 2
+  overrun items exit 0, and 3 print `Ceiling broken` and exit 1 (FR-003);
+- in `test_the_report`'s fixture corpus: an overrun `xfail` with the reason but no `soak_known`
+  property prints `1 soak items were skipped` and exits 1; an item naming both fixture rows counts
+  once toward each.
 
-The first two read the live row and ceiling. They are the report's proof of this row, so they are
-named among the timing item's live-content tests below.
+**The live-content tests of this row**, named here once and nowhere else:
+`test_the_overrun_row_is_live` and both rows of
+`test_the_report_holds_the_overrun_row_to_its_ceiling`. They are the only new tests that read the
+live row or its ceiling. A change that ends the excuse removes them with the row.
 
 **The future edits**, in `tests/test_soak_future_edits.py`:
 
-- `SPEC_099_TESTS` gains the stand-in corpus's item. The tests that read no live content and run
-  a real interleaving, which are the planted stall's, stay out of the nested runs to bound their
-  cost.
+- `SPEC_099_TESTS` gains `test_an_overrun_soak_item_reads_known_only_in_its_shape`.
+  `test_the_overrun_row_is_live` and `test_the_report_holds_the_overrun_row_to_its_ceiling` run
+  there already, because their modules are listed. The planted stall stays out of the nested runs
+  to bound their cost, and it reads no live content.
 - A clearing pull request's edits still pass.
-- A new scenario closes the timing item. It strikes the item, moves it under `### Resolved`, and
-  removes its row and its ceiling, each located structurally and each asserting that it changed
-  something. Its run fails exactly a named set: the report's two live rows, the test of FR-002's
-  first criterion, which reads the live row by name, and the scenario's own test, whose job is the
-  live item.
-- The clearing scenario's expected failures become the union of the live-content sets of every
-  item already closed in the copy, not only the orphan item's.
+- `test_splitting_the_timing_item_keeps_the_row_open` applies FR-002's closure of the timing
+  item:
+  - it strikes the item and moves it under `### Resolved`;
+  - it files the soak half as a new item under `### Open`;
+  - it moves the row's `item` to that item's lead;
+  - it keeps the row and its ceiling.
+
+  Each step is located structurally and asserts that it changed something. Its run fails exactly
+  one test: itself. Its job is the live timing item, and in a tree where that item is already
+  closed it fails saying so, as the orphan closing test does.
+- The clearing scenario's expected failures become the union, over every item already closed in
+  the copy, of the tests that closing it fails: `LIVE_CONTENT_TESTS` for the orphan item, and the
+  split test alone for the timing item. That replaces the orphan item's set alone.
 
 **The mutants.** One each, and each is reddened by the named case:
 
@@ -412,25 +473,34 @@ named among the timing item's live-content tests below.
 | `OVERRUN_LIMIT` removed from the size test | the 1.2 s case |
 | the limit widened to 1.0 s | the 2.0 s case |
 | the every-call quantifier made `any` | the two-calls case |
+| `explain_overrun`'s not-empty check removed | its no-calls case |
 | `_OverBound.calls` holding only the first over-bound call | the two-calls case |
+| the `from exc` chaining dropped | `_check_bounds`'s `__cause__` criterion |
 | the clean-or-known condition removed | the unknown close-count case |
 | the kind lookup dropped, so any row explains | `explain_overrun`'s late-write-only table |
+| `explain`'s `None`-predicate guard removed | `test_a_sink_row_with_no_predicate_explains_nothing` |
 | `_soak_item` catching `AssertionError` in place of `_OverBound` | the bound-text plain `AssertionError` case |
-| the overrun ceiling raised from 2 to 3 | the report's 3-items row |
+| the re-raise made `raise AssertionError(str(exc))` | the unknown close-count case's identity assertion |
+| the overrun ceiling raised from 2 to 3 | `test_the_report_holds_the_overrun_row_to_its_ceiling`'s 3-items row |
 
 #### Acceptance Criteria:
 
 - [ ] Every row of the stand-in corpus passes. Each asserts its ending and the text the table
-      names (invariant 3).
-- [ ] The planted stall held 2.5 s fails the soak item naming `Stalled:info`. Held 1.1 s, the soak
-      item ends `xfailed` naming the overrun row, and the gating path fails with `_bounded`'s
+      names, and every failing row asserts that the raised object `is` the stand-in's
+      (invariant 3).
+- [ ] The planted stall held 2.5 s fails the soak item naming `Stalled:`. Held 1.1 s, the soak
+      item ends as its recorded over-bound calls decide, `xfailed` naming the fixture overrun row
+      or failed with the bound's message. The gating path held 1.1 s fails with `_bounded`'s
       message. Each run asserts that the plant fired once (invariant 3).
-- [ ] The report's three rows pass with the exit status and text above (invariant 3).
+- [ ] The report's rows pass with the exit status and text above (invariant 3).
 - [ ] `tests/test_soak_future_edits.py` passes. The clearing scenario fails no test while the
-      timing and orphan items are open. The timing closure fails exactly its named set
+      timing and orphan items are open, and the split scenario fails exactly itself
       (invariant 3).
 - [ ] Each mutant in the table is planted once and reddens its named case, and each is reverted.
       The build's pull request body lists each mutant with the case that reddened it
+      (invariant 3).
+- [ ] `pytest --collect-only -q -k "<the nightly job's -k expression>"` under
+      `LOG_FOUNDRY_MODEL_SOAK=1 LOG_FOUNDRY_MODEL_SEEDS=0-1` collects no test this spec adds
       (invariant 3).
 
 ### FR-005: The record says a small overrun in the soak is known, and what is still open
@@ -441,31 +511,41 @@ named among the timing item's live-content tests below.
 
 - **The soak half is answered by SPEC-109:** the limit and its derivation, the ceiling, and the
   numbers. That replaces the sentence that no row may excuse the gating bound inside a soak item
-  (`docs/architecture.md:2201-2203`). It also replaces the closing paragraph's "a decision about
+  (`docs/architecture.md:2200-2203`). It also replaces the closing paragraph's "a decision about
   what this bound means on a loaded runner" for the soak.
 - **What remains is the gating half.** The default suite's gating model items and the three
   `test_the_soak_is_wired` items, which run in the soak's job, still hold the 1.0 s bound strictly
   and can still fail on a loaded runner.
 - **What would close it** is a remedy for those items that keeps a real stall visible, or a
-  decision recorded as a Known Constraint that the gating job may flake under load.
+  decision recorded as a Known Constraint that the gating job may flake under load. Either way,
+  the change that closes it files the soak half as its own item under `### Open` and moves the
+  `starved-instant-call` row to that item's lead, because the soak's starvation is a standing
+  condition (FR-002).
 - **The item's counts are corrected.** It says the soak's eight wiring items hold the bound. Three
   of them make bounded calls.
 
 **SPEC-099 gains a superseded marker at each sentence that still says a gating failure in a soak
-item is never excused as known.** Each marker is a short blockquote saying what changed, that
-SPEC-109 changed it, and where the decision lives. Grep finds these sites at `72c5001f`, and the
-build greps again rather than trusting this list:
+item is never excused as known, or that a row may be of the `repeat` and `late-write` kinds
+only.** Each marker is a short blockquote saying what changed, that SPEC-109 changed it, and where
+the decision lives. Grep finds these sites at `72c5001f`, and the build greps again rather than
+trusting this list:
 
 - *Out of Scope*'s "FR-002 never excuses a gating assertion, so a gating failure in a soak item
   stays red" (`:81-82`);
+- FR-002's row list, "the signature kind it explains" and "a predicate over one sink's events
+  and close record" (`:212-213`);
+- FR-002's "the `KNOWN` rows, each with its predicate" (`:253`);
+- FR-002's "honours rows of the kinds `repeat` and `late-write` only, so a row a clearing pull
+  request plants for any other kind explains nothing" (`:276-278`);
 - FR-002's "any gating assertion `_interleaving` makes" (`:279`);
 - FR-002's first criterion's "or any gating assertion failure ends `failed`" (`:354`);
 - FR-003's "a gating failure in a soak item" among the reasons pytest exits non-zero (`:489`);
 - FR-005's restated *Do NOT build* "a gating assertion excused as known" (`:672`);
 - FR-006's "A finding no row can explain, such as a gating failure, is filed the same way" (`:872`).
 
-The frontmatter's description and the Evidence sections are left as they are: the first is the
-spec's one-line identity, and the second is a record of what was measured.
+The frontmatter's description, the Evidence sections and the Revision history are left as they
+are. The first is the spec's one-line identity, and the other two are a record of what was
+measured and decided then.
 
 **`scripts/pr-queue/PROTOCOL.md`'s soak section** (`:280`, "A finding no row can explain, a
 gating failure among them, is filed the same way") states the exception. A small overrun of calls
@@ -476,46 +556,61 @@ ceiling, or an overrun past the limit or of a call with a timeout, is filed with
 **The two decisions.**
 
 - *The model gates its close count only where one caller makes it exact, and soaks it under
-  concurrency every night* is rewritten in place. Its fence and body gain the exception. Its *Do
-  NOT build* "a gating assertion excused as known" becomes "a gating assertion other than
-  SPEC-109's small overrun excused as known; an overrun of a call with a timeout excused at all".
-  It gains a dated History entry, `2026-11-29`: **Reversed in part** by SPEC-109.
+  concurrency every night* is rewritten in place:
+  - its fence and body gain the exception;
+  - its body's "that bound gates everywhere" (`:8`) says the bound gates everywhere and the soak
+    reads a small overrun of a call given no timeout as a known shape;
+  - its "each with its predicate" (`:58`) says a sink-kind row carries a predicate and an overrun
+    row none;
+  - its *Do NOT build* "a gating assertion excused as known" (`:90`) becomes "a gating assertion
+    other than SPEC-109's small overrun excused as known; an overrun of a call with a timeout
+    excused at all";
+  - it gains a dated History entry, `2026-11-29`: **Reversed in part** by SPEC-109.
 - *A red adversarial cell is pinned to its open item at its exact verdict, and a pin moves only
   after the owner hears why* gains, with a History entry **Refined**, that `EPSILON` is unchanged.
   The soak's `OVERRUN_LIMIT` is not `EPSILON`, and it changes only by revising SPEC-109 too.
 
 **The docstrings and the comment that say otherwise:**
 
-- `tests/test_invariants_model.py`'s module docstring: its soak paragraph ("anything else fails")
-  and its bound paragraph;
-- `_machine`, which keeps its rule that the bound is never widened and adds that the soak reads a
-  small overrun as a known shape after the bound has failed;
-- `_soak_item` ("a gating failure is never excused as known") and
-  `test_a_gating_failure_in_a_soak_item_is_never_excused`. That test is renamed
-  `test_a_gating_failure_other_than_a_small_overrun_is_never_excused`, and its entry in
-  `SPEC_099_TESTS` is renamed with it;
-- `tests/soak_verdict.py`'s and `tests/soak_known.py`'s module docstrings;
-- `tests/test_soak_future_edits.py`'s module docstring, which names only the orphan closure;
-- `.github/workflows/model-soak.yml`'s header comment ("Anything else turns the run red", `:7`).
+- `tests/test_invariants_model.py`:
+  - the module docstring's soak paragraph ("anything else fails", `:91`) and its bound paragraph;
+  - `_machine`, which keeps its rule that the bound is never widened and adds that the soak reads
+    a small overrun as a known shape after the bound has failed;
+  - `_soak_item` ("a gating failure is never excused as known", `:1332`);
+  - `test_soak_the_close_count_under_concurrency` ("any other red item fails", `:1419`);
+  - `test_a_gating_failure_in_a_soak_item_is_never_excused`, which is renamed
+    `test_a_gating_failure_other_than_a_small_overrun_is_never_excused`, with its entry in
+    `SPEC_099_TESTS` renamed to match.
+- `tests/soak_verdict.py`: the module docstring, and `KINDS`'s docstring ("Any other row …
+  is never honoured", `:26`), which says that an overrun row is read by `explain_overrun` alone.
+- `tests/soak_known.py`: the module docstring ("each with its predicate", `:5`), and `Known`'s
+  docstring, whose `kind` names `"overrun"` too and whose `predicate` is `None` for it (`:46-47`).
+- `tests/test_soak_known.py`: `test_a_row_of_another_kind_is_never_honoured`'s docstring ("only
+  repeat and late-write do", `:233`) says that is so of sink signatures.
+- `tests/test_soak_future_edits.py`: the module docstring, which names only the orphan closure.
+- `.github/workflows/model-soak.yml`: the header comment ("Anything else turns the run red", `:7`).
 
 #### Acceptance Criteria:
 
 - [ ] §12's timing item is under `### Open` with its lead unchanged. It names SPEC-109 as
-      answering the soak half, states the gating half as open with what would close it, and
-      says that three wiring items make bounded calls. This FR serves no invariant: it is the
-      record.
-- [ ] `git grep -n -i -E "gating failure|gating assertion"` in SPEC-099 finds no site that says a
-      gating failure in a soak item is never excused unless a SPEC-109 marker blockquote follows
-      it.
+      answering the soak half, states the gating half as open with what would close it, says that
+      closing it moves the row to a soak-half item of its own, and says that three wiring items
+      make bounded calls. This FR serves no invariant: it is the record.
+- [ ] In SPEC-099, outside its frontmatter, *Evidence* and *Revision history*, a
+      `git grep -n -i -E "gating failure|gating assertion|repeat. and .late-write|each with its
+      predicate|signature kind"` hit is followed by a SPEC-109 marker blockquote, wherever it says
+      a gating failure in a soak item is never excused or names only the `repeat` and
+      `late-write` kinds.
 - [ ] `PROTOCOL.md`'s soak section names `starved-instant-call`, its ceiling, and how a night over
       the ceiling or the limit is filed.
-- [ ] The soak decision's fence and *Do NOT build* state the exception, and its History opens
-      with `2026-11-29` and **Reversed in part** by SPEC-109. The pin decision's History has a
-      **Refined** entry saying that `EPSILON` is unchanged and that `OVERRUN_LIMIT` is not
-      `EPSILON`.
-- [ ] No docstring in `tests/` and no comment in `.github/workflows/model-soak.yml` still says,
-      without the exception, that a gating failure in a soak item is never known or that
-      anything else turns the run red; `sh scripts/docs-lint.sh` and
+- [ ] The soak decision's fence, its body's two sentences and its *Do NOT build* state the
+      exception, and its History opens with `2026-11-29` and **Reversed in part** by SPEC-109.
+      The pin decision's History has a **Refined** entry saying that `EPSILON` is unchanged and
+      that `OVERRUN_LIMIT` is not `EPSILON`.
+- [ ] Each docstring and comment listed above states the exception. No docstring in `tests/` and
+      no comment in `.github/workflows/model-soak.yml` still says, without the exception, that a
+      gating failure in a soak item is never known, that a row explains only the `repeat` and
+      `late-write` kinds, or that anything else turns the run red. `sh scripts/docs-lint.sh` and
       `test_the_record_no_longer_says_the_soak_runs_only_on_request` stay green.
 
 ---
@@ -652,9 +747,10 @@ It uploaded `soak.xml`. Its commits are measurement-only and are never merged. E
     is 13 at or under 0.5 s and 15 past it.
 - **Items with a worst margin over 0.7 s**, recorded for the first batch only: 0, 4 and 1 in the
   three unburned runs, and 27 in 46278694154.
-- **Calls with a budget.** Over the eight runs, 401 calls ran more than 0.3 s past their budget,
-  and every one had budget 0.0. In the first four runs these were 200 calls, each an `info` or a
-  `span`.
+- **Calls with a budget.** Over the eight runs, 416 calls ran more than 0.3 s past their budget:
+  50, 62, 45, 43, 51, 51, 62 and 52 in run-id order, 266 `info` and 150 `span`, and every one had
+  budget 0.0. The count is every `m_over03` entry across every soak item of the eight `soak-xml`
+  artifacts.
 - **The red conclusions.** The first three runs concluded red because the measurement script
   itself crashed after pytest. 46278679236 also carried an unforced double close,
   `[deliver-seed73900]`, which belongs to another session. 46279936615 concluded red on a new
