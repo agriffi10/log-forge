@@ -3,7 +3,7 @@ type: Spec
 id: SPEC-108
 title: "A Sink Change a Shutdown Withheld Arms Nothing"
 description: "Stops a configure(sink=...) that a concurrent shutdown() overtook from arming the sink that shutdown() already closed, on every retarget verdict, and has the worker arm the sink it is about to write when nothing owes it, as the orphan path does, so the sink a caller installs is closed once, after its last write, rather than a second time at the same write count by a later shutdown() or the exit."
-spec_status: Draft
+spec_status: In Progress
 depends_on: [SPEC-097, SPEC-099]
 ---
 
