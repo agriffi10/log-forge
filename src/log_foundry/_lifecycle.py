@@ -189,7 +189,8 @@ class _Operation:
 
     ``decided`` is what a ``STOP`` waits on for a ``SWAP`` in flight (the fix after SPEC-079 for a
     shutdown landing mid-swap). A swap with a live worker retargets it and then, in a second
-    critical section, arms the sink it installed and releases the one it displaced; a shutdown
+    critical section, arms the sink it installed and releases the one it displaced (unless a
+    stop's take already took the installed sink, :attr:`withheld` below); a shutdown
     taking the owed record between the two closed the displaced sink and left the installed one
     unarmed, so ``shutdown()`` returned with it open. :func:`_swap_sink` sets the event once its
     last critical section has run, before it joins its closers, and again in its ``finally``, so
@@ -215,7 +216,14 @@ class _Operation:
       installing: The sink a ``SWAP`` published before its config write installs, until the
         change ends (SPEC-097 FR-001); ``None`` for a ``STOP`` and once the change has ended.
       withheld: Whether a ``_close_owed`` take took ``installing`` since the config named it,
-        so the change does not arm that sink again; written and read under ``_state._lock``.
+        so the change does not arm that sink again where nothing can write it afterwards: with
+        no worker, or where the take saw the worker it retargets retired
+        (:attr:`withheld_saw`), or after a ``declined`` retarget, unless the deciding section
+        cedes a kept sink into that sink's graph (SPEC-108 FR-001); written and read under
+        ``_state._lock``.
+      withheld_saw: The worker the marking take read, recorded only when it had already retired,
+        else ``None`` (SPEC-108 FR-001); each marking take overwrites it. Written and read under
+        ``_state._lock``.
       detach: Whether this ``STOP`` runs a sink change's deferred stops (SPEC-097 FR-002), so
         every close it takes is detached onto a closer thread and none runs inline.
       change: The ``config._change_sink`` frame that published this ``SWAP`` (SPEC-097 FR-002),
@@ -251,6 +259,7 @@ class _Operation:
         self.publishing_worker: Worker | None = None
         self.installing: Sink | None = None
         self.withheld = False
+        self.withheld_saw: Worker | None = None
         self.detach = False
         self.change: FrameType | None = None
         self.deferred: list[float | None] = []
@@ -411,7 +420,9 @@ class _CloseRegistry:
     :meth:`take`, whose taker closes it, or a take the closer's guard passes over, which ends in a
     :meth:`put_back` and is closed by a later call; or by :meth:`cede`, which closes nothing,
     because the sink is kept by the graph a swap installs and that graph's own forward closes it.
-    A ceded sink is neither owed nor in flight, by design: its holder is owed.
+    A ceded sink is neither owed nor in flight, by design: its holder is owed. That is why a sink
+    change a stop's take withheld still arms the sink it installs when its section cedes into that
+    sink's graph (SPEC-108 FR-001).
 
     **Two locks guard it, by half.** ``owed`` is guarded by ``Runtime._lock``, which every caller
     that arms, takes, cedes or puts back already holds. The in-flight half is guarded by :attr:`_lock`, a
@@ -703,7 +714,9 @@ class _CloseRegistry:
         So :func:`_swap_sink` cedes such a sink here instead, and only in the critical section
         that arms the sink holding it: the sink is then a member of that graph and nothing else,
         closed when its holder is released, by the holder's forward. A ceded sink is neither owed
-        nor in flight, by design, because its holder is owed.
+        nor in flight, by design, because its holder is owed, and a withheld change keeps its arm
+        of that holder for exactly this: it arms the sink it installs whenever its section cedes,
+        though a stop's take already closed it (SPEC-108 FR-001).
 
         It is not left in the record as a root, because five readers decide by the identity of
         the worker's top-level sink (:meth:`Runtime.held`, ``Worker.holds_unfenced``,
@@ -1580,13 +1593,16 @@ class Runtime:
         ``configure(C)`` left B unclosed with its event undelivered and every counter clean
         (SPEC-033 FR-002).
 
-        :func:`_close_owed` deliberately does **not** use this: there a retired worker's thread
-        being *alive* is exactly what must make the take decline, since an expired shutdown leaves
-        it possibly still inside that sink's ``emit``. That is :meth:`held`, not liveness.
+        :func:`_close_owed` deliberately does **not** decide its take by this: there a retired
+        worker's thread being *alive* is exactly what must make the take decline, since an
+        expired shutdown leaves it possibly still inside that sink's ``emit``. That is
+        :meth:`held`, not liveness. It does ask this once, after the take is decided, only to
+        record :attr:`_Operation.withheld_saw` (SPEC-108 FR-001): whether the worker a withheld
+        change retargets had already retired, and so can never write the taken sink again.
 
-        Takes no lock. :func:`_swap_sink` asks it under ``_lock``; :func:`_flush_live_sink` asks
-        it under no lock at all, which is sound because it consumes the answer immediately and
-        holds nothing across it.
+        Takes no lock. :func:`_swap_sink` and :func:`_close_owed` ask it under ``_lock``;
+        :func:`_flush_live_sink` asks it under no lock at all, which is sound because it consumes
+        the answer immediately and holds nothing across it.
 
         Args:
           None.
@@ -4980,9 +4996,10 @@ def rearm_if_released(sink: Sink) -> None:
     released nothing costs no acquisition; only a miss takes the lock and arms.
 
     It does not call :meth:`Runtime._move`, because the arm cannot change the stored state: a
-    setter releases an owed sink only through a swap, which arms the sink it installs, or through
-    a shutdown, which moves the retirement count, so the record is never armed here from empty in
-    a process with no retirement and no live worker. A call would be the equivalent mutant
+    setter releases an owed sink only through a swap, which arms the sink it installs (a swap
+    that arms nothing is one a shutdown's take withheld, and that shutdown moved the count), or
+    through a shutdown, which moves the retirement count, so the record is never armed here from
+    empty in a process with no retirement and no live worker. A call would be the equivalent mutant
     :meth:`Runtime._move`'s docstring excludes.
 
     Args:
@@ -5189,7 +5206,8 @@ def _close_owed(op: _Operation | None = None, *, bystander_wait: bool = True) ->
     setting the worker's event is not its last. That is what bounds the declining swap. In the
     same section it drops from :attr:`_Operation.unsettled` every swap the call gave up waiting
     on that has decided since: that swap's arm landed before this take, so the sink it installed
-    is closed here, and :func:`_announce_unsettled` must not say it may be left open.
+    is closed here (or, withheld, it armed nothing because a take already took that sink), and
+    :func:`_announce_unsettled` must not say it may be left open.
 
     **One take is one decision, and its closes carry a keep** (SPEC-087 FR-002). The section
     records every sink it takes in the keep's *closed* map before any close starts, and the sinks
@@ -5228,7 +5246,15 @@ def _close_owed(op: _Operation | None = None, *, bystander_wait: bool = True) ->
 
     **SPEC-097 adds two things to the take.** A take that takes the sink a published sink change
     installs marks that change ``withheld`` (FR-001), in the same section, so the change does not
-    arm a sink this stop is closing. And a ``detach`` stop, the one a change runs for the stops
+    arm a sink this stop is closing. **SPEC-108 FR-001 keys that mark**: the same loop records in
+    :attr:`_Operation.withheld_saw` the worker this section read, only when
+    :meth:`Runtime.live_worker` says it has already retired, else ``None``, and a later marking
+    take overwrites it. A retired worker was claimed in the section that retired it, so it can
+    never write the taken sink again, and its change may arm nothing; a worker that exists but
+    is unretired may, so the change keeps its arm. Existence is not enough: in a forked child
+    continuing a stop, ``_clear_after_fork`` emptied ``_stops_running``, the take does not
+    decline, and it takes the sink while the child's worker is unretired and will still write
+    it. And a ``detach`` stop, the one a change runs for the stops
     deferred during it, takes every sink ``GRACED`` and chooses none to close inline (FR-002), so
     no ``close()`` runs on the changing thread past its budget.
 
@@ -5272,6 +5298,7 @@ def _close_owed(op: _Operation | None = None, *, bystander_wait: bool = True) ->
             installing = swap.installing
             if installing is not None and any(installing is sink for sink in taken):
                 swap.withheld = True
+                swap.withheld_saw = worker if _state.live_worker() is None else None
         keep = _Keep({}, list(_state._closes.owed.values()), {})
         for sink in taken:
             keep.took(sink)
@@ -5409,8 +5436,8 @@ def _await_swap_decisions(op: _Operation, swaps: list[_Operation]) -> None:
     sink the swap installed is the worker's but not yet owed there, so the shutdown drained into
     it and returned with it open, and invariant 5 failed (measured at ``624d817f``, 5 of 5
     forced runs). Waiting here, before the drain and the take, means the installed sink is owed
-    by the time the record is read, and the displaced one has been released or left owed by the
-    swap's own rules.
+    by the time the record is read (or was taken already by a stop's take, which withheld the
+    swap's arm), and the displaced one has been released or left owed by the swap's own rules.
 
     **Bounded by the closer grace, computed now**, because a swap whose retarget is slow to
     notice the stop is somebody else's slow step, which is what the grace exists to cap: an
@@ -5461,7 +5488,9 @@ def _announce_unsettled(op: _Operation) -> None:
     Called by :func:`_shutdown_worker` after its last take of the owed record. What is left in
     :attr:`_Operation.unsettled` is a swap that had still not decided when the call last took, in
     that take's own critical section, so whatever it installs is armed after this call has
-    finished taking and is left for a later ``shutdown()`` or the exit. A swap that decided in
+    finished taking and is left for a later ``shutdown()`` or the exit, unless one of this call's
+    takes took that sink and saw the worker it retargets retired, in which case the change arms
+    nothing and the sink is already closed (SPEC-108 FR-001). A swap that decided in
     time for a take was dropped from the record there, and its sink was closed by this call, so
     no line is written for it. The residual window runs from the end of a swap's decision
     section to its ``decided.set()``, a few bytecodes with no call in them, and a swap caught
@@ -6398,8 +6427,18 @@ def _swap_sink(new_sink: Sink, timeout: float | None = DEFAULT_SWAP_TIMEOUT) -> 
 
     With a live worker it calls :meth:`Worker.retarget`, which drains, reassigns and fences, and
     reports what it did. The owner then arms ``new_sink`` **whether or not the worker adopted
-    it** — which is what ``_adopt_declined_swap`` was for, with nothing left to adopt — and
-    decides the old sink:
+    it** — which is what ``_adopt_declined_swap`` was for, with nothing left to adopt — unless a
+    stop's take withheld it, and decides the old sink. **A withheld change arms nothing where
+    nothing can write** ``new_sink`` **again** (SPEC-108 FR-001): after a ``declined`` retarget,
+    as since SPEC-097, and where the take that marked it saw the worker it retargets already
+    retired (:attr:`_Operation.withheld_saw`), since that worker was claimed in the section that
+    retired it and cannot write the sink the take closed. A take that saw no worker, or saw it
+    unretired, keeps the arm, because that worker may still write it: a worker built after a
+    no-worker stop's first take, or a forked child's worker in a stop the child continues. And
+    a withheld change still arms ``new_sink`` whenever its section cedes a kept sink into that
+    sink's graph, because a ceded sink is closed only through its owed holder. So no withheld
+    decision leaves a live worker's sink owed by nothing, and every reader of "in use" that
+    reads the owed record keeps its answer.
 
     - **fenced** — the worker confirmed its drain reached the new sink, so nothing *of the
       worker's* can still be inside the old one. Where :meth:`Runtime.held` also says nothing
@@ -6424,12 +6463,13 @@ def _swap_sink(new_sink: Sink, timeout: float | None = DEFAULT_SWAP_TIMEOUT) -> 
       ``log-foundry-sink-close`` (measured at ``624d817f``, 20 of 20 forced runs, and the same
       for the exit drain). So the old sink is released only while the record still owes it
       (:meth:`_CloseRegistry.owes`). Skipping the release cannot leave it owed by nobody. The
-      worker's sink is always armed — the build arms it, this function arms what it installs, a
-      forked child re-arms ``worker.sink`` — and it leaves the record only by a take whose taker
-      performs the close: the closer's guard passes over only a sink lying beneath one still in
-      use and puts it back, and :meth:`_CloseRegistry.cede` is made only here, of a kept sink, in
-      the section that arms the graph holding it, which is never the worker's current sink. So
-      "not owed" here means "taken", never "never armed".
+      worker's sink is always armed — the build arms it, this function arms what it installs
+      unless a stop's take already took that sink (SPEC-108), a forked child re-arms
+      ``worker.sink`` — and it leaves the record only by a take whose taker performs the close:
+      the closer's guard passes over only a sink lying beneath one still in use and puts it back,
+      and :meth:`_CloseRegistry.cede` is made only here, of a kept sink, in the section that arms
+      the graph holding it (a withheld change keeps that arm whenever it cedes), which is never
+      the worker's current sink. So "not owed" here means "taken", never "never armed".
     - **unfenced** — the drain could not be confirmed within the budget, so the old sink stays in
       the record and the worker keeps it among the sinks it may be inside. A later ``shutdown()``
       that finds the drain thread ended closes it (SPEC-050 FR-004); ``incomplete_swaps`` counts
@@ -6441,6 +6481,9 @@ def _swap_sink(new_sink: Sink, timeout: float | None = DEFAULT_SWAP_TIMEOUT) -> 
       is left to the record — owed for the exit, or already taken by that shutdown — and the new
       one is armed anyway, because it is what ``configure()`` installed and the orphan path will
       deliver to it — SPEC-035 FR-003's guarantee that a declined sink is owned by *somebody*.
+      ~~Armed anyway~~ — refined by SPEC-097 FR-001 and SPEC-108 FR-001: not where a stop's take
+      already took it (``withheld``), unless the section cedes, since then nothing it owes is
+      lost and the stop closed it.
 
       Not arming it was tried and is wrong. It looks like the uniform rule — a sink is armed when
       something takes responsibility for delivering to it — and it satisfies FR-002's "never two
@@ -6467,7 +6510,8 @@ def _swap_sink(new_sink: Sink, timeout: float | None = DEFAULT_SWAP_TIMEOUT) -> 
     at ``A.closes == 2``.
 
     With **no** worker there is no drain to fence, and ``new_sink`` is armed **only when something
-    was owed**. A ``configure(A)`` then ``configure(B)`` with nothing ever written must arm
+    was owed**, and not when a stop's take withheld it, unless this section cedes a kept sink into
+    its graph (SPEC-097 FR-001, SPEC-108 FR-001). A ``configure(A)`` then ``configure(B)`` with nothing ever written must arm
     nothing, which is FR-002's arming rule: a configured sink nothing wrote to is never owed a
     close. On the worker branch it is a worker's *adoption* that arms a sink, and there is no
     adoption here.
@@ -6476,7 +6520,8 @@ def _swap_sink(new_sink: Sink, timeout: float | None = DEFAULT_SWAP_TIMEOUT) -> 
     critical section under ``_state._lock``, so a preempted orphan emit cannot re-arm a sink this
     call takes in a gap where it is neither owed nor in flight (FR-003). The one sink that leaves
     the record with neither is a kept one, ceded in the section that arms the graph holding it,
-    which is what owes its close (SPEC-087 FR-001).
+    which is what owes its close (SPEC-087 FR-001); a withheld change keeps that arm whenever it
+    cedes, for this reason (SPEC-108 FR-001).
 
     **During a drain with no live worker it declines at entry, while the drain still has a take
     ahead of it** (SPEC-078 FR-004, :meth:`Runtime._take_ahead`): no retarget, no close and no
@@ -6499,8 +6544,8 @@ def _swap_sink(new_sink: Sink, timeout: float | None = DEFAULT_SWAP_TIMEOUT) -> 
     decision before it takes (see the paragraph on ``decided`` below).
 
     **It is correct for one swap at a time, and its one caller holds ``config._sink_lock``** so
-    that two are never interleaved. The decision after the retarget — arm the new sink, release
-    the one displaced — is taken on what this call's retarget saw, and a second swap retargeting
+    that two are never interleaved. The decision after the retarget — arm the new sink (unless a
+    stop's take withheld it), release the one displaced — is taken on what this call's retarget saw, and a second swap retargeting
     in between makes that stale: the worker went A to C and then C to B, B's swap closed C as the
     sink it displaced, and C's swap then re-armed C, which the exit closed again with nothing
     written in between (measured in 10 of 50 runs at ``641dfc86``, and 0 of 100 with the lock).
@@ -6517,7 +6562,9 @@ def _swap_sink(new_sink: Sink, timeout: float | None = DEFAULT_SWAP_TIMEOUT) -> 
     whose taker closes it (the bullet on the fenced branch says why a cede never applies there).
     On the unserialized pair it makes the second route close A once, and a second swap that
     retargets B to C before B's swap has armed B finds B not owed and skips it; B's own swap then
-    arms B, so B is closed once, later, instead of twice.
+    arms B, so B is closed once, later, instead of twice. **SPEC-108's keyed withhold is not
+    that re-check either**: it skips an arm only where a stop's take closed the sink and the
+    worker it retargets, retired, can never write it again, so no sink it skips is owed by nobody.
 
     **It keeps every sink the graph it installs still holds** (SPEC-087). Before its first
     critical section, with no lock held, it reads that graph once (:func:`_installed_graph`):
@@ -6528,7 +6575,8 @@ def _swap_sink(new_sink: Sink, timeout: float | None = DEFAULT_SWAP_TIMEOUT) -> 
     member of the installed graph and nothing else, closed when that graph is released, by its
     forward. The cede is made in the section that arms the holder: the first with no worker, and
     the one after the retarget with one, where a kept stale sink the first section left joins
-    too, on every verdict, since that section arms ``new_sink`` on every verdict; a retarget that
+    too, on every verdict, since that section arms ``new_sink`` whenever it cedes, a withheld
+    change included (SPEC-108 FR-001, the cede exception); a retarget that
     raises makes no second section and leaves it owed, as before. One displaced without a
     confirmed fence, one a retired worker keeps and one that is held stay in the record as
     before, where the worker's own record still names them. Out of the record matters: five
@@ -6719,7 +6767,7 @@ def _swap_sink(new_sink: Sink, timeout: float | None = DEFAULT_SWAP_TIMEOUT) -> 
                 for sink in joining:
                     _state._closes.cede(sink)
                 _register_exit_handler()
-                if not op.withheld:
+                if not op.withheld or joining:
                     _state._closes.arm(new_sink)
                     armed = True
         if armed:
@@ -6737,8 +6785,6 @@ def _swap_sink(new_sink: Sink, timeout: float | None = DEFAULT_SWAP_TIMEOUT) -> 
             else:
                 with _state._lock:
                     _register_exit_handler()
-                    if not (op.withheld and outcome.verdict == "declined"):
-                        _state._closes.arm(new_sink)
                     previous = outcome.previous
                     fenced_out = (
                         outcome.verdict == "fenced"
@@ -6754,6 +6800,11 @@ def _swap_sink(new_sink: Sink, timeout: float | None = DEFAULT_SWAP_TIMEOUT) -> 
                         and sink is not new_sink
                         and (fenced_out if sink is previous else not _state.held(sink))
                     ]
+                    if joins or not (
+                        op.withheld
+                        and (outcome.verdict == "declined" or op.withheld_saw is worker)
+                    ):
+                        _state._closes.arm(new_sink)
                     for sink in joins:
                         _state._closes.cede(sink)
                     if (
