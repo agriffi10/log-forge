@@ -158,6 +158,7 @@ def choreography(s0: Sink, s1: Sink) -> None:
     c_go.set()
     change_c.join(WAIT)
     need(not change_c.is_alive(), "change-C did not return")
+    need(stop_a.is_alive(), "stop-A left its hold after its first take before change-C decided")
     a_finally_go.set()
     stop_a.join(WAIT)
     need(not stop_a.is_alive(), "stop-A did not return")

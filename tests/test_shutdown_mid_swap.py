@@ -1770,6 +1770,7 @@ def _force_retarget(
     fence_queued = threading.Event()
     owed_at_return: list[bool] = []
     closed_at_decide: list[int] = []
+    fence_behind_write: list[bool] = []
     real_retarget, real_offer = Worker.retarget, _lifecycle.offer_once
     real_put, real_stop, real_swap = Worker._put_marker, Worker.stop, _lifecycle._swap_sink
 
@@ -1794,6 +1795,8 @@ def _force_retarget(
     def put_marker(self_: Worker, marker: Any, deadline: float | None) -> bool:
         result = real_put(self_, marker, deadline)
         if threading.current_thread().name == "change-C" and choreo.arrived("reassigned"):
+            if not fence_queued.is_set():
+                fence_behind_write.append(s1.worker_inside.is_set())
             fence_queued.set()
         return result
 
@@ -1860,7 +1863,10 @@ def _force_retarget(
         "the take saw the worker retired": choreo.saw("change-C") is worker,
         "owed when configure() returned": owed_at_return,
         "S1's closes when the change went on to decide": closed_at_decide,
+        "S1's first close was stop-A's": bool(s1.at_close) and s1.at_close[0][1] == "stop-A",
     }
+    if not same_sink:
+        premises["the fence was queued behind the worker's write"] = fence_behind_write
     return s0, s1, premises
 
 
@@ -1882,7 +1888,10 @@ def _retarget_test(monkeypatch: pytest.MonkeyPatch, *, change_first: bool, same_
         "the take saw the worker retired": not change_first,
         "owed when configure() returned": [change_first],
         "S1's closes when the change went on to decide": [0 if change_first else 1],
+        "S1's first close was stop-A's": True,
     }
+    if not same_sink:
+        expected["the fence was queued behind the worker's write"] = [True]
     assert premises == expected, premises
 
 

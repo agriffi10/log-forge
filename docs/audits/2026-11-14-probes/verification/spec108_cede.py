@@ -199,6 +199,7 @@ def choreography(k: Sink, w: Wrap) -> None:
         need(k.worker_wrote.wait(WAIT), "no late worker wrote K")
         c_go.set()
         change_c.join(WAIT)
+        need(stop_a.is_alive(), "stop-A left its hold after its first take before change-C decided")
         a_finally_go.set()
         stop_a.join(WAIT)
         need(not stop_a.is_alive(), "stop-A did not return")

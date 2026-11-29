@@ -21,7 +21,9 @@ Exit: 2 when a premise fails (checked first, and every premise holds on ``main``
 tree alike, so a broken choreography cannot read as a defect). One premise orders the stop's last
 take before the change's decision: S1's closes, read as the change is released into its decision,
 are one forced and none in ``control``. ``withheld`` alone cannot order it, since a take that lands
-just after a decision the change made while still in ``_swaps_running`` marks it too; then 3 when S1 is written after its
+just after a decision the change made while still in ``_swaps_running`` marks it too. Two more hold
+the order: the fence marker is queued while the worker is inside S1, and S1's first close is
+stop-A's; then 3 when S1 is written after its
 last close, or written and never closed; then 1 when S1 is closed twice at one write count; else 0.
 """
 
@@ -86,6 +88,7 @@ verdicts: list[tuple[str, object]] = []
 published: list[object] = []
 owed_at_return: list[bool] = []
 closed_at_decide: list[int] = []
+fence_behind_write: list[bool] = []
 watched: list[Sink] = []
 
 real_await = _lifecycle._await_swap_decisions
@@ -116,6 +119,8 @@ def offer_once(sink, *rest):  # type: ignore[no-untyped-def]
 def put_marker(self, marker, deadline):  # type: ignore[no-untyped-def]
     result = real_put(self, marker, deadline)
     if threading.current_thread().name == "change-C" and c_reassigned.is_set():
+        if not fence_queued.is_set():
+            fence_behind_write.append(watched[0].worker_inside.is_set())
         fence_queued.set()
     return result
 
@@ -221,6 +226,7 @@ def main() -> int:
     print(f"withheld={withheld} withheld_saw is W: {saw is worker} (n/a before SPEC-108: {saw == 'n/a'})")
     print(f"owes_close(S1) when configure() returned: {owed_at_return}")
     print(f"S1's closes as change-C went on to decide: {closed_at_decide}")
+    print(f"the fence marker was queued behind the worker's write to S1: {fence_behind_write}")
     print(f"S0 closes {s0.closes} writes {s0.writes}")
     print(f"S1 closes {s1.closes} writes {s1.writes} writers {s1.writers}")
     premises = [
@@ -229,6 +235,8 @@ def main() -> int:
         withheld is (not CONTROL),
         saw == "n/a" or CONTROL or saw is worker,
         closed_at_decide == [0 if CONTROL else 1],
+        fence_behind_write == [True],
+        bool(s1.closes) and s1.closes[0][1] == "stop-A",
     ]
     if not all(premises):
         print(f"RESULT: PREMISE FAILED: {premises}")

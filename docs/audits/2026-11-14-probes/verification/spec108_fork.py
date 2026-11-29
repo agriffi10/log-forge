@@ -24,7 +24,7 @@ kills it past that bound.
 Run: PYTHONPATH=src python spec108_fork.py [result-file]
 
 Exit (the parent's): 2 when a premise fails (checked first; ``withheld_saw`` is read only where
-the attribute exists); then 3 when S1 is written after its last close, or written and never
+the attribute exists; one premise is that the change's retarget began only after A's take); then 3 when S1 is written after its last close, or written and never
 closed; then 1 when S1 is closed twice at one write count; else 0.
 """
 
@@ -74,6 +74,7 @@ notes: list[str] = []
 verdicts: list[str] = []
 published: list[object] = []
 take_saw_live: list[bool] = []
+retarget_after_take: list[bool] = []
 c_held, c_go = threading.Event(), threading.Event()
 forked: list[int] = []
 
@@ -90,6 +91,7 @@ def report() -> None:
         take_saw_live == [True],
         saw == "n/a" or saw is None,
         s1.worker_wrote.is_set(),
+        retarget_after_take == [True],
     ]
     counts = s1.closes
     if not all(premises):
@@ -175,6 +177,7 @@ def retarget(self, new_sink, deadline=None):  # type: ignore[no-untyped-def]
     if threading.current_thread().name == "change-C":
         c_held.set()
         c_go.wait(WAIT * 3)
+        retarget_after_take.append(bool(take_saw_live))
         outcome = real_retarget(self, new_sink, deadline)
         verdicts.append(outcome.verdict)
         return outcome

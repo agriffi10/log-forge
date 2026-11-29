@@ -18,7 +18,7 @@ Run: PYTHONPATH=src python spec108_forced_same_sink.py [control]
 Exit: 2 when a premise fails (checked first; every premise holds on ``main`` and on SPEC-108's tree
 alike). One premise orders the stop's take before the change's decision: S1's closes, read as the
 change leaves the offer inside its retarget for its decision, are one forced and none in
-``control``; then 3 when S1 is written after its last close, or written and never closed; then 1 when
+``control``, and S1's first close is stop-A's; then 3 when S1 is written after its last close, or written and never closed; then 1 when
 S1 is closed twice at one write count; else 0.
 """
 
@@ -198,6 +198,7 @@ def main() -> int:
         withheld is (not CONTROL),
         saw == "n/a" or CONTROL or saw is worker,
         closed_at_decide == [0 if CONTROL else 1],
+        bool(s1.closes) and s1.closes[0][1] == "stop-A",
     ]
     if not all(premises):
         print(f"RESULT: PREMISE FAILED: {premises}")
