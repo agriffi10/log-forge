@@ -27,6 +27,7 @@ __all__ = [
     "KeyedReply",
     "Lost",
     "entry_ids",
+    "lose_unadjudicated",
     "mark_may_have_landed",
     "mark_sent",
     "raised_line",
@@ -34,6 +35,8 @@ __all__ = [
     "sends_of",
     "settle_keyed",
     "settle_positional",
+    "settle_raised",
+    "still_failing_line",
 ]
 
 
@@ -440,31 +443,31 @@ def settle_keyed(
     """
     context = run_context()
     if error is not None:
-        kind = _diag.type_name(error)
-        for position in positions:
-            fates[position] = Outcome.RETRYABLE if retryable else Outcome.REJECTED
-        mark_may_have_landed(positions, error, retryable, reached=True)
-        lost.add(
+        settle_raised(
+            lost,
+            positions,
             carried,
-            when=When.LAST if retryable else When.ALWAYS,
-            key=f"raised {kind}",
-            line=lambda n, count: _diag.lost("message", count, f"{name}, {n} attempt(s), {kind}"),
+            fates,
+            error,
+            retryable,
+            unit="message",
+            name=name,
+            reached=True,
         )
         return []
     if reply is None or reply.unread:
         for position in positions:
             fates[position] = Outcome.UNKNOWN
         unread = len(positions)
-        when = When.LAST if context.resends_unknown(owner) else When.ALWAYS
-        context.count(cast("_Counted", owner), "dropped_unadjudicated", unread, when=when)
-        context.announce(
+        lose_unadjudicated(
+            owner,
+            unread,
             lambda: _diag.lost(
                 "message",
                 unread,
                 f"{name} could not adjudicate a {call} reply ({unread} entry(ies) sent); may "
                 "have landed, not retried",
             ),
-            when=when,
         )
         return []
     accepted: list[int] = []
@@ -483,16 +486,15 @@ def settle_keyed(
         else:
             retrying.append(event)
     if unnamed:
-        when = When.LAST if context.resends_unknown(owner) else When.ALWAYS
-        context.count(cast("_Counted", owner), "dropped_unadjudicated", unnamed, when=when)
-        context.announce(
+        lose_unadjudicated(
+            owner,
+            unnamed,
             lambda: _diag.lost(
                 "message",
                 unnamed,
                 f"{name}, a {call} reply named neither success nor failure for {unnamed} "
                 "entry(ies); may have landed, not retried",
             ),
-            when=when,
         )
     if faults:
         code = reply.code
@@ -502,14 +504,7 @@ def settle_keyed(
             ),
             when=When.ALWAYS,
         )
-    lost.add(
-        retrying,
-        when=When.LAST,
-        key="entry",
-        line=lambda n, count: _diag.lost(
-            "message", count, f"{name}, still failing after {n} attempt(s); abandoned"
-        ),
-    )
+    lost.add(retrying, when=When.LAST, key="entry", line=still_failing_line("message", name))
     return accepted
 
 
@@ -570,15 +565,16 @@ def settle_positional(
     """
     context = run_context()
     if error is not None:
-        kind = _diag.type_name(error)
-        for position in positions:
-            fates[position] = Outcome.RETRYABLE if retryable else Outcome.REJECTED
-        mark_may_have_landed(positions, error, retryable, reached=True)
-        lost.add(
+        settle_raised(
+            lost,
+            positions,
             carried,
-            when=When.LAST if retryable else When.ALWAYS,
-            key=f"raised {kind}",
-            line=lambda n, count: _diag.lost("record", count, f"{name}, {n} attempt(s), {kind}"),
+            fates,
+            error,
+            retryable,
+            unit="record",
+            name=name,
+            reached=True,
         )
         return
     try:
@@ -602,16 +598,15 @@ def settle_positional(
         described = describe_count(failed_count)
         for position in positions:
             fates[position] = Outcome.UNKNOWN
-        when = When.LAST if context.resends_unknown(owner) else When.ALWAYS
-        context.count(cast("_Counted", owner), "dropped_unadjudicated", unadjudicated, when=when)
-        context.announce(
+        lose_unadjudicated(
+            owner,
+            unadjudicated,
             lambda: _diag.lost(
                 "record",
                 unadjudicated,
                 f"{name} could not adjudicate a {call} response ({sent} record(s) sent, "
                 f"{returned}, {coded} coded, {described}); abandoned, not retried",
             ),
-            when=when,
         )
         return
     retry = {id(record) for record in verdict.retry}
@@ -626,14 +621,127 @@ def settle_positional(
             fates[position] = Outcome.ACCEPTED
     if coded_may_land and coded_positions:
         context.may_have_landed(coded_positions)
+    lost.add(retrying, when=When.LAST, key="entry", line=still_failing_line("record", name))
+
+
+def settle_raised(
+    lost: Lost,
+    positions: list[int],
+    carried: list[dict[str, object]],
+    fates: list[Outcome],
+    error: Exception,
+    retryable: bool,
+    *,
+    unit: str,
+    name: str,
+    reached: bool | None = None,
+    mark: bool = True,
+    kind: str | None = None,
+    suffix: str = "",
+    whole: int = 0,
+) -> None:
+    """Settles a batch call that raised: its events' outcomes, their mark and their line.
+
+    The one home of the settlement nine sites wrote by hand (SPEC-106 FR-001). Each carried
+    position becomes ``RETRYABLE`` when the sink's predicate accepted the raise and ``REJECTED``
+    otherwise; the positions are marked as possibly landed (:func:`mark_may_have_landed`); and
+    the carried events join ``lost`` under ``When.LAST`` for a retryable raise, which a later
+    round may still fix, and ``When.ALWAYS`` for any other, with the line :func:`raised_line`
+    builds. The three steps write to three separate stores and none reads another's.
+
+    It does nothing else. It builds no :class:`Lost`, calls no ``register()`` and counts
+    nothing, so a site that builds its own ``Lost``, registers it, or counts a batch it lost
+    whole on ``failed_events`` keeps doing that around this call.
+
+    ``reached`` defaults to ``None``, the default of :func:`mark_may_have_landed` and of
+    :attr:`Called.reached`, which asks the exception's class. A site that says nothing therefore
+    gets the answer the class gives and does not mark every raise by omission; a site whose
+    client retries inside the call passes ``True``, and one that knows where the call raised
+    passes its own answer.
+
+    ``mark=False`` is for a sink that never marks: ``MongoDBSink``, whose resend carries the
+    ``_id`` the first send stamped. It says the sink makes no mark at all. ``reached=False``
+    would skip the same call while claiming something else, that the request never left.
+
+    The grouping key is ``raised <kind><suffix>``. A ``Lost`` groups by its rule, this key and
+    the attempt count, and the prefix keeps an exception class named ``entry`` or ``held`` apart
+    from the ``entry`` and ``held`` groups that share a ``Lost`` with a raise in
+    :func:`settle_keyed`. Two raises of different types in one round stay two lines, and two of
+    one type are one line with their summed count. The key is never written anywhere.
+
+    Args:
+      lost: The round's lost events, which the caller builds and registers.
+      positions: The call's positions in the round's batch.
+      carried: The events the call carried, in the same order.
+      fates: The round's outcomes, updated in place.
+      error: What the call raised.
+      retryable: Whether the sink's ``_retryable_error`` accepted ``error``.
+      unit: What the line's count counts: ``row``, ``message``, ``event``.
+      name: The class name the line carries.
+      reached: Whether the call may have landed, or ``None`` to ask ``error``'s class.
+      mark: Whether the sink marks a raise at all; ``False`` skips the mark whatever
+        ``reached`` holds.
+      kind: What the line names in place of ``error``'s type name, such as a type with its
+        errno; ``None`` names the type.
+      suffix: Anything 1.x appended to the line, which also keeps its group apart.
+      whole: Events the line also covers on a run that fails on this round (:meth:`Lost.add`).
+
+    Returns:
+      None.
+
+    Raises:
+      None.
+    """
+    outcome = Outcome.RETRYABLE if retryable else Outcome.REJECTED
+    for position in positions:
+        fates[position] = outcome
+    if mark:
+        mark_may_have_landed(positions, error, retryable, reached)
+    if kind is None:
+        kind = _diag.type_name(error)
     lost.add(
-        retrying,
-        when=When.LAST,
-        key="entry",
-        line=lambda n, count: _diag.lost(
-            "record", count, f"{name}, still failing after {n} attempt(s); abandoned"
-        ),
+        carried,
+        when=When.LAST if retryable else When.ALWAYS,
+        key=f"raised {kind}{suffix}",
+        line=raised_line(unit, name, kind, suffix),
+        whole=whole,
     )
+
+
+def lose_unadjudicated(owner: object, count: int, line: Callable[[], None]) -> None:
+    """Counts a reply nobody could adjudicate on ``dropped_unadjudicated`` and announces it.
+
+    The one home of the three statements four sites wrote by hand (SPEC-106 FR-002). The events
+    are ``UNKNOWN``, which a shipped sink's run never resends, so the count and the line commit
+    ``When.ALWAYS``; a run whose sink declares itself idempotent resends them, so there both
+    commit ``When.LAST``, once, and only when the events ended the run unadjudicated. The run is
+    asked (``RunContext.resends_unknown``) rather than ``owner``'s class, since a delegate
+    forwarding ``deliver`` decides the resend. A count of zero moves no counter and the line is
+    still announced.
+
+    The line arrives whole, as a callable, and is not formatted here. The engine calls it after
+    the run's counts are committed; formatting it in the round would move a fault in formatting
+    into the round, where the engine reads it as a round that raised and counts differently. It
+    also keeps each site's detail inside the ``_diag`` call ``tests/test_diag.py`` reads.
+
+    The counter's name is a literal here and never a parameter: ``tests/test_deferral.py``
+    refuses a run-context count whose counter it cannot read.
+
+    Args:
+      owner: The sink whose ``dropped_unadjudicated`` takes the count.
+      count: How many events the reply left unadjudicated.
+      line: The site's whole line, a ``lambda`` around its own ``_diag.lost`` call.
+
+    Returns:
+      None.
+
+    Raises:
+      None.
+    """
+    context = run_context()
+    when = When.LAST if context.resends_unknown(owner) else When.ALWAYS
+    context.count(cast("_Counted", owner), "dropped_unadjudicated", count, when=when)
+    context.announce(line, when=when)
 
 
 def raised_line(unit: str, name: str, kind: str, suffix: str = "") -> Callable[[int, int], None]:
@@ -656,4 +764,27 @@ def raised_line(unit: str, name: str, kind: str, suffix: str = "") -> Callable[[
     """
     return lambda attempts, count: _diag.lost(
         unit, count, f"{name}, {attempts} attempt(s), {kind}{suffix}"
+    )
+
+
+def still_failing_line(unit: str, name: str) -> Callable[[int, int], None]:
+    """Returns the line for entries a reply left failing when the rounds ran out.
+
+    ``<Class>, still failing after N attempt(s); abandoned``, where ``N`` is the calls that
+    carried the entries (:class:`Lost`). :func:`settle_keyed` and :func:`settle_positional` both
+    pass it to their ``entry`` group (SPEC-106 FR-003), and the text is formatted only when the
+    line is called, as :func:`raised_line`'s is.
+
+    Args:
+      unit: What the count counts: ``message`` or ``record``.
+      name: The sink's class name.
+
+    Returns:
+      The line, given the attempt count and the entry count.
+
+    Raises:
+      None.
+    """
+    return lambda attempts, count: _diag.lost(
+        unit, count, f"{name}, still failing after {attempts} attempt(s); abandoned"
     )
