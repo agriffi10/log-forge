@@ -324,6 +324,72 @@ def test_the_name_check_can_actually_fail(rows: tuple[Known, ...], says: str) ->
         assert found == [], found
 
 
+def extra_overrun_rows(rows: Sequence[Known]) -> list[str]:
+    """Returns one finding for each overrun row after the first, naming both rows and their leads.
+
+    ``explain_overrun`` reads only the first row of kind ``overrun``, so a second, placed ahead
+    of the measured one by a clearing-file edit, would take every overrun under its own lead and
+    the unmeasured ceiling of 3, one above the measured 2. Held here, outside the clearing files,
+    so the most a clearing pull request can change about the overrun is the one row's lead.
+
+    Args:
+      rows: The ``KNOWN`` rows, in order.
+
+    Returns:
+      The findings, empty when at most one row is of kind ``overrun``.
+
+    Raises:
+      None.
+    """
+    first: int | None = None
+    found: list[str] = []
+    for index, row in enumerate(rows):
+        if row.kind != soak_verdict.OVERRUN:
+            continue
+        if first is not None:
+            found.append(
+                f"row {index} ({row.name}, under {row.item!r}) is a second overrun row after "
+                f"row {first} ({rows[first].name}, under {rows[first].item!r}): only one may "
+                "read the overrun"
+            )
+        else:
+            first = index
+    return found
+
+
+def test_known_holds_at_most_one_overrun_row() -> None:
+    """SPEC-109 second review: the live table has one overrun row at most, so none can displace it.
+
+    A clearing pull request files a sink-kind row, never a second overrun row, so a filing passes.
+    """
+    assert extra_overrun_rows(soak_known.KNOWN) == []
+
+
+@pytest.mark.parametrize(
+    ("rows", "says"),
+    [
+        (
+            (
+                Known("fixture-overrun", "A fixture lead", "overrun"),
+                FIXTURE_ROW,
+                Known("fixture-second-overrun", "Another fixture lead", "overrun"),
+            ),
+            "row 2 (fixture-second-overrun, under 'Another fixture lead') is a second overrun row",
+        ),
+        ((FIXTURE_ROW, Known("fixture-overrun", "A fixture lead", "overrun")), ""),
+    ],
+    ids=["two-overrun-rows", "one-overrun-row"],
+)
+def test_the_overrun_row_count_check_can_actually_fail(rows: tuple[Known, ...], says: str) -> None:
+    """SPEC-109 second review: a second overrun row is named with its reason; one row is silent."""
+    found = extra_overrun_rows(rows)
+    if says:
+        assert len(found) == 1 and found[0].startswith(says), found
+        assert "only one may read the overrun" in found[0], found
+    else:
+        assert found == [], found
+
+
 LIVE_OVERRUN = "starved-instant-call"
 """The live overrun row :func:`test_the_overrun_row_is_live` holds (SPEC-109 FR-002)."""
 

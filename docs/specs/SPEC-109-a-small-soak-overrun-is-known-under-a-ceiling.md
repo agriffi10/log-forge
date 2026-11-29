@@ -38,7 +38,8 @@ yes to this spec specifically.
 
 - `_interleaving`'s bound check reads every call, and when any is over its bound it raises the
   same message as today, carried by an `AssertionError` subclass that also holds every over-bound
-  call (FR-001).
+  call (FR-001). The message is identical; the type label pytest prints before it becomes the
+  subclass's name.
 - A soak item whose only gating failure is a small overrun of calls given no timeout ends as the
   known shape `starved-instant-call` (FR-001). The test lives in `tests/soak_verdict.py` and the
   row in `tests/soak_known.py` (FR-002).
@@ -139,7 +140,11 @@ FR-002):
 - the `soak_known` property names the same shapes, comma-joined, in the same order.
 
 Anything else fails as today and carries what it carries today: the bound's message, the soak's
-report as a note when the close count found something, and the re-run note. That covers:
+report as a note when the close count found something, and the re-run note. The message is
+unchanged, and one more note, added before the re-run note (revised after the second diff
+review), lists every over-bound call with its budget and elapsed time and names each
+condition that put the item outside the shape, since the message names only the first call.
+That covers:
 
 - an over-bound call whose budget is above zero, at any size;
 - a call given no timeout that ran past 1.5 s;
@@ -206,8 +211,8 @@ never against the live `KNOWN`.
       property name the fixture late-write row and the fixture overrun row, once each
       (invariant 3).
 - [ ] The soak item fails in each of these cases. What it raises `is` the stand-in's exception
-      object, `str(exc)` is the bound's message, and its notes include `Re-run it alone:`
-      (invariant 3):
+      object, `str(exc)` is the bound's message, and its notes include `Re-run it alone:` and a
+      note naming every over-bound call and each condition that disqualified it (invariant 3):
       - a call given no timeout past 1.5 s;
       - any over-bound call with a budget above zero;
       - over-bound calls of which any one is outside the shape;
@@ -269,10 +274,12 @@ add a second overrun row, or one naming another open item. It cannot change what
 overrun, only the item the overrun is filed under. Every row's name is unique, which
 `test_every_known_name_is_unique` in `tests/test_soak_known.py` holds outside the clearing files
 (added by the first diff review), so a row it adds cannot borrow a measured row's ceiling by
-reusing its name: it reads `UNMEASURED_CEILING`, 3. That bound is not the overrun's 2. An overrun
-row the pull request places ahead of `starved-instant-call` takes the overrun, and so the overrun
-reads 3 a night, one more than measured, until a reviewed pull request removes or measures it.
-Such a row is added only once Andrew has answered that night's escalation.
+reusing its name: it reads `UNMEASURED_CEILING`, 3. A second overrun row is refused too:
+`test_known_holds_at_most_one_overrun_row`, beside it, holds `KNOWN` to one row of kind
+`overrun` (added by the second diff review), so no row can take the overrun from
+`starved-instant-call` and its measured ceiling of 2. What remains is only that row's lead, the
+item the overrun is filed under, and a clearing pull request changes it only once Andrew has
+answered that night's escalation.
 
 **A row's life: starvation is a standing condition, so the row outlives the timing item.** The
 soak's own `-n 12` keeps the runner loaded every night, so a starved call stays possible whatever

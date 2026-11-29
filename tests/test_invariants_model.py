@@ -1076,6 +1076,56 @@ class _OverBound(AssertionError):
         self.calls = calls
 
 
+OUTSIDE_PAST = "a call ran past EPSILON + OVERRUN_LIMIT"
+OUTSIDE_BUDGET = "a call had a budget"
+OUTSIDE_UNKNOWN = "a close-count finding has no known shape"
+OUTSIDE_NO_ROW = "the table has no overrun row"
+
+
+def _note_what_was_outside(exc: _OverBound, unknown: bool) -> None:
+    """Notes every over-bound call and each condition that put a soak item outside the overrun.
+
+    SPEC-109 FR-001, from the second diff review. The message names only the first over-bound
+    call, by the bound's own rule, so an item failed by a later call past the limit, or by one
+    with a budget, would read like the excused shape. The note lists every call in ``exc.calls``
+    (its name, its budget and its elapsed time to the millisecond) and names each condition that
+    holds: a call past ``EPSILON + OVERRUN_LIMIT``, a call with a budget, a close-count finding
+    with no known shape, or, when none of those holds, a table with no overrun row. It goes in
+    before the last note, so the command that re-runs the item stays the last thing the failure
+    says, and the object is left as it is, for the bare ``raise`` that follows.
+
+    Args:
+      exc: The over-bound failure, already carrying its re-run note.
+      unknown: Whether the close count found something no known shape explains.
+
+    Returns:
+      None.
+
+    Raises:
+      None.
+    """
+    limit = EPSILON + soak_verdict.OVERRUN_LIMIT
+    found = []
+    if any(call.ended - call.began > limit for call in exc.calls):
+        found.append(f"{OUTSIDE_PAST}, {limit:.3f} s")
+    if any(call.budget > 0.0 for call in exc.calls):
+        found.append(OUTSIDE_BUDGET)
+    if unknown:
+        found.append(OUTSIDE_UNKNOWN)
+    if not found:
+        found.append(OUTSIDE_NO_ROW)
+    calls = ", ".join(
+        f"{call.name} budget {call.budget:.3f} s took {call.ended - call.began:.3f} s"
+        for call in exc.calls
+    )
+    line = f"Outside the known overrun shape: {'; '.join(found)}. Over-bound calls: {calls}."
+    notes = getattr(exc, "__notes__", None)
+    if notes:
+        notes.insert(len(notes) - 1, line)
+    else:
+        exc.add_note(line)
+
+
 def _check_bounds(calls: Sequence[Call], where: str) -> float:
     """Every call's bound; the worst margin, or _OverBound naming the first over-bound call.
 
@@ -1495,7 +1545,9 @@ def _soak_item(
     except _OverBound as exc:
         row = soak_verdict.explain_overrun(exc.calls, table)
         shapes = soak_verdict.explain_run(soak.judged, table) if soak.report else []
-        if row is None or (soak.report and not shapes):
+        unknown = bool(soak.report) and not shapes
+        if row is None or unknown:
+            _note_what_was_outside(exc, unknown)
             raise
         named = [*shapes, row]
         record_property(SOAK_KNOWN, ",".join(shape.name for shape in named))
@@ -2241,6 +2293,7 @@ def test_an_overrun_soak_item_reads_known_only_in_its_shape(
     named: str | None,
     monkeypatch: pytest.MonkeyPatch,
     capfd: pytest.CaptureFixture[str],
+    request: pytest.FixtureRequest,
 ) -> None:
     """SPEC-109 FR-004: a bound failure reads as the known overrun only in its exact shape.
 
@@ -2251,13 +2304,15 @@ def test_an_overrun_soak_item_reads_known_only_in_its_shape(
     re-run note: a re-raise that built a new exception would lose the identity and the notes. A
     plain ``AssertionError`` never reads as an overrun, even one whose text is a bound message,
     because the type decides. The finite-budget row is 0.1 s past its bound and under 1.5 s, so
-    only the budget test fails it. Judged against fixed rows, never the live ``KNOWN``.
+    only the budget test fails it. Judged against fixed rows, never the live ``KNOWN``. A failing
+    overrun row's notes list every over-bound call and name exactly the conditions that put it
+    outside the shape (:data:`_OUTSIDE_NOTED`), before the re-run command, which stays last.
     """
     if plain == _BOUND_TEXT:
         with pytest.raises(AssertionError) as bound:
             _bounded(_instant("info", 0.0, 1.2), "where=stand-in")
         plain = str(bound.value)
-    request: Any = _Request()
+    stand_in: Any = _Request()
     recorded: list[tuple[str, object]] = []
 
     def record(name: str, value: object) -> None:
@@ -2267,7 +2322,7 @@ def test_an_overrun_soak_item_reads_known_only_in_its_shape(
     run = _overrun_stand_in(judged, calls, plain, kept)
     ending, raised = _ending(
         lambda: _soak_item(
-            7, "emit", monkeypatch, capfd, request, record, run, _FIXTURE_OVERRUN_TABLE
+            7, "emit", monkeypatch, capfd, stand_in, record, run, _FIXTURE_OVERRUN_TABLE
         )
     )
     assert ending == ends, f"ended {ending}, wanted {ends}: {raised}"
@@ -2299,6 +2354,35 @@ def test_an_overrun_soak_item_reads_known_only_in_its_shape(
         assert [call.name for call in getattr(raised, "calls", ())] == ["span", "info"], raised
     if judged:
         assert "(a stand-in)" in notes, notes
+    raised_notes = list(getattr(raised, "__notes__", []))
+    assert raised_notes[-1].startswith("A concurrent seed replays"), raised_notes
+    outside = [note for note in raised_notes if note.startswith("Outside the known overrun")]
+    assert len(outside) == 1, raised_notes
+    wanted = _OUTSIDE_NOTED[request.node.callspec.id]
+    conditions = ("ran past EPSILON + OVERRUN_LIMIT", "had a budget", "has no known shape")
+    named_here = [condition for condition in conditions if condition in outside[0]]
+    assert named_here == [c for c in conditions if c in " ".join(wanted)], outside
+    assert all(part in outside[0] for part in wanted), outside
+
+
+_OUTSIDE_NOTED = {
+    "budget-0-at-1.501s": [
+        "ran past EPSILON + OVERRUN_LIMIT, 1.500 s",
+        "info budget 0.000 s took 1.501 s",
+    ],
+    "closer-grace-at-2.0s": [
+        "ran past EPSILON + OVERRUN_LIMIT",
+        "info budget 0.000 s took 2.000 s",
+    ],
+    "budget-0.2-at-1.3s": ["had a budget", "flush budget 0.200 s took 1.300 s"],
+    "two-calls-one-outside": [
+        "ran past EPSILON + OVERRUN_LIMIT",
+        "span budget 0.000 s took 1.200 s, info budget 0.000 s took 1.600 s",
+    ],
+    "beside-an-unknown-finding": ["has no known shape", "info budget 0.000 s took 1.200 s"],
+    "beside-an-untaken-sink": ["has no known shape", "info budget 0.000 s took 1.200 s"],
+}
+"""What each failing overrun row's note must name: its conditions, and its calls to the ms."""
 
 
 def _always(_events: Sequence[SinkEvent], _closes: Closes) -> bool:

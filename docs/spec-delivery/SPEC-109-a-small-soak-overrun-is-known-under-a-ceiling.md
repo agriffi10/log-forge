@@ -14,7 +14,8 @@
   crash line, its JUnit `failure message` and so the report's *New* line with
   `test_invariants_model._OverBound:` where they said `AssertionError:` (pytest's JUnit XML has no
   separate type attribute here), while the message after that prefix is byte-identical to
-  before, so whoever files a night should match the message and not the prefix.
+  before, so whoever files a night should match the message and not the prefix; a note before
+  the re-run command lists every over-bound call and names what put the item outside the shape.
   The test of the shape is `explain_overrun` in
   `tests/soak_verdict.py`, beside `OVERRUN` and `OVERRUN_LIMIT`, outside the clearing files. The
   row `STARVED_INSTANT_CALL` in `tests/soak_known.py` is of kind `"overrun"` and carries no
