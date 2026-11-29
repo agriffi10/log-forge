@@ -68,7 +68,21 @@
   | joins, noforward | 3 | 3 |
   | fork | 0 | 0 |
 
-  Every premise broken by hand exits 2.
+  The probes' premises were not complete at first. The first diff review's park-removal sweep
+  found, at `6b170123`, a park in the retarget probe whose removal hid the defect instead of exiting
+  2. The build then added premises, each true on both trees (`21d83c85`, `99d42d9e`):
+  - **retarget and same-sink:** they count S1's closes at the decide point;
+  - **retarget, also:** it checks that the fence marker is queued while the worker is inside S1,
+    and that S1's first close is stop-A's;
+  - **same-sink, also:** it checks that S1's first close is stop-A's;
+  - **residual and the worker-branch cede:** they check that stop-A is still held after its first
+    take once the change has decided;
+  - **fork:** it checks that the change's retarget starts only after A's take in the child.
+
+  On the re-run sweep, removing any hold a form relies on exits 2 on both trees. The holds whose
+  removal leaves a form at its usual result are ones that form does not rely on: the control
+  forms' decide parks, `a_finally_go` in the no-worker cede form, and each `p_joins` mode's park
+  for the other mode. No probe's exit codes in the table changed.
 - **Tests.** Against `6430b618` the old test name is renamed and 18 new test IDs are added. A local
   model soak of seeds 0-99 was 300 of 300 clean, and the Python 3.12 leg passed the SPEC-108 files.
 - **A flake fixed in the build.** The row 3c test flaked 2 of 20 until it joined the released

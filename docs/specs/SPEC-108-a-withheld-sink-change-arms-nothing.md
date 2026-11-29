@@ -597,8 +597,8 @@ On `main` the item already names run 46081483295 and carries the diagnosis. What
 - its **Closed by** route, a `fenced` arm that can tell a sink the worker wrote to, is struck and
   followed by the route taken, the keyed withhold. A new **Closed by** names what each residual
   case needs, as *Scope* states it;
-- its sentence that the probe and the diagnosis are not in the repository yet is replaced by the
-  six probes' paths;
+- its sentence that the probe and the diagnosis are not in the repository yet is struck in place
+  and followed by the six probes' paths;
 - its two stale passages, the `tests/soak_known.py` docstring and invariant 5's exceptions, are
   marked as corrected by SPEC-108.
 
@@ -656,8 +656,8 @@ claim no close for a write an orphan log made while the `shutdown()` was taking 
       does at `6430b618`.
 - [ ] The old `fenced` lead is not in `open_item_leads()` and the narrowed lead is. The narrowed
       item records the windows and both cede gaps as closed by SPEC-108, names runs 46278679236 and
-      46279936615, its sentence "The probe and the diagnosis are not in the repository yet" is gone,
-      and the six probe paths appear in it.
+      46279936615. Its sentence "The probe and the diagnosis are not in the repository yet" is struck
+      in place and followed by a pointer to the six probe paths, which appear in it.
 - [ ] §12 `### Open` carries the new never-closed-member item, with its lead in
       `open_item_leads()` and `spec108_joins.py`'s `noforward` evidence.
 - [ ] In the resolved SPEC-097 item, the sentence "On `fenced` and `unfenced`, the swap's arm

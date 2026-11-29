@@ -474,9 +474,9 @@ the interrupted call returns, so it no longer drains under the change; ~~and whe
 `shutdown()` gave up waiting on a change whose retarget answered `fenced`, that change arms again
 the installed sink the `shutdown()` closed, which is then closed a second time at the same write
 count (`architecture.md` §12)~~ (struck by SPEC-108, which closed that window by keying the
-withhold); a change whose installed sink a stop's take closed keeps its arm where that take saw no
-worker or saw the worker unretired, so where that worker writes nothing to the sink afterwards, the
-sink is closed a second time in sequence at the same write count (SPEC-108; `architecture.md`
+withhold); a change whose installed sink a stop's take closed keeps its arm when it retargets a
+worker that take saw unretired or did not see at all, so where that worker writes nothing to the
+sink afterwards, the sink is closed a second time in sequence at the same write count (SPEC-108; `architecture.md`
 §12); a withheld change whose section cedes a kept sink into the graph it installs still arms that
 graph, so where a stop had already closed it, that graph's root, a caller's wrapper in the measured
 case, is closed a second time in sequence at the same write count, and its member is closed after

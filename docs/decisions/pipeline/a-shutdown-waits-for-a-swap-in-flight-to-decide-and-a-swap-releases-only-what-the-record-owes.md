@@ -219,6 +219,15 @@ withheld still arms the sink it installs…* and invariant 5 record:
 - **The orphan-log sliver.** An orphan log that passed its owed check before the take writes after
   the close and is owed nothing, which §12's orphan late-write item records.
 
+What the keyed withhold never opens: **the four-guard window.** A withhold on every `fenced` or
+`unfenced` verdict would leave a live worker's sink owed by nothing until that worker's next write.
+Four SPEC-087 guard paths read "in use" from the owed record: the stale loop's `in_use`, the first
+and second swap `_Keep`'s `remaining`, and `_close_owed`'s pass-over. In that window they would
+close a sink under a live write, as SPEC-108's plan sweep measured (5 of 5 each, never on `main`).
+The keyed withhold drops an arm only where the marking take saw the worker retired. That worker
+was claimed before the take and writes nothing more, and every other withheld decision keeps its
+arm. So no withheld decision leaves a live worker's sink unowed, and the window does not arise.
+
 ~~Nor is
 a re-entrant shutdown (on the drain thread, on the swap's own thread, or in a signal handler)
 landing between the retarget and the decision: it drains and returns with the installed sink not
