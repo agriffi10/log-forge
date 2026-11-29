@@ -64,6 +64,9 @@ that does nothing but file that night. The library does not change.
 
 - **Any change under `src/`.** The library is unchanged. The soak reads it through the four names
   SPEC-086 wraps.
+
+  > **Superseded in part by SPEC-110.** The soak wraps a fifth name, `_CloseRegistry.put_back`, so the
+  > wiring set holds nine items. The decision lives in `docs/decisions/working-rules/the-model-gates-its-close-count-only-where-one-caller-makes-it-exact-and-soaks-it-under-concurrency-on-request.md`.
 - **Fixing what the soak finds.** *An orphan log that passed its owed check before a `shutdown()`
   took its sink writes after the close, and the sink is owed nothing* has no spec: SPEC-097 left it
   open, and §12 names what would close it. It stays known here until its item closes.
@@ -541,6 +544,10 @@ a soak, the red night is how the owner hears.
       exactly 6 soak items and the eight items of the wiring set. Run over seeds 0 to 99 with a
       plugin counting forks through `os.register_at_fork`, it counts 0, where the same plugin
       counts at least one over the sequential half's first four seeds.
+
+      > **Superseded in part by SPEC-110.** The wiring set holds nine items, the ninth being
+      > `test_a_name_the_soak_cannot_wrap_fails_it[_lifecycle._CloseRegistry.put_back]`. The
+      > decision lives in `docs/decisions/working-rules/the-model-gates-its-close-count-only-where-one-caller-makes-it-exact-and-soaks-it-under-concurrency-on-request.md`.
 - [ ] `tests/test_python_version_roster.py` passes with the workflow in the tree.
 - [ ] `timeout-minutes` is 30. The comments beside `WINDOW` and `MAX_SEEDS` give the measurements
       they rest on, anchored to a commit.

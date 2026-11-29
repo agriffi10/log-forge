@@ -84,8 +84,8 @@ the operations each thread makes, and not its schedule, which is the operating s
 sequential seed replays exactly. Every failure ends with the command that re-runs its item alone.
 
 **The soak** (FR-003). ``LOG_FOUNDRY_MODEL_SOAK=1`` adds one item per passive form and seed that
-runs the concurrent test as the gating item does, with the library's own record of what it armed
-and took read through four wrapped private names, and judges every sink by two rules: an
+runs the concurrent test as the gating item does, with the library's own record of what it armed,
+took and put back read through five wrapped private names, and judges every sink by two rules: an
 unowed repeat close (two closes at one count with nothing between their takes that owes the
 second, which is a writer's arm or a log that entered after the first take and wrote before the
 second) and a write after the last close returned. ``.github/workflows/model-soak.yml`` runs the
@@ -150,6 +150,7 @@ from model_oracles import (
     Closes,
     LedgerBroken,
     Note,
+    PutBack,
     SinkEvent,
     Stalled,
     Take,
@@ -159,6 +160,7 @@ from model_oracles import (
     check_ledger,
     check_repeat,
     check_unowed_repeat,
+    pair_takes,
     rerun_command,
     seeds_from,
     soak_from,
@@ -204,10 +206,11 @@ _PAGE = _REPO / "docs" / "invariants.md"
 
 
 class _SoakRecord:
-    """One soak run's record of every arm, take, write and close of the sinks it handed over.
+    """One soak run's record of every arm, take, put-back, write and close of its sinks.
 
-    SPEC-086 FR-003. The arms and takes come from wrappers on ``_CloseRegistry.arm`` and
-    ``.take``, which the library calls holding ``_state._lock``, and the writes and closes from
+    SPEC-086 FR-003. The arms, takes and put-backs come from wrappers on ``_CloseRegistry.arm``,
+    ``.take`` and ``.put_back`` (SPEC-110), which the library calls holding ``_state._lock``, and
+    the writes and closes from
     the recorders, under each recorder's own lock; this record's lock is a leaf taken inside
     either and never around anything, so one sink's events land in one list in the order they
     happened. A take is recorded once the library's own take has returned, still under that
@@ -230,6 +233,8 @@ class _SoakRecord:
       report: The failure text of a red run, empty for a clean one.
       judged: Each sink's events and close record exactly as the rules judged them, one read per
         sink, so the known-shape verdict explains the same snapshot (SPEC-099).
+      entries: Every in-flight entry the library's take returned, held for the length of the test
+        so that an ``id()`` a :class:`Take` or :class:`PutBack` records names one entry (SPEC-110).
     """
 
     def __init__(self) -> None:
@@ -251,6 +256,7 @@ class _SoakRecord:
         self.judged_late = 0
         self.report = ""
         self.judged: list[tuple[list[SinkEvent], Closes]] = []
+        self.entries: list[object] = []
         self._events: dict[int, list[SinkEvent]] = {}
         self._sinks: dict[int, object] = {}
         self._lock = threading.Lock()
@@ -1166,24 +1172,30 @@ _WRAPPED: tuple[tuple[object, str, str], ...] = (
     (_lifecycle._CloseRegistry, "take", "_lifecycle._CloseRegistry.take"),
     (log_foundry.api, "_note_orphan_emit", "log_foundry.api._note_orphan_emit"),
     (_lifecycle, "_get_worker", "_lifecycle._get_worker"),
+    (_lifecycle._CloseRegistry, "put_back", "_lifecycle._CloseRegistry.put_back"),
 )
-"""The four private names the soak wraps, by owner, attribute and the name it reports.
+"""The five private names the soak wraps, by owner, attribute and the name it reports.
 
 ``api._note_orphan_emit`` is called as a global of ``api`` and ``_lifecycle._get_worker`` as an
 attribute of ``_lifecycle`` (``decorator.py``), the only callers of either, so a patch of each
 intercepts every call, here and at ``31dda162``.
+
+``_CloseRegistry.put_back`` (SPEC-110) is called as a method of ``_state._closes`` by its one
+caller, ``_put_back_ordered``, so a patch of the class intercepts every call too.
 """
 
 
 def _install(monkeypatch: pytest.MonkeyPatch, soak: _SoakRecord) -> None:
-    """Wraps the four private names for the length of one test, by name (SPEC-086 FR-003).
+    """Wraps the five private names for the length of one test, by name (SPEC-086 FR-003).
 
     A name that no longer exists fails the item instead of silencing it: a rename would
     otherwise leave the soak reading no arms or takes, and every repeat close would look unowed,
     or none would be recorded at all. SPEC-099 FR-001: each arm and take records the name of the
     library function that called it, read from the caller's frame, and the orphan path records a
     ``Note`` for its sink at entry, before its owed check, so a log that finds the sink already
-    owed and arms nothing is still seen entering.
+    owed and arms nothing is still seen entering. SPEC-110: each take also records the ``id()``
+    of the in-flight entry the library's take returned, which the record keeps alive for the
+    test, and each put-back records a ``PutBack`` naming the entry it discharged.
 
     **A take is recorded after the library's own take returns, not before it is called.** The
     library's take pops the sink from the owed record in its first statement, and the orphan path
@@ -1203,19 +1215,21 @@ def _install(monkeypatch: pytest.MonkeyPatch, soak: _SoakRecord) -> None:
     because something armed it again. Either arm is made under that same lock, so it is recorded
     after the ``Take``. Or it finds the sink owed because the library put the taken sink back
     (``_CloseRegistry.put_back``, for a take whose close was never handed off), which arms
-    nothing and which the soak does not wrap, so the record shows nothing of it.
+    nothing. The soak records that as a ``PutBack``, once the library's put-back has returned and
+    the sink is owed again, under the ``_state._lock`` its one caller holds, so its order against
+    every ``Arm`` and ``Take`` is the true one too (SPEC-110).
 
     So a ``Note`` before a ``Take`` with no ``Arm`` after that ``Take`` can only be a log that
-    passed its owed check before the take, or one whose read followed a take the library put
-    back. Where a later take follows, the second reads true as well: a sink put back is owed
-    again, the later ``Take`` owns its close, and the log that found the sink owed passed its
-    owed check before that later take. Where none follows, the take put back is the sink's last
-    and closed nothing, and the late-write row then explains a write after the last close that
-    did return although the sink is still owed a close, which ``docs/architecture.md`` §12 holds
-    open (*The soak records nothing when the library puts a taken sink back*). Nor is every log
-    that passed its owed check before a take recorded with no ``Arm`` after it: another log
-    arming the sink later leaves one, and the late-write row, which is narrower than "passed
-    before the take" on purpose, declines.
+    passed its owed check before the take, or one whose read followed a take the record shows
+    undone. Both rules read a put-back as its take's undoing, through ``pair_takes``. The repeat
+    rule pairs no close with an undone take, so the next close is paired with the take that did
+    close it, and against that take such a log's ``Note`` reads true: it passed its owed check
+    before it. The late-write row reads the last take no put-back undid, and explains nothing
+    once a put-back follows that take, since the library then still owes the sink a close. A
+    put-back that names no single pending take is ``unpaired-put-back``, which no row explains:
+    a wiring failure, or a close the take's owner did not make (``pair_takes`` names the causes). Nor is every log that passed its owed check before a take recorded with no ``Arm``
+    after it: another log arming the sink later leaves one, and the late-write row, which is
+    narrower than "passed before the take" on purpose, declines.
 
     For the repeat rule, a log whose ``Note`` precedes the ``Take`` and whose read followed the
     pop reads as having entered before the take. With no put-back, the rule then excuses a
@@ -1235,6 +1249,7 @@ def _install(monkeypatch: pytest.MonkeyPatch, soak: _SoakRecord) -> None:
     real_take = _lifecycle._CloseRegistry.take
     real_note = log_foundry.api._note_orphan_emit
     real_build = _lifecycle._get_worker
+    real_put_back = _lifecycle._CloseRegistry.put_back
 
     def arm(registry: Any, sink: Any) -> None:
         by = sys._getframe(1).f_code.co_name
@@ -1244,8 +1259,14 @@ def _install(monkeypatch: pytest.MonkeyPatch, soak: _SoakRecord) -> None:
     def take(registry: Any, sink: Any, rule: Any) -> Any:
         by = sys._getframe(1).f_code.co_name
         taken = real_take(registry, sink, rule)
-        soak.add(sink, Take(by=by))
+        soak.entries.append(taken)
+        soak.add(sink, Take(by=by, entry=id(taken)))
         return taken
+
+    def put_back(registry: Any, sink: Any, close: Any) -> None:
+        by = sys._getframe(1).f_code.co_name
+        real_put_back(registry, sink, close)
+        soak.add(sink, PutBack(entry=id(close), by=by))
 
     def note(sink: Any) -> None:
         soak.add(sink, Note(threading.current_thread().name))
@@ -1267,6 +1288,7 @@ def _install(monkeypatch: pytest.MonkeyPatch, soak: _SoakRecord) -> None:
     monkeypatch.setattr(_lifecycle._CloseRegistry, "take", take)
     monkeypatch.setattr(log_foundry.api, "_note_orphan_emit", note)
     monkeypatch.setattr(_lifecycle, "_get_worker", build)
+    monkeypatch.setattr(_lifecycle._CloseRegistry, "put_back", put_back)
     soak.installed = [label for _, _, label in _WRAPPED]
 
 
@@ -1317,7 +1339,8 @@ def _sink_record(index: int, keys: list[str], events: list[SinkEvent], closes: C
     """One failing sink's record: each close's counts and thread, the gaps, and what lay between.
 
     SPEC-099 FR-001: each mark carries its label, ``arm(writer:_note_orphan_emit)``,
-    ``take(_close_owed)`` or ``note(<thread>)``, and the record ends with what was recorded after
+    ``take(_close_owed)``, ``note(<thread>)`` or ``put-back(_put_back_ordered)`` (SPEC-110), and
+    the record ends with what was recorded after
     the last close, or ``nothing``: a late write is exactly what comes after it.
     """
     lines = [f"sink {index}: {' '.join(keys)}; writes={closes.writes}"]
@@ -1331,7 +1354,8 @@ def _sink_record(index: int, keys: list[str], events: list[SinkEvent], closes: C
             between = " ".join(marks) or "nothing"
             lines.append(
                 f"  close {seen}: entered at {event.count}, returned at {returned}, on "
-                f"{event.thread}{gap}; arms, writes and takes before it: {between}"
+                f"{event.thread}{gap}; arms, notes, writes, takes and put-backs before it: "
+                f"{between}"
             )
             previous = event.at
             seen += 1
@@ -1344,6 +1368,8 @@ def _sink_record(index: int, keys: list[str], events: list[SinkEvent], closes: C
             marks.append(f"write({event.thread})")
         elif isinstance(event, Note):
             marks.append(f"note({event.thread})")
+        elif isinstance(event, PutBack):
+            marks.append(f"put-back({event.by})")
     lines.append(f"  after the last close: {' '.join(marks) or 'nothing'}")
     return "\n".join(lines)
 
@@ -1707,12 +1733,15 @@ def test_the_soak_is_wired(
     ``emit``, ``DeliverRecorder.deliver`` and ``HTTPRecorder.deliver``. With only the ``emit``
     form here, deleting the count from either ``deliver`` left every soak item green, since a
     sink with no writes recorded has no write after its last close and no repeat it can blame.
-    Over the seeded run, only what its draw makes certain whatever the schedule: the four
-    wrappers are installed; arms, takes, writes and closes are recorded; the orphan path's
-    wrapper was entered; both rules were evaluated once per sink; and every close discharged a
-    take, since a close with no take means the take wrapper missed one. Whether either rule found
-    anything is not asserted, and neither is which thread wrote: under 40 busy-loops seed 2's run
-    delivered no batch on the drain thread in 2 of 6 runs. So this cannot fail at a race's rate.
+    Over the seeded run, only what its draw makes certain whatever the schedule: the five
+    wrappers are installed, held to a literal list as well as to ``_WRAPPED`` so dropping a row
+    fails here; arms, takes, writes and closes are recorded; the orphan path's wrapper was
+    entered; both rules were evaluated once per sink; every close discharged a take, since a
+    close with no take means the take wrapper missed one; and no put-back names no single
+    pending take (SPEC-110). No ``PutBack`` is required, because the seeded run has never been
+    measured making one. Whether either rule found anything is not asserted, and neither is
+    which thread wrote: under 40 busy-loops seed 2's run delivered no batch on the drain thread
+    in 2 of 6 runs. So this cannot fail at a race's rate.
 
     The coda, on the runtime the final shutdown left with nothing owed, holds the orphan path's
     attribution, which the run cannot be relied on to exercise: one orphan log's arm of a fresh
@@ -1723,6 +1752,13 @@ def test_the_soak_is_wired(
     soak = _SoakRecord()
     ledger, _ = _interleaving(WIRING_SEED, form, monkeypatch, capfd, soak)
     assert soak.installed == [label for _, _, label in _WRAPPED]
+    assert soak.installed == [
+        "_lifecycle._CloseRegistry.arm",
+        "_lifecycle._CloseRegistry.take",
+        "log_foundry.api._note_orphan_emit",
+        "_lifecycle._get_worker",
+        "_lifecycle._CloseRegistry.put_back",
+    ], f"the soak wraps {soak.installed}, not the five names"
     events = soak.all_events()
     kinds = collections.Counter(type(event).__name__ for event in events)
     assert {kinds[name] > 0 for name in ("Arm", "Take", "Write", "Close", "Note")} == {True}, kinds
@@ -1738,6 +1774,12 @@ def test_the_soak_is_wired(
         if None in take_of_each_close(soak.events_of(sink))
     ]
     assert not untaken, f"a close with no take: the take wrapper missed one on sinks {untaken}"
+    unpaired = [
+        index
+        for index, sink in enumerate(ledger.sinks)
+        if pair_takes(soak.events_of(sink)).unpaired
+    ]
+    assert not unpaired, f"a put-back naming no single pending take, on sinks {unpaired}"
 
     fresh = Recorder(0.0)
     soak.register(fresh)
@@ -1773,6 +1815,35 @@ def test_the_soak_records_the_worker_path(monkeypatch: pytest.MonkeyPatch) -> No
     assert isinstance(soak.events_of(sink)[-1], Close), soak.events_of(sink)
 
 
+def _spy_on_takes(monkeypatch: pytest.MonkeyPatch, sink: object) -> list[object]:
+    """Records each in-flight entry the library's take returns for one sink, beneath the soak.
+
+    Installed before :func:`_install`, which then wraps the spy as the library's take, so what it
+    records is exactly what the soak's take wrapper is handed (SPEC-110 FR-001).
+
+    Args:
+      monkeypatch: The test's monkeypatch.
+      sink: The sink whose takes are recorded.
+
+    Returns:
+      The list each returned entry is appended to, in order.
+
+    Raises:
+      None.
+    """
+    returned: list[object] = []
+    true_take = _lifecycle._CloseRegistry.take
+
+    def spied(registry: Any, target: Any, rule: Any) -> Any:
+        taken = true_take(registry, target, rule)
+        if target is sink:
+            returned.append(taken)
+        return taken
+
+    monkeypatch.setattr(_lifecycle._CloseRegistry, "take", spied)
+    return returned
+
+
 def test_the_soak_records_a_take_once_the_sink_has_left_the_owed_record(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1789,10 +1860,14 @@ def test_the_soak_records_a_take_once_the_sink_has_left_the_owed_record(
     order rests on: an arm is made under that lock, so only a ``Take`` recorded under it keeps its
     true order against every ``Arm``. A take the library made outside the lock would otherwise
     show only as the library's own double close, with nothing naming the soak's premise.
+
+    SPEC-110: the ``Take`` names the ``id()`` of the very entry the library's take returned, read
+    by a spy installed beneath the soak's wrapper, which is what a ``PutBack`` is paired by.
     """
+    sink = Recorder(0.0)
+    returned = _spy_on_takes(monkeypatch, sink)
     soak = _SoakRecord()
     _install(monkeypatch, soak)
-    sink = Recorder(0.0)
     soak.register(sink)
     owed_as_recorded: list[bool] = []
     locked_as_recorded: list[bool] = []
@@ -1810,7 +1885,11 @@ def test_the_soak_records_a_take_once_the_sink_has_left_the_owed_record(
     assert _lifecycle._state._closes.owes(sink), "the premise: the log armed the sink"
     log_foundry.shutdown(timeout=SHUTDOWN_TIMEOUT)
     takes = [event for event in soak.events_of(sink) if isinstance(event, Take)]
-    assert takes == [Take(by="_close_owed")], soak.events_of(sink)
+    assert [take.by for take in takes] == ["_close_owed"], soak.events_of(sink)
+    assert len(returned) == 1, returned
+    assert [take.entry for take in takes] == [id(entry) for entry in returned], (
+        f"the Take does not name the entry the library's take returned: {takes}"
+    )
     assert owed_as_recorded == [False], (
         "the soak recorded the take while the library still owed the sink, so a log reading the "
         f"owed record then is recorded after a take it preceded: {soak.events_of(sink)}"

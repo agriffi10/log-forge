@@ -29,11 +29,17 @@ KNOWN_PREFIX = "known soak finding:"
 """How a known soak item's reason starts; the nightly report's floor reads it."""
 
 KINDS = ("repeat", "late-write")
-"""The sink signature kinds a row may explain; no other row explains a sink, ``untaken`` above all.
+"""The sink signature kinds a row may explain; no other is ever explained, ``untaken`` above all.
 
 ``untaken`` is a close with no take to discharge, a wiring failure of the soak itself, and a row
-in the clearing file claiming to explain it would excuse a broken record; the kinds are held here,
-outside the clearing file, so a clearing pull request cannot widen them. A row of the
+in the clearing file claiming to explain it would excuse a broken record. So is
+``unpaired-put-back`` (SPEC-110), a put-back that names no pending take, or more than one: the
+record then cannot say which take was undone. It is a wiring failure of the soak, or a close the
+take's owner did not make, such as a caller's wrapper closing its own member, which uses up the
+pending take before the library's correct put-back of it; no night meets that today, because the
+concurrent forms hand the library no caller's wrapper (``model_oracles.pair_takes``). Either way
+no row may excuse it. The kinds are held here, outside the clearing file, so a clearing pull
+request cannot widen them. A row of the
 :data:`OVERRUN` kind explains no sink signature either: it is read by :func:`explain_overrun`
 alone, over the calls a soak item found over their bound (SPEC-109).
 """
@@ -70,7 +76,8 @@ def signatures_of(events: Sequence[SinkEvent], closes: Closes) -> list[str]:
       closes: The sink's close record.
 
     Returns:
-      Every ``CloseBroken:<kind>@<count>`` either rule raised, repeat rule first.
+      Every ``CloseBroken:<kind>@<count>`` either rule raised, repeat rule first; for
+      ``unpaired-put-back`` the part after ``@`` is an event index, not a count.
 
     Raises:
       None.
@@ -96,12 +103,14 @@ def explain(
     """Returns the known shape behind each of one sink's signatures, or ``[]`` if any is new.
 
     A signature is explained by the first row of its kind whose predicate holds for the sink. Only
-    rows of a kind in :data:`KINDS` are read, so ``untaken`` is never explained, whatever row a
-    clearing pull request plants, and an overrun row is never read here. A sink-kind row with no
+    rows of a kind in :data:`KINDS` are read, so neither ``untaken`` nor ``unpaired-put-back`` is
+    ever explained, whatever row a clearing pull request plants, and an overrun row is never read
+    here. A sink-kind row with no
     predicate explains nothing, rather than raising ``TypeError`` on the call (SPEC-109 FR-002).
 
     Args:
-      signatures: The sink's ``CloseBroken:<kind>@<count>`` signatures.
+      signatures: The sink's ``CloseBroken:<kind>@<count>`` signatures, ``<count>`` being an
+        event index for ``unpaired-put-back``.
       events: Its events.
       closes: Its close record.
       known: The rows to read against; the live ``KNOWN`` unless a test plants another.

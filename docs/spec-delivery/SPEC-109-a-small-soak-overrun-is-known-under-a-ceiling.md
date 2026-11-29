@@ -53,6 +53,9 @@
   `test (py3.12)`, `test (py3.13)` and the three bounded `test_the_soak_is_wired` items, which
   still hold the bound strictly and can flake under load — is what remains. The item's count is
   corrected: three of the eight wiring items make bounded calls.
+  > **Superseded in part by SPEC-110:** the wiring set holds nine items, of which the same three make
+  > bounded calls; the decision lives in
+  > `docs/decisions/working-rules/the-model-gates-its-close-count-only-where-one-caller-makes-it-exact-and-soaks-it-under-concurrency-on-request.md`.
 - **A new §12 item, found by the plan and not fixed:** `ceiling_findings` reads any 8 to 40 hex
   digits as the commit a ceiling was measured at, so a run id alone passes as one.
 - Nothing under `src/` changed, so no release note is owed.

@@ -29,6 +29,9 @@
   - `test_a_writers_arm_is_matched_to_its_sink`;
   - `test_a_name_the_soak_cannot_wrap_fails_it`, for the four names;
   - `test_a_failure_ends_with_its_rerun`.
+
+  > **Superseded in part by SPEC-110:** the soak wraps a fifth name, `_CloseRegistry.put_back`, and the
+  > wiring tests cover all five; the decision lives in `docs/decisions/working-rules/the-model-gates-its-close-count-only-where-one-caller-makes-it-exact-and-soaks-it-under-concurrency-on-request.md`.
 - **The record** (FR-005). The two §12 items and three probes came with the Draft. The build adds
   the sink-change taker and its forced measurement to the body of SPEC-085's orphan-log item without
   touching its lead, and strikes the stale clauses of "The one generative test cannot find the

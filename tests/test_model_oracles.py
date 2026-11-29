@@ -59,6 +59,8 @@ from model_oracles import (
     Ledger,
     ModelFailure,
     Note,
+    Pairing,
+    PutBack,
     Take,
     Wait,
     Write,
@@ -78,6 +80,7 @@ from model_oracles import (
     margin_line,
     overdue,
     own_time,
+    pair_takes,
     parse_seeds,
     parse_soak,
     rerun_command,
@@ -1564,99 +1567,104 @@ def closes_of(events: Sequence[object]) -> Closes:
     return Closes(sum(isinstance(event, Write) for event in events), counts, counts)
 
 
+UNOWED_REPEAT_RECORDS: list[tuple[list[SinkEvent], frozenset[str]]] = [
+    (
+        [_BY_WRITER, Take(), _BY_WRITER, _WRITE, _close(1), Take(), _close(1)],
+        frozenset(),
+    ),
+    (
+        [_BY_WRITER, _WRITE, Take(), _BY_WRITER, _close(1, "MainThread"), Take(), _close(1)],
+        frozenset(),
+    ),
+    (
+        [_BY_WRITER, Take(), _BY_WRITER, Take(), _WRITE, _close(1), _close(1, "MainThread")],
+        frozenset(),
+    ),
+    ([_BY_WRITER, _WRITE, Take(), _close(1), _WRITE, Take(), _close(2)], frozenset()),
+    ([_BY_WRITER, _WRITE, Take(), _close(1)], frozenset()),
+    (
+        [_BY_WRITER, _WRITE, Take(), _close(1), Take(), _close(1)],
+        frozenset({"CloseBroken:repeat@1"}),
+    ),
+    (
+        [_BY_WRITER, _WRITE, Take(), _BY_CHANGE, _close(1), Take(), _close(1)],
+        frozenset({"CloseBroken:repeat@1"}),
+    ),
+    (
+        [_BY_WRITER, _WRITE, _BY_WRITER, Take(), _close(1), Take(), _close(1)],
+        frozenset({"CloseBroken:repeat@1"}),
+    ),
+    (
+        [Take(), _BY_WRITER, _WRITE, _close(1), _WRITE, _close(2), Take(), _close(2)],
+        frozenset({"CloseBroken:untaken@2", "CloseBroken:repeat@2"}),
+    ),
+    (
+        [Take(), _close(0), Take(), _close(0), _WRITE, Take(), _close(1), Take(), _close(1)],
+        frozenset({"CloseBroken:repeat@0", "CloseBroken:repeat@1"}),
+    ),
+    (
+        [
+            _NOTE,
+            _LOG_ARM,
+            _WRITE,
+            _OWED,
+            _SWAP_ARM,
+            _NOTE2,
+            _WRITE2,
+            _close(2),
+            _OWED,
+            _close(2),
+        ],
+        frozenset(),
+    ),
+    (SHAPE_A, frozenset({"CloseBroken:repeat@1"})),
+    (
+        [_NOTE, _LOG_ARM, _WRITE, _SWAPS, _close(1), _SWAP_ARM, _SWAPS, _close(1)],
+        frozenset({"CloseBroken:repeat@1"}),
+    ),
+    (
+        [_NOTE, _LOG_ARM, _OWED, _WRITE, _SWAP_ARM, _close(1), _OWED, _close(1)],
+        frozenset({"CloseBroken:repeat@1"}),
+    ),
+    (
+        [_NOTE, _LOG_ARM, _WRITE, _OWED, _close(1), _SWAP_ARM, _NOTE2, _OWED, _close(1)],
+        frozenset({"CloseBroken:repeat@1"}),
+    ),
+    (
+        [_NOTE, _LOG_ARM, _OWED, _NOTE2, _WRITE, _SWAP_ARM, _close(1), _SWAPS, _close(1)],
+        frozenset({"CloseBroken:repeat@1"}),
+    ),
+    (
+        [_NOTE, _LOG_ARM, _OWED, _WRITE, _NOTE, _SWAP_ARM, _close(1), _SWAPS, _close(1)],
+        frozenset({"CloseBroken:repeat@1"}),
+    ),
+]
+"""Every record of :func:`test_the_unowed_repeat_rule`, with the signatures it expects."""
+
+UNOWED_REPEAT_IDS = [
+    "the-traced-rearm",
+    "the-same-with-a-shutdown-as-first-taker",
+    "two-takes-before-two-closes",
+    "two-counts",
+    "one-close",
+    "no-arm-between-the-takes",
+    "only-a-sink-changes-arm-between",
+    "a-writers-arm-before-the-first-take-excuses-nothing",
+    "a-close-with-no-take-is-not-excused-by-a-wider-window",
+    "two-counts-each-repeated",
+    "shape-b-a-log-entering-after-the-take-finds-the-sink-owed",
+    "shape-a-a-swap-arms-a-sink-a-shutdowns-take-closed",
+    "339-a-sink-changes-take-first",
+    "the-boundary-a-log-that-entered-before-the-take-writes-after-it",
+    "a-a-log-entering-between-the-takes-writes-only-after-the-second",
+    "b-the-boundary-beside-another-threads-entry",
+    "c-the-boundary-then-the-same-threads-next-entry",
+]
+"""Their ids, in order."""
+
+
 @pytest.mark.parametrize(
-    ("events", "expected"),
-    [
-        (
-            [_BY_WRITER, Take(), _BY_WRITER, _WRITE, _close(1), Take(), _close(1)],
-            frozenset(),
-        ),
-        (
-            [_BY_WRITER, _WRITE, Take(), _BY_WRITER, _close(1, "MainThread"), Take(), _close(1)],
-            frozenset(),
-        ),
-        (
-            [_BY_WRITER, Take(), _BY_WRITER, Take(), _WRITE, _close(1), _close(1, "MainThread")],
-            frozenset(),
-        ),
-        ([_BY_WRITER, _WRITE, Take(), _close(1), _WRITE, Take(), _close(2)], frozenset()),
-        ([_BY_WRITER, _WRITE, Take(), _close(1)], frozenset()),
-        (
-            [_BY_WRITER, _WRITE, Take(), _close(1), Take(), _close(1)],
-            frozenset({"CloseBroken:repeat@1"}),
-        ),
-        (
-            [_BY_WRITER, _WRITE, Take(), _BY_CHANGE, _close(1), Take(), _close(1)],
-            frozenset({"CloseBroken:repeat@1"}),
-        ),
-        (
-            [_BY_WRITER, _WRITE, _BY_WRITER, Take(), _close(1), Take(), _close(1)],
-            frozenset({"CloseBroken:repeat@1"}),
-        ),
-        (
-            [Take(), _BY_WRITER, _WRITE, _close(1), _WRITE, _close(2), Take(), _close(2)],
-            frozenset({"CloseBroken:untaken@2", "CloseBroken:repeat@2"}),
-        ),
-        (
-            [Take(), _close(0), Take(), _close(0), _WRITE, Take(), _close(1), Take(), _close(1)],
-            frozenset({"CloseBroken:repeat@0", "CloseBroken:repeat@1"}),
-        ),
-        (
-            [
-                _NOTE,
-                _LOG_ARM,
-                _WRITE,
-                _OWED,
-                _SWAP_ARM,
-                _NOTE2,
-                _WRITE2,
-                _close(2),
-                _OWED,
-                _close(2),
-            ],
-            frozenset(),
-        ),
-        (SHAPE_A, frozenset({"CloseBroken:repeat@1"})),
-        (
-            [_NOTE, _LOG_ARM, _WRITE, _SWAPS, _close(1), _SWAP_ARM, _SWAPS, _close(1)],
-            frozenset({"CloseBroken:repeat@1"}),
-        ),
-        (
-            [_NOTE, _LOG_ARM, _OWED, _WRITE, _SWAP_ARM, _close(1), _OWED, _close(1)],
-            frozenset({"CloseBroken:repeat@1"}),
-        ),
-        (
-            [_NOTE, _LOG_ARM, _WRITE, _OWED, _close(1), _SWAP_ARM, _NOTE2, _OWED, _close(1)],
-            frozenset({"CloseBroken:repeat@1"}),
-        ),
-        (
-            [_NOTE, _LOG_ARM, _OWED, _NOTE2, _WRITE, _SWAP_ARM, _close(1), _SWAPS, _close(1)],
-            frozenset({"CloseBroken:repeat@1"}),
-        ),
-        (
-            [_NOTE, _LOG_ARM, _OWED, _WRITE, _NOTE, _SWAP_ARM, _close(1), _SWAPS, _close(1)],
-            frozenset({"CloseBroken:repeat@1"}),
-        ),
-    ],
-    ids=[
-        "the-traced-rearm",
-        "the-same-with-a-shutdown-as-first-taker",
-        "two-takes-before-two-closes",
-        "two-counts",
-        "one-close",
-        "no-arm-between-the-takes",
-        "only-a-sink-changes-arm-between",
-        "a-writers-arm-before-the-first-take-excuses-nothing",
-        "a-close-with-no-take-is-not-excused-by-a-wider-window",
-        "two-counts-each-repeated",
-        "shape-b-a-log-entering-after-the-take-finds-the-sink-owed",
-        "shape-a-a-swap-arms-a-sink-a-shutdowns-take-closed",
-        "339-a-sink-changes-take-first",
-        "the-boundary-a-log-that-entered-before-the-take-writes-after-it",
-        "a-a-log-entering-between-the-takes-writes-only-after-the-second",
-        "b-the-boundary-beside-another-threads-entry",
-        "c-the-boundary-then-the-same-threads-next-entry",
-    ],
+    ("events", "expected"), UNOWED_REPEAT_RECORDS, ids=UNOWED_REPEAT_IDS
 )
 def test_the_unowed_repeat_rule(events: list[object], expected: frozenset[str]) -> None:
     """FR-003: two closes at one count need a writer's arm between their takes, or they are found.
@@ -1676,14 +1684,216 @@ def test_the_unowed_repeat_rule(events: list[object], expected: frozenset[str]) 
     assert _signatures(check_unowed_repeat, events) == expected
 
 
+EARLIEST_TAKE_RECORD: list[SinkEvent] = [
+    Take(),
+    _BY_WRITER,
+    Take(),
+    _close(1),
+    _close(1),
+    _close(1),
+    Take(),
+    _close(2),
+]
+"""The record :func:`test_each_close_discharges_the_earliest_take_left` pairs."""
+
+
 def test_each_close_discharges_the_earliest_take_left() -> None:
     """FR-003: takes pair with closes first in, first out, and a close with none left is ``None``.
 
-    Two takes can both precede their closes, which can enter in either order, so the latest take
-    would serve both; the earliest undischarged take is what each close owns.
+    The record is constructed: in the library a sink's next take waits for its close, because
+    every take site asks ``Runtime.held`` under ``_state._lock`` and a taken entry stays in flight
+    until its close's release discharges it, after ``sink.close()`` has entered. Two takes are
+    pending at once only where a take's entry is discharged with no close: a put-back, which
+    :func:`pair_takes` undoes; a release ``releasable`` refuses, a forked child's; and a detached
+    release whose closer thread never starts. The rule pairs each close with the earliest take
+    left, and in every record the soak makes today that take is also the latest (SPEC-110 FR-005).
     """
-    events = [Take(), _BY_WRITER, Take(), _close(1), _close(1), _close(1), Take(), _close(2)]
-    assert take_of_each_close(events) == [0, 2, None, 6]
+    assert take_of_each_close(EARLIEST_TAKE_RECORD) == [0, 2, None, 6]
+
+
+E1, E2, E3 = 101, 102, 103
+"""Three distinct in-flight entries a constructed record's takes and put-backs name."""
+
+UNPAIRED_RECORDS: dict[str, tuple[list[SinkEvent], int]] = {
+    "a-put-back-naming-no-take": ([_WRITE, Take(entry=E1), PutBack(entry=E2), _close(1)], 2),
+    "a-put-back-naming-a-discharged-take": (
+        [_WRITE, Take(entry=E1), _close(1), PutBack(entry=E1)],
+        3,
+    ),
+    "one-entry-on-two-pending-takes": (
+        [_WRITE, Take(entry=E1), Take(entry=E1), PutBack(entry=E1), _close(1)],
+        3,
+    ),
+}
+"""SPEC-110 FR-002: each put-back no single pending take is named by, with its index."""
+
+THIRD_CONSEQUENCE: list[SinkEvent] = [
+    _NOTE,
+    _LOG_ARM,
+    _WRITE,
+    Take(entry=E1),
+    PutBack(entry=E1),
+    _NOTE2,
+    _WRITE2,
+    Take(entry=E2),
+    _close(2),
+    _SWAP_ARM,
+    Take(entry=E3),
+    _close(2),
+]
+"""§12's third consequence: a take put back, a second log, then Shape A's pair at count 2."""
+
+
+@pytest.mark.parametrize(
+    ("events", "pairing", "signatures"),
+    [
+        (THIRD_CONSEQUENCE, Pairing([7, 10], [3], []), frozenset({"CloseBroken:repeat@2"})),
+        (THIRD_CONSEQUENCE[:9], Pairing([7], [3], []), frozenset()),
+        (
+            [
+                _NOTE,
+                _LOG_ARM,
+                _WRITE,
+                Take(entry=E1),
+                PutBack(entry=E1),
+                _LOG_ARM,
+                Take(entry=E2),
+                _close(1),
+            ],
+            Pairing([6], [3], []),
+            frozenset(),
+        ),
+        (
+            [Take(entry=E1), _BY_WRITER, Take(entry=E2), PutBack(entry=E2), _close(0)],
+            Pairing([0], [2], []),
+            frozenset(),
+        ),
+        (
+            [
+                _NOTE,
+                _LOG_ARM,
+                _WRITE,
+                Take(entry=E1),
+                _close(1),
+                _SWAP_ARM,
+                Take(entry=E2),
+                PutBack(entry=E2),
+                Take(entry=E3),
+                _close(1),
+            ],
+            Pairing([3, 8], [6], []),
+            frozenset({"CloseBroken:repeat@1"}),
+        ),
+        *(
+            (
+                events,
+                Pairing([1], [], [index]),
+                frozenset({f"CloseBroken:unpaired-put-back@{index}"}),
+            )
+            for events, index in UNPAIRED_RECORDS.values()
+        ),
+        (
+            [_NOTE, _LOG_ARM, _WRITE, Take(entry=E1), PutBack(entry=E1), Take(entry=E2), _close(1)],
+            Pairing([5], [3], []),
+            frozenset(),
+        ),
+    ],
+    ids=[
+        "the-third-consequence",
+        "the-first-consequence",
+        "a-re-arm-and-a-second-take-after-the-put-back",
+        "two-pending-the-later-put-back",
+        "a-put-back-between-shape-as-takes",
+        *UNPAIRED_RECORDS,
+        "a-put-back-whose-sink-a-later-take-closes",
+    ],
+)
+def test_a_put_back_undoes_the_take_it_names(
+    events: list[SinkEvent], pairing: Pairing, signatures: frozenset[str]
+) -> None:
+    """SPEC-110 FR-002, FR-004: a put-back removes the take whose entry it names, and no other.
+
+    The third consequence reads as a repeat once its put-back take is undone; the first pairs its
+    close with the take that closed it; a put-back between Shape A's takes excuses nothing; two
+    takes pending, the later put back, leaves the earlier to own the close, which only identity
+    gets right; and a put-back that names no pending take, a discharged one, or two at once is
+    ``unpaired-put-back``, which no row explains. Each case asserts the whole pairing and every
+    signature, and each mutant of the walk reddens the case named for it in SPEC-110's table.
+    """
+    found = pair_takes(events)
+    assert found == pairing, f"the pairing: {found}"
+    raised = _signatures(check_unowed_repeat, events)
+    assert raised == signatures, f"the signatures: {sorted(raised)}"
+
+
+def test_the_third_consequence_reads_as_the_record_without_its_put_back() -> None:
+    """SPEC-110 FR-002: with its put-back read, the third consequence is Shape A's repeat as is.
+
+    Removed with the take it undid and the second log's entry and write, the record gives the
+    same set: the put-back neither hides the repeat nor adds a finding of its own.
+    """
+    dropped = {3, 4, 5, 6}
+    without = [event for index, event in enumerate(THIRD_CONSEQUENCE) if index not in dropped]
+    assert _signatures(check_unowed_repeat, THIRD_CONSEQUENCE) == frozenset(
+        {"CloseBroken:repeat@2"}
+    )
+    assert _signatures(check_unowed_repeat, without) == _signatures(
+        check_unowed_repeat, THIRD_CONSEQUENCE
+    )
+
+
+OWNERS_AT_6430B618: dict[str, list[int | None]] = {
+    "the-traced-rearm": [1, 5],
+    "the-same-with-a-shutdown-as-first-taker": [2, 5],
+    "two-takes-before-two-closes": [1, 3],
+    "two-counts": [2, 5],
+    "one-close": [2],
+    "no-arm-between-the-takes": [2, 4],
+    "only-a-sink-changes-arm-between": [2, 5],
+    "a-writers-arm-before-the-first-take-excuses-nothing": [3, 5],
+    "a-close-with-no-take-is-not-excused-by-a-wider-window": [0, None, 6],
+    "two-counts-each-repeated": [0, 2, 5, 7],
+    "shape-b-a-log-entering-after-the-take-finds-the-sink-owed": [3, 8],
+    "shape-a-a-swap-arms-a-sink-a-shutdowns-take-closed": [3, 6],
+    "339-a-sink-changes-take-first": [3, 6],
+    "the-boundary-a-log-that-entered-before-the-take-writes-after-it": [2, 6],
+    "a-a-log-entering-between-the-takes-writes-only-after-the-second": [3, 7],
+    "b-the-boundary-beside-another-threads-entry": [2, 7],
+    "c-the-boundary-then-the-same-threads-next-entry": [2, 7],
+    "earliest-take": [0, 2, None, 6],
+    "shape-a": [3, 6],
+    "fenced": [3, 6],
+}
+"""``take_of_each_close`` over each record with no put-back, computed once at ``6430b618``."""
+
+_NO_PUT_BACK: dict[str, list[SinkEvent]] = {
+    **{
+        name: events
+        for name, (events, _) in zip(UNOWED_REPEAT_IDS, UNOWED_REPEAT_RECORDS, strict=True)
+    },
+    "earliest-take": EARLIEST_TAKE_RECORD,
+    "shape-a": SHAPE_A,
+    "fenced": FENCED,
+}
+
+
+def test_every_record_with_no_put_back_has_its_owners_written_in() -> None:
+    """SPEC-110 FR-002: the literals below cover exactly today's records, none missing or extra.
+
+    A case added to the unowed-repeat rule without a literal fails here by name, so the pairing
+    test cannot silently read fewer records than the rule does.
+    """
+    assert set(OWNERS_AT_6430B618) == set(_NO_PUT_BACK), set(OWNERS_AT_6430B618) ^ set(_NO_PUT_BACK)
+
+
+@pytest.mark.parametrize("name", sorted(OWNERS_AT_6430B618))
+def test_a_record_with_no_put_back_pairs_as_before(name: str) -> None:
+    """SPEC-110 FR-002: a record with no ``PutBack`` pairs exactly as it did before the walk.
+
+    The owners are the literal ``take_of_each_close`` gave at ``6430b618``, and nothing is undone
+    or unpaired.
+    """
+    assert pair_takes(_NO_PUT_BACK[name]) == Pairing(OWNERS_AT_6430B618[name], [], [])
 
 
 @pytest.mark.parametrize(

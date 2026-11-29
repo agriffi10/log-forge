@@ -1,7 +1,7 @@
 ---
 type: Decision
 title: "The model gates its close count only where one caller makes it exact, and soaks it under concurrency every night"
-description: "the model test gates a sink's close count (no close at the previous close's write count, no write after the last close returned) only in its sequential half, where one caller makes it exact; under four callers it is a soak `model-soak.yml` runs nightly on `main` and on a pull request changing it, and a failed or timed-out scheduled night stops the PR queue until its own filing is on `main`, nothing else stopping or clearing it; the soak excuses a repeat close only for a writer's arm, or a log that entered after the first take and wrote before the second, between the takes; a red item of a known shape, a small no-timeout overrun among them, is known while its §12 item is open and under its ceiling; a bad model switch stops the session. (SPEC-086, SPEC-099, SPEC-109)"
+description: "the model test gates a sink's close count (no repeat close at one write count, no write after the last close returned) only in its sequential half; under four callers it is a soak run nightly on `main` and on a pull request changing it, and a failed or timed-out scheduled night stops the PR queue until its own filing is on `main`, nothing else stopping or clearing it; the soak excuses a repeat close only for a writer's arm, or a log entering after the first take and writing before the second, between the takes, and a put-back undoes the take it names; a red item of a known shape, a small no-timeout overrun among them, is known while its §12 item is open and under its ceiling; a bad model switch stops the session. (SPEC-086, SPEC-099, SPEC-109, SPEC-110)"
 ---
 
 `tests/test_invariants_model.py` holds every call it makes to its own timeout plus `EPSILON` in
@@ -13,14 +13,14 @@ it is asserted after every step, as `check_repeat`, and after every `shutdown` a
 calls. The concurrent gating runs assert neither rule. Under `LOG_FOUNDRY_MODEL_SOAK=1` the same
 count runs over the concurrent half as `test_soak_the_close_count_under_concurrency`, which reads
 the library's own arms and takes through wrappers installed by name and judges by
-`check_unowed_repeat`. The four wrapped names are `_CloseRegistry.arm` and `.take`,
-`api._note_orphan_emit` and `_lifecycle._get_worker`.
+`check_unowed_repeat`. The five wrapped names are `_CloseRegistry.arm`, `.take` and
+`.put_back`, `api._note_orphan_emit` and `_lifecycle._get_worker`.
 
 **Since SPEC-099 the soak runs every night.** `.github/workflows/model-soak.yml` sets the switch
 every night on `main` at 09:37 UTC over a window of 5,000 seeds chosen by the run number, when
 dispatched, and on a pull request that changes the soak or anything it imports, so the soak gates
 that pull request. Its report holds a floor (exactly three soak items a seed, none skipped, every
-expected failure carrying the known property and text, the eight wiring items run and passed) and
+expected failure carrying the known property and text, the nine wiring items run and passed) and
 each known shape's nightly ceiling, because pytest's exit over fewer items, or none, is 0. A
 scheduled night whose attempt concluded `failure` or `timed_out` stops the PR queue
 (`scripts/pr-queue/PROTOCOL.md`): only a pull request that files that night, changing
@@ -56,6 +56,21 @@ else between the takes owes the second close. Every arm and take also records th
 that made it, read from the caller's frame, so a red night is filed from a record that says who
 armed and who took.
 
+**A put-back undoes the take it names (SPEC-110).** When a take's close is never handed to a
+closer, the library puts the sink back in its owed record, arming nothing. The soak records that
+as a `PutBack` naming, by `id()`, the in-flight entry its take returned, which every `Take`
+records as `entry` and the record keeps alive for the test, so one `id()` names one entry.
+`pair_takes` removes the take a put-back names, by identity and not by order, so the repeat rule
+pairs no close with a take that closed nothing. A put-back naming no pending take, or more than
+one, is `unpaired-put-back`, which no known row may explain: a wiring failure of the soak, or a
+close the take's owner did not make, such as a caller's wrapper closing its own member, which
+uses up the pending take before the library's correct put-back. No night meets the second today,
+because the concurrent forms hand the library plain recorders and no caller's wrapper. The
+late-write row reads the last take no put-back undid and explains nothing once a put-back follows
+it, because the library then still owes the sink a close and the orphan item's sink is owed
+nothing. A put-back excuses no repeat close: it returns a sink already owed, so it is neither a
+writer's arm nor a log's entry and write.
+
 **A known shape is reported as known (SPEC-099).** `tests/soak_known.py` holds a row per soak shape
 that an open item of `docs/architecture.md` §12 records, a sink-kind row with its predicate and an
 overrun row with none; a red soak item
@@ -88,10 +103,16 @@ the wiring items keep the bound strictly and can still flake under load, by his 
 **Why a writer's arm, and the earliest take.** A rule that excused any arm between the takes would
 excuse #339 itself, whose second close follows a sink change's arm. At `31dda162` that weaker rule
 failed 6 to 9 of the 48 default soak items and this one 28 to 30 (SPEC-086 *Evidence*). Each close
-is paired with the earliest take not yet discharged, because a sink change can hand its close to a
-closer thread that a `shutdown()`'s inline close overtakes. The latest take would then serve both
-closes and hide the writer's arm between them. A close with no take left is `untaken`, a wiring
-failure, and is never judged against a wider window.
+is paired with the earliest take not yet discharged. In the library a sink's next take waits for its
+close: every take site asks `held` under `_state._lock`, and a taken entry stays in flight until its
+close's release discharges it, after the close has entered. So two takes are pending at once only
+where a take's entry is discharged with no close, by one of three routes: a put-back, which the
+soak now undoes; a release `releasable` refuses, a forked child's; and a detached release whose
+closer thread never starts. An entry never discharged keeps `held` true for good, so it cannot
+precede a second take. The concurrent half makes neither of the last two, so in every record the
+soak makes the earliest and latest pending take are one take and the choice decides no verdict;
+earliest is kept, and latest-take pairing stays rejected. A close with no take left is `untaken`,
+a wiring failure, and is never judged against a wider window.
 
 **Why a bad switch stops the session.** Under the default `-n 12`, an import error in the model
 file fails that file alone while every other file runs. A mistyped soak would read as a few errors
@@ -110,7 +131,8 @@ dispatch cleared or dodged (SPEC-099's execution-frame review).
 non-writer's arm, or any write between the takes; a known row without an open item; a known row
 that explains Shape A's record; a ceiling in a clearing file; a gating assertion other than SPEC-109's small overrun excused as
 known; an overrun of a call with a timeout excused at all;
-a window drawn from the clock; a queue that reads the soak from `main`'s head, clears a night by a
+a window drawn from the clock; a put-back paired by order rather than by the entry it names, or
+read as an excuse; a queue that reads the soak from `main`'s head, clears a night by a
 time, a re-run or a later green night, or lets a dispatch's or a pull request's run block it; or a model switch that
 falls back on a value it cannot parse.
 
@@ -118,6 +140,16 @@ falls back on a value it cannot parse.
 
 ### 2026-11-29
 
+- **Refined** by SPEC-110: the soak wraps `_CloseRegistry.put_back` as a fifth name and records a
+  `PutBack` naming the entry its take returned; a put-back undoes that take by identity, an
+  unpaired one is a failure no row explains, and the late-write row explains nothing after
+  a trailing put-back. The wiring set holds nine items. The earliest-take rationale was corrected:
+  ~~a sink change can hand its close to a closer thread that a `shutdown()`'s inline close
+  overtakes~~ cannot happen, since a sink's next take waits for its close; the rule is unchanged.
+  The fence was rewritten to fit the register's byte cap: it drops "where one caller makes it
+  exact", which the title states, names the sequential repeat rule more briefly, no longer names
+  `model-soak.yml`, and says "a log entering … writing" for "a log that entered … wrote". Body
+  refined in place.
 - **Reversed in part** by SPEC-109, on Andrew's decision of 2026-11-27. ~~A gating assertion
   excused as known~~ was on the *Do NOT build* list without exception; now a small overrun of
   calls given no timeout, each at most 0.5 s past the bound, is the known shape
