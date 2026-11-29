@@ -65,13 +65,19 @@ nothing else changed, S1 is written after its last close and owed by nothing, so
 
 1. A withheld change arms nothing, on every verdict, as the no-worker branch already does.
 2. The worker arms the sink it is about to write when nothing owes it. Before each sink call on the
-   drain thread, `Worker._emit` calls `_lifecycle.rearm_if_released` on the very object it then
-   writes. That is the orphan path's arm on its owed miss (`_note_orphan_emit`), made on the
-   worker path, so both delivery paths now arm for their own write (invariant 6).
-3. `Worker.retarget` rebinds `_held` before `self.sink` in its reassign section, so the drain
-   thread never reads a sink it does not hold. That is why the worker's owed check and its write
-   cannot straddle a take. A take requires `not Runtime.held(sink)`, and `Worker.may_be_inside` is
-   true while the thread lives and the sink is in `_held`.
+   drain thread, `Worker._emit` calls `_lifecycle.rearm_if_released` on the very object that call
+   then writes. On the engine path it arms only a sink the engine will call, one that offers
+   `deliver`, since `_engine.run_delivery` returns `None` without calling a sink that does not.
+   That is the orphan path's arm on its owed miss (`_note_orphan_emit`), made on the worker path,
+   so both delivery paths now arm for their own write (invariant 6).
+3. `Worker.retarget` rebinds `_held` before `self.sink` in its reassign section, so after a
+   retarget that no other retarget overlaps, the drain thread never reads a sink it does not hold.
+   That is why the worker's owed check and its write cannot straddle a take. A take requires
+   `not Runtime.held(sink)`, and `Worker.may_be_inside` is true while the thread lives and the sink
+   is in `_held`. Two unserialized retargets, after `config.py`'s "proceeded alongside" line, can
+   still leave `self.sink` out of `_held` through the fence's prune of the displaced sink
+   (`worker.py:1998`). That case predates this spec, is announced as "may be closed twice", and is
+   not changed here.
 
 The other writers already arm for themselves: an orphan log on its owed miss, a worker built later
 at its build (`_get_worker`), and a factory sink by `rearm_if_released`. The exit drain is
@@ -132,9 +138,10 @@ not arm. The stopping calls are a `shutdown()` on another thread and the exit dr
   stronger.
 - **A new `KNOWN` row** in `tests/soak_known.py`, for this shape or any other.
 - **Invariant 5's exception for a change that starts after a `shutdown()` and retargets a worker
-  built during it**, which "may leave the sink that change installs open until a later
-  `shutdown()` or the exit closes it". It still holds where the stop does not take the sink, which
-  is the order with no log call, and it stays.
+  built during it**, which says the change may "leave the sink that change installs open until a
+  later `shutdown()` or the exit closes it" (in `docs/invariants.md` a struck clause sits between
+  "may" and "leave", so the quote starts at "leave"). It still holds where the stop does not take
+  the sink, which is the order with no log call, and it stays.
 - **`README.md`.** It says nothing about this behaviour and is not changed.
 
 ---
@@ -157,13 +164,20 @@ In `Worker.retarget`'s second `self._lock` section, the one that reads the retir
 reassigns, the `_held` rebind moves before the `self.sink` assignment, and the method's docstring
 says why. The drain thread reads `self.sink` with no lock. With the old order, it could read the
 new sink before `_held` held it, so a take could pass `Runtime.held` and close a sink the thread
-was about to write.
+was about to write. The claim is for a retarget no other retarget overlaps: an unserialized pair
+can still leave `self.sink` out of `_held` through the fence's prune of the displaced sink
+(`worker.py:1998`), which predates this spec, is announced by `config.py` as "may be closed
+twice", and is not changed here.
 
 `tests/test_worker_predicate_roster.py` keys each predicate by its text and occurrence, so its row
 for `not (op.withheld and outcome.verdict == 'declined')` becomes a second `not op.withheld` row,
 occurrence 1, with its reason. `_swap_sink`'s docstring currently says the owner arms the new sink
 "whether or not the worker adopted it" and that a declined sink is armed anyway. It is rewritten to
 say a withheld change arms nothing on any verdict, because every writer arms for itself.
+
+A test this FR watches red against a tree other than the branch is run as *Watching a test red
+against another tree*, under Implementation Phases, says: pytest's `pythonpath` otherwise runs the
+worktree's own `src/`.
 
 #### Acceptance Criteria:
 
@@ -197,10 +211,23 @@ say a withheld change arms nothing on any verdict, because every writer arms for
 
 #### Description:
 
-`Worker._emit` reads `self.sink` once into a local for the engine path and calls
-`_lifecycle.rearm_if_released` on that local, then passes it to `_engine.run_delivery`. On each
-1.x attempt it calls `rearm_if_released` on the sink it read for that attempt (`sink = self.sink`)
-before `sink.emit`. Those are the worker's only two sink calls, the ones
+`Worker._emit` reads `self.sink` once into a local for the engine path, arms that local with
+`_lifecycle.rearm_if_released` when the engine will call it, and passes it to
+`_engine.run_delivery`. On each 1.x attempt it calls `rearm_if_released` on the sink it read for
+that attempt (`sink = self.sink`) before `sink.emit`.
+
+**The engine-path arm is made only for a sink the engine will call.** `_engine.run_delivery`
+returns `None` without calling a sink that offers no `deliver` (`sinks/_engine.py:2078-2080`), and
+the 1.x loop then reads `self.sink` again. An arm made before that `None` arms an emit-only sink
+the engine never writes, and a reassign landing between the two reads leaves that sink armed and
+unwritten, so a later take closes it a second time at one count. A reviewer forced this with a
+zero-budget `configure(sink=S2)` whose retarget answers `unfenced`: S1 was closed twice at count 1
+in 5 of 5 runs with the arm unrestricted, and once in 5 of 5 with the engine-path arm made only
+when `_engine._probe(target) is not None`. The shape is the plan's to choose, a gate on the probe
+in `_emit` or the arm moved into `run_delivery` after its `_probe`. The requirement is that no arm
+on the engine path precedes a `None` return.
+
+Those are the worker's only two sink calls, the ones
 `tests/test_soak_known.py`'s write-site roster names. When the record owes the sink, the check is
 one unlocked dict lookup per call. The lock is taken only on a miss. The drain thread already takes
 `_state._lock` there for a `_FactorySink`, whose `_hand` calls `rearm_if_released(self)` on the
@@ -246,16 +273,27 @@ the held retarget answers `unfenced`. The claim ordering is no longer the safety
 test is dropped rather than rewritten for `unfenced`. FR-001's `_held` test holds the order that
 the argument now rests on.
 
+A test this FR watches red against a tree other than the branch is run as *Watching a test red
+against another tree*, under Implementation Phases, says: pytest's `pythonpath` otherwise runs the
+worktree's own `src/`.
+
 #### Acceptance Criteria:
 
 - [ ] A forced test derived from `probe_built_after_first_take.py` builds W after a no-worker
       stop's first take and retargets it to S1 by a change that take marked withheld. W writes S1,
       and S1's last close entered after that write, with S1 not owed after the exit drain's take
       (invariants 2, 5 and 6).
-- [ ] The test runs over an emit-only S1 and over an S1 offering `deliver`. With the
-      `rearm_if_released` call removed from the 1.x attempt only, the emit-only case fails because
-      S1 was written after its last close. With it removed from the engine path only, the
-      `deliver` case fails for the same reason. The build watches each once (invariant 6).
+- [ ] The test runs over an emit-only S1 and over an S1 offering `deliver`, each against the tree
+      whose engine-path arm is restricted as this FR requires. With the `rearm_if_released` call
+      removed from the 1.x attempt only, the emit-only case fails because S1 was written after its
+      last close. With it removed from the engine path only, the `deliver` case fails for the same
+      reason. The build watches each once (invariant 6). Without the restriction, removing the 1.x
+      arm is an equivalent mutant, since the engine-path arm already arms an emit-only sink.
+- [ ] A forced test derived from the reviewer's `a1_engine_arm_straddle.py` holds the worker inside
+      `run_delivery` for an emit-only S1 after the residual order, and a zero-budget
+      `configure(sink=S2)` then reassigns the worker to S2 with an `unfenced` retarget. S1 is closed
+      once, at count 1, and the test is watched red once against a tree whose engine-path arm is
+      unrestricted, where S1 is closed twice at count 1 (invariants 5 and 6).
 - [ ] A forced test derived from `probe_sequential.py` reaches the same result, and both forced
       tests are watched red once against a tree with FR-001's two changes and without this FR's
       arm (invariants 5 and 6).
@@ -319,6 +357,10 @@ under a lead still in `### Open` is caught by the Shape A check, which is what
 `test_no_known_row_explains_shape_a` exists for. Changing `tests/soak_known.py` runs the model soak
 on the pull request (`.github/workflows/model-soak.yml`), which is wanted here, since the worker's
 arm adds an arm to the soak's records.
+
+A test this FR watches red against a tree other than the branch is run as *Watching a test red
+against another tree*, under Implementation Phases, says: pytest's `pythonpath` otherwise runs the
+worktree's own `src/`.
 
 #### Acceptance Criteria:
 
@@ -430,7 +472,7 @@ orphan log made while the `shutdown()` was taking the sink.
 
 No configuration key, environment variable or setting is added. The release constraint the first
 draft carried, that nothing changing `src/` is pushed before 1.3.0 is tagged, is met: `v1.3.0` is
-on the remote at `a804042`.
+on the remote. `a804042` is its annotated tag object, which points at the commit `d7edb005`.
 
 ## Data Model
 
@@ -457,9 +499,11 @@ if not same:
     self.sink = new_sink
     self._sink_generation += 1
 
-# src/log_foundry/worker.py, Worker._emit
+# src/log_foundry/worker.py, Worker._emit (one shape; the plan may instead move the arm into
+# _engine.run_delivery after its _probe)
 target = self.sink
-_lifecycle.rearm_if_released(target)
+if _engine._probe(target) is not None:   # arm only a sink the engine will call
+    _lifecycle.rearm_if_released(target)
 delivery = _engine.run_delivery(target, batch, ...)
 ...
 sink = self.sink                     # each 1.x attempt
@@ -489,6 +533,15 @@ docs/release-notes/v1.3.1.md                     # FR-004: new
 
 ## Implementation Phases
 
+**Watching a test red against another tree.** Several criteria ask for a test to be watched red
+against a tree that is not the branch: `src/` at `d307e376`, the tree with FR-001 and without the
+worker's arm, the tree with the engine-path arm unrestricted, and a tree with one arm removed.
+`pyproject.toml` sets pytest's `pythonpath = ["src"]`, which goes ahead of `PYTHONPATH`, so
+`PYTHONPATH=<copy>/src poetry run pytest` runs the worktree's own `src/` and every such watch reads
+green, vacuously. Run it from a whole-repo copy carrying the modified `src/`, or pass
+`-o pythonpath=` with `PYTHONPATH` pointing at the modified `src/`, and confirm which tree ran
+(`log_foundry.__file__`). The probes are plain scripts run with `PYTHONPATH`, and are not affected.
+
 ### Phase 1: The library change, its tests and its probes (FR-001, FR-002, the probes of FR-003)
 
 - Bring the three probes in, with their exit codes, and run each 10 times in each order against
@@ -498,8 +551,9 @@ docs/release-notes/v1.3.1.md                     # FR-004: new
 - Change the condition and the `_held` order. Write the `_held` test and watch it red with the
   order swapped back. Then write the blocker tests and watch them red on this tree, which has
   FR-001 and not yet the worker's arm.
-- Add the worker's two arms. Watch each twin case red with its site's call removed, and write the
-  residual test and watch it red against `d307e376`.
+- Add the worker's two arms, the engine-path one only for a sink the engine will call. Watch each
+  twin case red with its site's call removed, write the straddle test and watch it red with the
+  engine-path arm unrestricted, and write the residual test and watch it red against `d307e376`.
 - Replace the roster row and the races disposition, rewrite the docstrings, write the after-close
   writer tests, rewrite and rename the first-window test, and run the probes 10 times each against
   the built `src/`.
@@ -533,8 +587,10 @@ docs/release-notes/v1.3.1.md                     # FR-004: new
     closed its installed sink twice in 10 of 10 forced runs and 0 of 10 controls.
   - Against `git archive v1.2.0`: the retarget probe closed S1 twice forced and once in control.
   - With the one-line withhold applied: 0 of 10 forced and 0 of 10 control for both.
-  - Five runs each, over the four trees `main`, withhold only, keyed and revised (FR-001 and
-    FR-002's three parts):
+  - Five runs each, over the four trees `main`, withhold only, keyed and revised. Here "revised"
+    is the coordinating session's prototype of the three parts, with an engine-path arm that is
+    not restricted to a sink the engine will call. It is not the tree this spec specifies, and it
+    did not close every residual variant (see the next bullet):
 
     | Probe | `main` | withhold only | keyed | revised |
     |---|---|---|---|---|
@@ -544,8 +600,14 @@ docs/release-notes/v1.3.1.md                     # FR-004: new
     | `probe_built_after_first_take.py` | 0 | 5 of 5 written after the last close | 0 | 0 |
     | `probe_residual_no_write.py` | 5 of 5 double close at count 1 | 0 | 5 of 5 double close | 0 |
 
-  - The full suite against the revised tree failed only the three tests this spec rewrites, plus
-    three soak-tooling tests that fail in a copy without git history and pass in a checkout.
+  - The second spec review's `a1_engine_arm_straddle.py`, the residual order with the worker held
+    inside `run_delivery` for an emit-only S1 while a zero-budget `configure(sink=S2)` reassigns it
+    `unfenced`, closed S1 twice at count 1 in 5 of 5 runs on that revised prototype and on `main`
+    (through the change's kept arm), and once in 5 of 5 on a tree whose engine-path arm is made
+    only when `_engine._probe(target) is not None`. On the prototype, removing the 1.x arm was an
+    equivalent mutant for both emit-only probes; with the restriction both halves discriminate.
+  - The full suite against the revised prototype failed only the three tests this spec rewrites,
+    plus three soak-tooling tests that fail in a copy without git history and pass in a checkout.
   - A retarget held inside its reassign section while a stop waited at `claim_stop` answered
     `unfenced`, with the unconfirmed-drain line written.
 - **Measured by this spec's author**, on macOS with Python 3.13.1, a fresh process per run, with
@@ -573,3 +635,11 @@ docs/release-notes/v1.3.1.md                     # FR-004: new
   criteria are re-read against `main`, which already names the run and the diagnosis, and the
   release constraint is recorded as met. Andrew's acceptance of the orphan sliver was given before
   this revision, which does not change that case.
+- **2026-11-29, revised after the second spec review** (adversarial execution, nothing blocking).
+  The engine-path arm is made only for a sink the engine will call, since an arm before
+  `run_delivery`'s `None` left an emit-only sink armed and unwritten across a reassign; a straddle
+  test is added, and FR-002's twin-removal criterion is run against the restricted tree, where it
+  discriminates. The spec now says how to watch a test red against another tree, given pytest's
+  `pythonpath`. The `_held` claim is scoped to a retarget no other overlaps, the tag is cited with
+  its commit, the invariant 5 quote starts where it is verbatim, and the Evidence table says which
+  tree "revised" was.
