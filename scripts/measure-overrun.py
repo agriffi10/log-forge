@@ -39,7 +39,7 @@ for m, *_ in over:
 print("calls over 0.3 s histogram (<= edge):", dict(sorted(calls_hist.items())))
 print("budgets of calls over 0.3 s:", collections.Counter(b for _, _, b, *_ in over))
 print("names of calls over 0.3 s:", collections.Counter(n for _, n, *_ in over))
-per_item = collections.Counter(name for *_, name, _ in over if _ > 0.8)
+pass
 if loads:
     loads.sort()
     print(f"load 1-min: min {loads[0]} median {loads[len(loads)//2]} max {loads[-1]}")
