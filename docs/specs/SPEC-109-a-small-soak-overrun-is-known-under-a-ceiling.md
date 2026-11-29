@@ -3,7 +3,7 @@ type: Spec
 id: SPEC-109
 title: "A Small Timing Overrun in the Nightly Soak Is a Known Shape Under a Nightly Ceiling, and the 1.0 s Bound Is Unchanged"
 description: "Lets a nightly soak item whose only gating failure is a call given no timeout returning at most half a second past the model test's one-second bound end as a known shape filed under the open timing item of architecture.md section 12, counted against a nightly ceiling of 2, so that an isolated starved call no longer stops the PR queue while a surge of them, a larger overrun or an overrun of a call with a timeout still does, and leaves the 1.0 s bound itself unchanged everywhere."
-spec_status: Draft
+spec_status: In Progress
 depends_on: [SPEC-099]
 ---
 
