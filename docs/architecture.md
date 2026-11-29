@@ -1786,20 +1786,45 @@ an item leaves this list when a spec closes it, not because the arc names it.
   closed, which the record cannot tell apart; it was not diagnosed further, and 600 repeats of
   seed 386 alone met it on neither tree. The runner's first two scheduled nights and one
   dispatch, 45,000 items, did not meet it. A scheduled night that does goes red, as designed.
-  **Met on the runner since** (read from the run's log for the 1.3.0 release preparation, and
-  not diagnosed): run 46081483295, a dispatch of `Model soak` on `main` at `da282e8b` on
+  **Met on the runner since** (the record read from the run's log for the 1.3.0 release
+  preparation): run 46081483295, a dispatch of `Model soak` on `main` at `da282e8b` on
   2026-11-27, failed one item, `[http-seed53526]`, of the 15,008 tests its pytest summary counts,
-  with `CloseBroken:repeat@4` on one sink: a writer's arm (`arm(writer:_note_orphan_emit)`), four
-  writes and a take by `_close_owed` before the first close, then a second take by
-  `_close_owed`, with no arm recorded between the two takes, and a second close at the same
-  count 2.2 ms after the first, on another runner thread, with nothing after the last close.
-  The gap between the closes is of the size the no-load records show, but this record carries
-  no `_swap_sink` arm at all, where each of those three has one between its two takes, so
-  nothing here says it is the same defect. It was a dispatch, and the queue reads only
-  scheduled nights, so no filing was owed.
+  with `CloseBroken:repeat@4` on one sink. Before the first close the record lists a writer's
+  arm (`arm(writer:_note_orphan_emit)`), four writes, a take by `_close_owed` and then an
+  `arm(change:_swap_sink)`; before the second, a take by `_close_owed` and nothing else. The
+  second close is at the same count, 2.2 ms after the first, on another runner thread, and
+  nothing follows the last close. That is the no-load records' shape, a first take by
+  `_close_owed` with only a `_swap_sink` arm between the two takes, at their size of gap. It
+  was a dispatch, and the queue reads only scheduled nights, so no filing was owed.
   **What the no-load record is owed** is a diagnosis that tells the two apart: 4 ms between the
   closes does not look like a stop's wait running out, so the closure above may not be the one
   it needs.
+  **That diagnosis was made on 2026-11-28: the no-load record is a second window of this
+  item's record, with a different cause, and it is not a regression of the swap item SPEC-097
+  closed.** No stop's wait runs out. A `shutdown()` enters while no worker is live and no sink
+  change is in flight, so it waits on none; a span on another thread builds a worker during
+  it; and a `configure(sink=S)` that starts after that shutdown entered retargets that worker.
+  The shutdown's last `_close_owed` take takes S, marks the change withheld
+  (`_lifecycle.py:5274`; this line and the next are at `a03c1fa9`) and closes S. The change
+  then arms S anyway, since its retarget answered `fenced` and the withhold applies only to a
+  `declined` retarget (`_lifecycle.py:6740`,
+  `if not (op.withheld and outcome.verdict == "declined")`). The next `shutdown()`, or the
+  exit, closes S again at the same write count. The two closes are in sequence, with nothing
+  written between them. **Measured** by the coordinating session on 2026-11-28 with a probe
+  that holds the three calls at those points, `forced_shape_a_retarget.py`, against `src/` at
+  `da282e8b` and against a `git archive` of `v1.2.0`: forced, the newly configured sink is
+  closed twice at one write count on both trees, and with the probe's `control` order, in
+  which the change decides before the shutdown's last take, once on both. Re-run for the 1.3.0
+  release preparation on macOS under Python 3.13.1, five times in each order against `src/`
+  at `a03c1fa9`, which is `da282e8b`'s unchanged, and against `v1.2.0`'s: every forced run
+  closed that sink twice, at write counts `[2, 2]`, with the retarget answering `fenced` and
+  no stderr line written, and every control run closed it once. In the order the probe
+  forces, a log made outside any span also writes S before the fence; the diagnosis
+  describes a sub-path with no such log, which was not run here. So the window is in
+  1.2.0. **The probe and the diagnosis are not in the repository yet**: they arrive
+  with the spec that fixes this, which also says whether the closure named above, written for
+  the first window, serves both. Until then `tests/soak_known.py` still says the two cannot
+  be told apart, and a scheduled night that meets this record still goes red.
 - **A signal handler that interrupts `_FactorySink`'s claim read inside `yielding()` and calls
   `shutdown()` still deadlocks** (SPEC-097's build; invariants 1 and 3; read from the code, not
   reproduced). `flush()`, `shutdown()` and a sink-changing `configure()` wrap their wait in
@@ -2345,19 +2370,32 @@ an item leaves this list when a spec closes it, not because the arc names it.
   asserts what the ruling says of every injected client, which SPEC-107 deliberately did not build
   because it would have ruled on sinks that spec did not change.
   **The README names the two since the 1.3.0 release preparation** (2026-11-29, Andrew's
-  decision; no sink changed). Its *Ownership* sentence now ends "an injected one is left open
-  for you to manage, with two exceptions: `AzureEventHubsSink` closes a `producer=` you passed
-  in, and `NATSSink` closes a `client=` you passed in, without flushing or draining it first,
-  when the sink is closed", and the 1.3.0 notes say the same under *Known gaps* and in SPEC-107's
-  entry. So the README no longer contradicts the code, and this item's lead describes it as it
-  was filed. For that sentence the other sinks were read, at `a03c1fa9`, from each sink's `close`
+  decision; no sink changed). Its *Ownership* rule for an injected resource now reads "An
+  injected one is left open for you to manage, with two exceptions: `AzureEventHubsSink` closes
+  a `producer=` you passed in, and `NATSSink` closes a `client=` you passed in, without flushing
+  or draining it first, when the sink is closed", and the 1.3.0 notes say the same under
+  *Known gaps* and in SPEC-107's entry. So the README no longer contradicts the code, and this
+  item's lead describes it as it was filed. For that sentence the other sinks were read, at
+  `a03c1fa9`, from each sink's `close`
   and release bodies and a search of `src/log_foundry/sinks/` for a call that closes, stops,
   disconnects or releases what the sink was handed, and not run: `ClickHouseSink`,
   `MongoDBSink`, `PostgresSink`, `SQLiteSink`, the Redis pair and `RabbitMQSink` close it only
   under an ownership flag, the two SQL sinks committing on it first; the AWS sinks,
   `GooglePubSubSink`, `HTTPSink` with the sinks built on it, and `LoggingSink` close nothing
   they were handed; and `KafkaSink`, `SentrySink` and the stream sinks flush what they were
-  handed and do not close it. **The ruling is still open**: whether these two sinks should
+  handed and do not close it. **The sentence's first half was too broad as well, and the same
+  preparation qualified it.** It said a resource the sink opens itself is closed on
+  `shutdown()`, and six sinks build a client they never close; it now excepts them: "except
+  that the four AWS sinks and `GooglePubSubSink` never close the client they build, and
+  `KafkaSink` flushes the producer it builds without closing it". Read at `a03c1fa9`, not run:
+  each builds its client in `__init__` when none is passed (`sinks/sqs.py:211`, `sns.py:200`,
+  `kinesis.py:96`, `firehose.py:93`, `pubsub.py:173`, `kafka.py:332`); the four AWS `close`
+  methods have no body but a docstring, `GooglePubSubSink.close` waits for its unconfirmed
+  publishes and `KafkaSink.close` flushes the producer; none of the six has a base class or a
+  finalizer, and none of the six modules holds a `.close()`, `.stop()` or `.shutdown(` call.
+  `SentrySink` is not named there because it builds no client: it imports `sentry_sdk` and
+  flushes it, and `HTTPSink` holds no connection between requests. **The
+  ruling is still open**: whether these two sinks should
   leave an injected client open, as `RabbitMQSink` now does, has not been decided, and this
   item stays open for it and for the roster.
 

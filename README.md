@@ -642,10 +642,11 @@ A few conventions hold across every sink below:
   beside an injected `client=`, `producer=` or `connection=`, is a `ValueError` at construction,
   since nothing would read it; `SQLiteSink`'s required `database` is the one exception.
   The tables show the destination-defining arguments only; sinks that retry also take `max_retries`.
-- **Ownership.** A resource the sink opens itself is closed on `shutdown()`; an injected one is left
-  open for you to manage, with two exceptions: `AzureEventHubsSink` closes a `producer=` you passed
-  in, and `NATSSink` closes a `client=` you passed in, without flushing or draining it first, when
-  the sink is closed.
+- **Ownership.** A resource the sink opens itself is closed on `shutdown()`, except that the four
+  AWS sinks and `GooglePubSubSink` never close the client they build, and `KafkaSink` flushes the
+  producer it builds without closing it. An injected one is left open for you to manage, with two
+  exceptions: `AzureEventHubsSink` closes a `producer=` you passed in, and `NATSSink` closes a
+  `client=` you passed in, without flushing or draining it first, when the sink is closed.
 - **Forking.** A forked child repairs the library automatically — it rebuilds the worker so it keeps
   delivering, re-initialises every lock (without which the child's *first* log call can deadlock),
   and re-opens any file it inherited, leaving unwritten whatever the parent still had pending, so
