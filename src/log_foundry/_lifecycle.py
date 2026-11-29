@@ -1596,9 +1596,10 @@ class Runtime:
         :func:`_close_owed` deliberately does **not** decide its take by this: there a retired
         worker's thread being *alive* is exactly what must make the take decline, since an
         expired shutdown leaves it possibly still inside that sink's ``emit``. That is
-        :meth:`held`, not liveness. It does ask this once, after the take is decided, only to
-        record :attr:`_Operation.withheld_saw` (SPEC-108 FR-001): whether the worker a withheld
-        change retargets had already retired, and so can never write the taken sink again.
+        :meth:`held`, not liveness. It does ask this once per take section, after the take is
+        decided, only to record :attr:`_Operation.withheld_saw` (SPEC-108 FR-001) on every
+        change that section marks: whether the worker a withheld change retargets had already
+        retired, and so can never write the taken sink again.
 
         Takes no lock. :func:`_swap_sink` and :func:`_close_owed` ask it under ``_lock``;
         :func:`_flush_live_sink` asks it under no lock at all, which is sound because it consumes
@@ -5294,11 +5295,12 @@ def _close_owed(op: _Operation | None = None, *, bystander_wait: bool = True) ->
             if operation.detach or (worker is not None and worker.holds_unfenced(sink)):
                 rule = _Rule.GRACED
             entries.append((sink, _state._closes.take(sink, rule)))
+        saw = worker if _state.live_worker() is None else None
         for swap in tuple(_state._swaps_running):
             installing = swap.installing
             if installing is not None and any(installing is sink for sink in taken):
                 swap.withheld = True
-                swap.withheld_saw = worker if _state.live_worker() is None else None
+                swap.withheld_saw = saw
         keep = _Keep({}, list(_state._closes.owed.values()), {})
         for sink in taken:
             keep.took(sink)
@@ -6511,10 +6513,10 @@ def _swap_sink(new_sink: Sink, timeout: float | None = DEFAULT_SWAP_TIMEOUT) -> 
 
     With **no** worker there is no drain to fence, and ``new_sink`` is armed **only when something
     was owed**, and not when a stop's take withheld it, unless this section cedes a kept sink into
-    its graph (SPEC-097 FR-001, SPEC-108 FR-001). A ``configure(A)`` then ``configure(B)`` with nothing ever written must arm
-    nothing, which is FR-002's arming rule: a configured sink nothing wrote to is never owed a
-    close. On the worker branch it is a worker's *adoption* that arms a sink, and there is no
-    adoption here.
+    its graph (SPEC-097 FR-001, SPEC-108 FR-001). A ``configure(A)`` then ``configure(B)`` with
+    nothing ever written must arm nothing, which is FR-002's arming rule: a configured sink
+    nothing wrote to is never owed a close. On the worker branch it is a worker's *adoption* that
+    arms a sink, and there is no adoption here.
 
     Every discharge from the record and the registration that replaces it happen in **one**
     critical section under ``_state._lock``, so a preempted orphan emit cannot re-arm a sink this
@@ -6545,12 +6547,13 @@ def _swap_sink(new_sink: Sink, timeout: float | None = DEFAULT_SWAP_TIMEOUT) -> 
 
     **It is correct for one swap at a time, and its one caller holds ``config._sink_lock``** so
     that two are never interleaved. The decision after the retarget — arm the new sink (unless a
-    stop's take withheld it), release the one displaced — is taken on what this call's retarget saw, and a second swap retargeting
-    in between makes that stale: the worker went A to C and then C to B, B's swap closed C as the
-    sink it displaced, and C's swap then re-armed C, which the exit closed again with nothing
-    written in between (measured in 10 of 50 runs at ``641dfc86``, and 0 of 100 with the lock).
-    The stale-sink loop above is the second route: B's swap found A, displaced and no longer
-    held, still owed and released it, and C's swap then released A as the sink it displaced.
+    stop's take withheld it), release the one displaced — is taken on what this call's retarget
+    saw, and a second swap retargeting in between makes that stale: the worker went A to C and
+    then C to B, B's swap closed C as the sink it displaced, and C's swap then re-armed C, which
+    the exit closed again with nothing written in between (measured in 10 of 50 runs at
+    ``641dfc86``, and 0 of 100 with the lock). The stale-sink loop above is the second route: B's
+    swap found A, displaced and no longer held, still owed and released it, and C's swap then
+    released A as the sink it displaced.
     Re-checking that decision here was rejected: an unfenced second swap leaves its displaced sink
     for a later ``shutdown()``, so a first swap that skipped arming a sink no longer current would
     leave that sink owed by nobody, and each further guard of that kind answers one interleaving.

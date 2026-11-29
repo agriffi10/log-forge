@@ -1523,7 +1523,7 @@ def test_every_published_change_drops_its_sink_once_its_configure_returns(
     assert not _lifecycle._state._swaps_running
 
 
-# -- SPEC-108: a sink change a shutdown withheld arms nothing where the shutdown saw its worker retired
+# -- SPEC-108: a withheld sink change arms nothing where the shutdown saw its worker retired
 
 
 NEGATIVE_WAIT = 1.0
@@ -1699,7 +1699,9 @@ class _Choreo:
 
         self.mp.setattr(_lifecycle, "_close_owed", close_owed)
 
-    def record_retargets(self, *, park_before: str | None = None, park_after: str | None = None) -> None:
+    def record_retargets(
+        self, *, park_before: str | None = None, park_after: str | None = None
+    ) -> None:
         real = Worker.retarget
 
         def retarget(self_: Worker, new_sink: Any, deadline: float | None = None) -> Any:
@@ -1750,7 +1752,10 @@ def _force_retarget(
     outside a span, ``spec108_forced_same_sink.py``): C is held after its config write, a traced
     call builds W on S1 itself, and C, released, is held at the offer its same-sink retarget
     makes. Then the stop decides first (A retires and stops W, takes S1 seeing W retired, closes
-    it) or the change does (``change_first``, the control).
+    it) or the change does (``change_first``, the control). S1's closes are read at the decide
+    point, as the change is released into its decision: that premise is what orders the stop's
+    last take before the decision, since ``withheld`` alone also holds when the take lands just
+    after a decision the change has made while still in ``_swaps_running``.
 
     Returns:
       S0, S1 and the premises the run recorded.
@@ -1764,6 +1769,7 @@ def _force_retarget(
     in_retarget = threading.local()
     fence_queued = threading.Event()
     owed_at_return: list[bool] = []
+    closed_at_decide: list[int] = []
     real_retarget, real_offer = Worker.retarget, _lifecycle.offer_once
     real_put, real_stop, real_swap = Worker._put_marker, Worker.stop, _lifecycle._swap_sink
 
@@ -1776,6 +1782,7 @@ def _force_retarget(
         if threading.current_thread().name == "change-C":
             choreo.verdicts.append(("change-C", outcome.verdict, outcome.previous))
             choreo.park("decide")
+            closed_at_decide.append(len(s1.at_close))
         return outcome
 
     def offer_once(sink: Any, *rest: Any) -> Any:
@@ -1841,7 +1848,6 @@ def _force_retarget(
     else:
         choreo.go("stop-entry")
         _finish(stop_a)
-        closed_by_stop = list(s1.at_close)
         choreo.arrive("decide", "change-C's retarget never returned")
         choreo.go("decide")
         _finish(change_c)
@@ -1853,9 +1859,8 @@ def _force_retarget(
         "withheld": getattr(op, "withheld", None),
         "the take saw the worker retired": choreo.saw("change-C") is worker,
         "owed when configure() returned": owed_at_return,
+        "S1's closes when the change went on to decide": closed_at_decide,
     }
-    if not change_first:
-        premises["the stop closed S1 before the change decided"] = len(closed_by_stop) == 1
     return s0, s1, premises
 
 
@@ -1876,9 +1881,8 @@ def _retarget_test(monkeypatch: pytest.MonkeyPatch, *, change_first: bool, same_
         "withheld": not change_first,
         "the take saw the worker retired": not change_first,
         "owed when configure() returned": [change_first],
+        "S1's closes when the change went on to decide": [0 if change_first else 1],
     }
-    if not change_first:
-        expected["the stop closed S1 before the change decided"] = True
     assert premises == expected, premises
 
 
@@ -1938,9 +1942,9 @@ def test_a_withheld_change_that_cedes_still_arms_the_holder(
     choreo = _Choreo(monkeypatch)
     k = _Watched("K")
     w = _Wrap("W", k, forward=forward)
+    stale_gate = _ParkStaleOrphan(monkeypatch, w)
     try:
         log_foundry.configure(service="spec108", sink=w)
-        stale_gate = _ParkStaleOrphan(monkeypatch, w)
         stale = _named(lambda: log_foundry.info("stale"), "stale")
         assert stale_gate.parked.wait(GATE_WAIT), "the stale log never reached its owed check"
         log_foundry.configure(service="spec108", sink=k)
@@ -1998,15 +2002,15 @@ def test_a_withheld_no_worker_change_that_cedes_arms_the_holder(
     at once and the held log arms and writes W. A no-worker stop A is held at its entry; the change
     C to W publishes and is held before its config write; A's first take closes W and marks C. A log
     with no span arms and writes K; A returns; C, released with no worker, finds K owed and kept by
-    W's graph, so K is in ``joining``. ``6430b618`` cedes K and arms nothing, leaving K written after
-    its last close and owed by nothing; SPEC-108 arms W because its section cedes.
+    W's graph, so K is in ``joining``. ``6430b618`` cedes K and arms nothing, leaving K written
+    after its last close and owed by nothing; SPEC-108 arms W because its section cedes.
     """
     choreo = _Choreo(monkeypatch)
     k = _Watched("K")
     w = _Wrap("W", k, forward=forward)
+    stale_gate = _ParkStaleOrphan(monkeypatch, w)
     try:
         log_foundry.configure(service="spec108", sink=w)
-        stale_gate = _ParkStaleOrphan(monkeypatch, w)
         stale = _named(lambda: log_foundry.info("stale"), "stale")
         assert stale_gate.parked.wait(GATE_WAIT), "the stale log never reached its owed check"
         log_foundry.configure(service="spec108", sink=k)
@@ -2143,7 +2147,9 @@ def test_a_log_with_no_span_after_a_withheld_change_arms_the_sink_it_writes(
     """
     choreo = _Choreo(monkeypatch)
     try:
-        _s0, s1, premises = _force_retarget(monkeypatch, choreo, change_first=False, same_sink=False)
+        _s0, s1, premises = _force_retarget(
+            monkeypatch, choreo, change_first=False, same_sink=False
+        )
         log_foundry.info("after")
         owed_after_the_log = _lifecycle.owes_close(s1)
         _lifecycle._close_owed()
@@ -2222,7 +2228,7 @@ def _withheld_reassign_after_first_take(
     stop_timeout: float = 5.0,
     on_stop_return: threading.Event | None = None,
 ) -> tuple[threading.Thread, dict[str, object]]:
-    """The late-worker order: a worker built after a no-worker stop's first take is retarget to S1.
+    """The late-worker order: a worker built after a no-worker stop's first take is retargeted to S1.
 
     ``probe_built_after_first_take.py`` (default) or ``probe_sequential.py`` (``sequential``):
     S1 is written and owed while the config names S0; a no-worker stop A is held at its entry; the

@@ -18,7 +18,10 @@ Written for SPEC-108 from the investigation's ``forced_shape_a_retarget.py`` (th
 Run: PYTHONPATH=src python spec108_forced_retarget.py [control]
 
 Exit: 2 when a premise fails (checked first, and every premise holds on ``main`` and on SPEC-108's
-tree alike, so a broken choreography cannot read as a defect); then 3 when S1 is written after its
+tree alike, so a broken choreography cannot read as a defect). One premise orders the stop's last
+take before the change's decision: S1's closes, read as the change is released into its decision,
+are one forced and none in ``control``. ``withheld`` alone cannot order it, since a take that lands
+just after a decision the change made while still in ``_swaps_running`` marks it too; then 3 when S1 is written after its
 last close, or written and never closed; then 1 when S1 is closed twice at one write count; else 0.
 """
 
@@ -82,6 +85,8 @@ snapshot: list[int] = []
 verdicts: list[tuple[str, object]] = []
 published: list[object] = []
 owed_at_return: list[bool] = []
+closed_at_decide: list[int] = []
+watched: list[Sink] = []
 
 real_await = _lifecycle._await_swap_decisions
 real_offer = _lifecycle.offer_once
@@ -131,6 +136,7 @@ def retarget(self, new_sink, deadline=None):  # type: ignore[no-untyped-def]
     verdicts.append((outcome.verdict, outcome.previous))
     c_returned.set()
     c_decide_go.wait(WAIT * 3)
+    closed_at_decide.append(len(watched[0].closes))
     return outcome
 
 
@@ -187,7 +193,6 @@ def choreography(s0: Sink, s1: Sink) -> None:
     else:
         a_go.set()
         stop_a.join(WAIT)
-        need(s1.closes, "stop-A did not close S1 before change-C decided")
         need(c_returned.wait(WAIT), "change-C's retarget never returned")
         c_decide_go.set()
         change_c.join(WAIT)
@@ -198,6 +203,7 @@ def choreography(s0: Sink, s1: Sink) -> None:
 def main() -> int:
     s0, s1 = Sink("S0"), Sink("S1")
     s1.gate = gate
+    watched.append(s1)
     try:
         choreography(s0, s1)
     except Premise as exc:
@@ -214,6 +220,7 @@ def main() -> int:
     print(f"mode={'control' if CONTROL else 'forced'} snapshot={snapshot} verdicts={verdicts}")
     print(f"withheld={withheld} withheld_saw is W: {saw is worker} (n/a before SPEC-108: {saw == 'n/a'})")
     print(f"owes_close(S1) when configure() returned: {owed_at_return}")
+    print(f"S1's closes as change-C went on to decide: {closed_at_decide}")
     print(f"S0 closes {s0.closes} writes {s0.writes}")
     print(f"S1 closes {s1.closes} writes {s1.writes} writers {s1.writers}")
     premises = [
@@ -221,6 +228,7 @@ def main() -> int:
         len(verdicts) == 1 and verdicts[0][0] == "fenced" and verdicts[0][1] is s0,
         withheld is (not CONTROL),
         saw == "n/a" or CONTROL or saw is worker,
+        closed_at_decide == [0 if CONTROL else 1],
     ]
     if not all(premises):
         print(f"RESULT: PREMISE FAILED: {premises}")
