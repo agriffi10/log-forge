@@ -241,6 +241,45 @@ def test_a_refused_raise_is_rejected_unmarked_and_always_written(
     ]
 
 
+_REFUSED_THEN_RETRIED = _raising(
+    ([0], ValueError("no"), False, {**_PLAIN, "reached": False}),
+    ([1], TimeoutError("t"), True, {**_PLAIN, "reached": False}),
+)
+"""A first round that refuses event 0's raise and leaves event 1 for a later round."""
+
+
+@pytest.mark.parametrize(
+    ("later", "second", "failed", "lines"),
+    [
+        (_accept, A, False, ["log-foundry: lost 1 event(s); X, 1 attempt(s), ValueError"]),
+        (
+            _raising(([0], TimeoutError("t"), True, {**_PLAIN, "reached": False})),
+            R,
+            True,
+            [
+                "log-foundry: lost 1 event(s); X, 1 attempt(s), ValueError",
+                "log-foundry: lost 1 event(s); X, 2 attempt(s), TimeoutError",
+            ],
+        ),
+    ],
+    ids=["the-run-settles", "the-run-fails"],
+)
+def test_a_refused_raise_is_written_by_a_round_that_is_not_the_last(
+    later: Any, second: Outcome, failed: bool, lines: list[str], capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A refused raise's line is ``ALWAYS``: a later round that ends the run cannot drop it.
+
+    A single-round run cannot tell ``ALWAYS`` from ``LAST``, since its one round is the last. Here
+    the refusal is settled in the first of two rounds, and the second round either lands the rest
+    or raises again, so a refused line held back for the last round is never written.
+    """
+    sink = Scripted(_REFUSED_THEN_RETRIED, later)
+    delivery = _run(sink, 2)
+    assert sink.fates == [(J, R), (second,)], "the premise: the refusal was in the first round"
+    assert (delivery.attempts, delivery.rejected, delivery.failed) == (2, 1, failed)
+    assert capsys.readouterr().err.splitlines() == lines
+
+
 @pytest.mark.parametrize(
     ("error", "reached", "mark", "marked"),
     [
@@ -324,6 +363,26 @@ def test_two_types_are_two_lines_and_one_type_is_one(capsys: pytest.CaptureFixtu
     assert capsys.readouterr().err.splitlines() == [
         "log-foundry: lost 1 event(s); X, 2 attempt(s), TimeoutError",
         "log-foundry: lost 2 event(s); X, 2 attempt(s), TimeoutError, borrowed",
+    ]
+
+
+def test_one_type_with_two_kinds_is_two_lines(capsys: pytest.CaptureFixture[str]) -> None:
+    """The group follows ``kind``, not the type: two errnos of one ``OSError`` stay two lines.
+
+    The socket transport names an ``OSError`` with its errno, so one round can lose events to two
+    raises of one type that its lines must keep apart, each with its own kind and count.
+    """
+    quiet = {**_PLAIN, "reached": False}
+    sink = Scripted(
+        _raising(
+            ([0], OSError(5, "io"), True, {**quiet, "kind": "OSError errno=5"}),
+            ([1, 2], OSError(28, "space"), True, {**quiet, "kind": "OSError errno=28"}),
+        )
+    )
+    _run(sink, 3)
+    assert capsys.readouterr().err.splitlines() == [
+        "log-foundry: lost 1 event(s); X, 2 attempt(s), OSError errno=5",
+        "log-foundry: lost 2 event(s); X, 2 attempt(s), OSError errno=28",
     ]
 
 

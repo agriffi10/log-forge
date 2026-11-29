@@ -16,8 +16,10 @@ that lost its shape and an exemption that no longer applies are findings too, an
 matches nothing cannot pass.
 
 **What the roster does not see.** It reads one spelling of each shape. A function that chooses
-between the two rules with an ``if``/``else`` statement, or that settles a raise with no ``Lost``
-as ``HTTPSink._exchange`` does, is not found. That every site still behaves as it did is held by
+between the two rules with an ``if``/``else`` statement, that settles a raise with no ``Lost``
+as ``HTTPSink._exchange`` does, or that takes its rule from a helper holding the conditional in
+another function (``when=self._when(retryable)``) is not found: each function is read alone, and
+the rule is not widened to follow a call. That every site still behaves as it did is held by
 ``tests/test_settlement_differential.py``, not here.
 
 Six smaller checks beside the two rules hold the spec's "only inside" and "no site still"
@@ -296,12 +298,13 @@ def count_findings(sources: dict[str, str], home: str = HOME_UNADJUDICATED) -> l
 
     The count may sit only in ``home``. ``resends_unknown`` may be asked elsewhere in the
     package, as ``MongoDBSink`` and ``NATSSink`` ask it for lines of their own, but not by
-    another function of ``_rounds`` and not by ``HTTPSink._unadjudicated``, which hand the
-    question to ``home``.
+    another function of ``home``'s module and not by a site of :data:`HANDOVERS`, which hand the
+    question to ``home``. The module is read from ``home`` rather than spelt here, so renaming
+    ``_rounds.py`` and its constants keeps the check over the renamed module.
 
     Args:
       sources: Source text keyed by module.
-      home: The one function allowed the count.
+      home: The one function allowed the count, named ``module.function``.
 
     Returns:
       One line per finding, sorted.
@@ -309,6 +312,7 @@ def count_findings(sources: dict[str, str], home: str = HOME_UNADJUDICATED) -> l
     Raises:
       SyntaxError: If a source does not parse.
     """
+    module = home.rsplit(".", 1)[0] + "."
     found: list[str] = []
     counting = False
     for name, fn in functions(sources):
@@ -320,7 +324,7 @@ def count_findings(sources: dict[str, str], home: str = HOME_UNADJUDICATED) -> l
                     f"{name} counts dropped_unadjudicated itself; only lose_unadjudicated "
                     "(sinks/_rounds.py) may"
                 )
-        handed_over = name.startswith("_rounds.") or name == "http.HTTPSink._unadjudicated"
+        handed_over = name.startswith(module) or name in HANDOVERS
         if handed_over and name != home and asks_the_run(fn):
             found.append(f"{name} asks resends_unknown itself; lose_unadjudicated asks the run")
     if not counting:
@@ -390,6 +394,15 @@ def _is_diag_lost(node: ast.expr) -> bool:
 
 def handover_findings(sources: dict[str, str], sites: dict[str, int] | None = None) -> list[str]:
     """Names every ``lose_unadjudicated`` call off its sites or not handed a ``_diag.lost`` lambda.
+
+    **A new caller is refused on purpose, even one that calls the helper correctly.** This is
+    the opposite of ``settle_raised``, whose :data:`SITES` are checked one way only, so a new
+    sink may call it with no row. The difference is chosen, not overlooked. SPEC-106 FR-002 names
+    exactly four places that count an unadjudicated reply, and every call of
+    ``lose_unadjudicated`` moves ``dropped_unadjudicated``, the sub-count a caller reads to learn
+    how many events may have landed unadjudicated. A sink that starts counting on it changes what
+    that counter means for the sink, so the change has to add its row to :data:`HANDOVERS` where
+    a reviewer sees it, rather than pass silently because it used the right helper.
 
     Args:
       sources: Source text keyed by module.
@@ -474,10 +487,55 @@ def spelling_findings(sources: dict[str, str], home: str = HOME_STILL_FAILING) -
     return sorted(found)
 
 
+def _passes_the_helper(line: ast.expr | None, unit: str) -> bool:
+    """Whether ``line`` is ``still_failing_line(<unit>, name)``, by position or keyword.
+
+    The call is read by its function's name, bare or through a module, and by what it binds to
+    each of the helper's two parameters, so ``still_failing_line(unit="message", name=name)`` is
+    the same call as ``still_failing_line("message", name)``. A third argument, another keyword,
+    or a parameter bound twice or not at all is not the helper's call. A starred argument needs no
+    check of its own: it binds a parameter to something that is neither the unit's literal nor
+    the bare ``name``, or it is a third argument, or a keyword then binds its parameter twice.
+
+    Args:
+      line: The ``line=`` value an ``add`` call passes, or ``None`` when it passes none.
+      unit: The unit word the site must pass.
+
+    Returns:
+      Whether the call binds ``unit`` to that word and ``name`` to the bare name ``name``.
+
+    Raises:
+      None.
+    """
+    if not isinstance(line, ast.Call):
+        return False
+    func = line.func
+    called = func.id if isinstance(func, ast.Name) else getattr(func, "attr", None)
+    if called != "still_failing_line":
+        return False
+    if len(line.args) > 2:
+        return False
+    bound: dict[str, ast.expr] = dict(zip(("unit", "name"), line.args, strict=False))
+    for word in line.keywords:
+        if word.arg not in ("unit", "name") or word.arg in bound:
+            return False
+        bound[word.arg] = word.value
+    given_unit, given_name = bound.get("unit"), bound.get("name")
+    return (
+        isinstance(given_unit, ast.Constant)
+        and given_unit.value == unit
+        and isinstance(given_name, ast.Name)
+        and given_name.id == "name"
+    )
+
+
 def still_failing_site_findings(
     sources: dict[str, str], sites: dict[str, str] | None = None
 ) -> list[str]:
     """Names each still-failing site that no longer passes the helper to its ``entry`` group.
+
+    The helper's call is compared by what it binds (:func:`_passes_the_helper`), never by its
+    text, so a site that spells the same call with keywords is not refused.
 
     Args:
       sources: Source text keyed by module.
@@ -497,16 +555,17 @@ def still_failing_site_findings(
             found.append(f"{site} is listed as a still-failing site and no longer exists")
             continue
         passed = [
-            {word.arg: ast.unparse(word.value) for word in call.keywords}
+            {word.arg: word.value for word in call.keywords}
             for name, attribute, call in _calls(by_name[site])
             if name == "add" and attribute
         ]
         wanted = f"still_failing_line('{unit}', name)"
         if not any(
-            words.get("when") == "When.LAST"
-            and words.get("key") == "'entry'"
-            and words.get("line") == wanted
+            ast.unparse(words["when"]) == "When.LAST"
+            and ast.unparse(words["key"]) == "'entry'"
+            and _passes_the_helper(words.get("line"), unit)
             for words in passed
+            if "when" in words and "key" in words
         ):
             found.append(
                 f"{site} no longer adds its entry group with when=When.LAST, key='entry' and "
@@ -960,6 +1019,21 @@ def test_a_count_or_a_question_off_its_home_is_named(
     assert count_findings(sources) == findings
 
 
+def test_a_renamed_home_module_keeps_its_functions_under_the_question_check() -> None:
+    """Renaming ``_rounds.py`` moves the check with it: the module is read from the home's name.
+
+    The home and a ``settle_keyed`` that asks the run itself are planted in ``_settle``, as a
+    rename of the module and its constants would leave them, and the question is still named.
+    """
+    sources = {
+        "_settle": _HOMES + "\n\ndef settle_keyed(owner, context):\n"
+        "    return context.resends_unknown(owner)\n"
+    }
+    assert count_findings(sources, home="_settle.lose_unadjudicated") == [
+        _ASKS.replace("m.Sink._round", "_settle.settle_keyed")
+    ]
+
+
 def _unadjudicated_home(body: str) -> dict[str, str]:
     """A ``_rounds`` whose ``lose_unadjudicated`` has ``body``, given at no indent."""
     lines = "".join(f"    {line}\n" for line in body.strip("\n").splitlines())
@@ -1189,8 +1263,86 @@ _NO_LONGER = (
             _settle("return None").replace("def settle", "def settle_all"),
             ["m.settle is listed as a still-failing site and no longer exists"],
         ),
+        (
+            _settle(
+                'lost.add(retrying, when=When.LAST, key="entry", '
+                'line=still_failing_line(unit="message", name=name))'
+            ),
+            [],
+        ),
+        (
+            _settle(
+                'lost.add(retrying, when=When.LAST, key="entry", '
+                'line=still_failing_line(name=name, unit="message"))'
+            ),
+            [],
+        ),
+        (
+            _settle(
+                'lost.add(retrying, when=When.LAST, key="entry", '
+                'line=_rounds.still_failing_line("message", name=name))'
+            ),
+            [],
+        ),
+        (
+            _settle(
+                'lost.add(retrying, when=When.LAST, key="entry", '
+                'line=still_failing_line(unit="record", name=name))'
+            ),
+            [_NO_LONGER],
+        ),
+        (
+            _settle(
+                'lost.add(retrying, when=When.LAST, key="entry", '
+                'line=still_failing_line("message", name=label))'
+            ),
+            [_NO_LONGER],
+        ),
+        (
+            _settle(
+                'lost.add(retrying, when=When.LAST, key="entry", '
+                'line=still_failing_line("record", name, unit="message"))'
+            ),
+            [_NO_LONGER],
+        ),
+        (
+            _settle(
+                'lost.add(retrying, when=When.LAST, key="entry", '
+                'line=still_failing_line("message", name, extra))'
+            ),
+            [_NO_LONGER],
+        ),
+        (
+            _settle(
+                'lost.add(retrying, when=When.LAST, key="entry", '
+                'line=still_failing_line("message", name, sep=","))'
+            ),
+            [_NO_LONGER],
+        ),
+        (
+            _settle(
+                'lost.add(retrying, when=When.LAST, key="entry", line=raised_line("message", name))'
+            ),
+            [_NO_LONGER],
+        ),
     ],
-    ids=["clean", "another-rule", "another-key", "another-unit", "an-inline-lambda", "renamed"],
+    ids=[
+        "clean",
+        "another-rule",
+        "another-key",
+        "another-unit",
+        "an-inline-lambda",
+        "renamed",
+        "clean-by-keyword",
+        "clean-by-keyword-reordered",
+        "clean-mixed-as-attribute",
+        "another-unit-by-keyword",
+        "another-name-by-keyword",
+        "the-unit-bound-twice",
+        "a-third-argument",
+        "another-keyword",
+        "another-helper",
+    ],
 )
 def test_a_still_failing_site_that_stopped_passing_the_helper_is_named(
     source: str, findings: list[str]
