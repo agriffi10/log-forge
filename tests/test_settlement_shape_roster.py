@@ -698,6 +698,14 @@ lost.add(c, when=When.ALWAYS if r else When.SETTLED, key=kind, line=raised_line(
     "a-conditional-between-another-enums-members": """
 lost.add(c, when=Rule.LAST if r else Rule.ALWAYS, key=kind, line=raised_line("row", "X", kind))
 """,
+    "a-conditional-between-another-modules-enum": """
+lost.add(
+    c,
+    when=_engine.Rule.LAST if r else _engine.Rule.ALWAYS,
+    key=kind,
+    line=raised_line("row", "X", kind),
+)
+""",
     "docstring-naming-the-shape": '''
 """Adds ``when=When.LAST if retryable else When.ALWAYS`` with ``raised_line(...)``.
 
@@ -1096,11 +1104,15 @@ _SPELT = (
             [],
         ),
         (
+            {"_rounds": _HOMES, "m": 'LINE = "still failing after"\n'},
+            [_SPELT.replace("m.Sink._round", "m, at module level,")],
+        ),
+        (
             {
                 "_rounds": _HOMES,
-                "m": 'LINE = "still failing after"\n"""Quotes still failing after."""\n',
+                "m": 'LINE = "abandoned"\n"""Quotes ``still failing after``, as 1.x wrote it."""\n',
             },
-            [_SPELT.replace("m.Sink._round", "m, at module level,")],
+            [],
         ),
         (
             {"_rounds": _HOMES.replace("still failing after", "failing still, after")},
@@ -1112,7 +1124,8 @@ _SPELT = (
         "an-f-string-in-a-sink",
         "a-plain-string-in-a-sink",
         "a-docstring-with-the-words",
-        "a-module-constant-and-its-attribute-docstring",
+        "a-module-constant",
+        "an-attribute-docstring-with-the-words",
         "a-home-that-lost-the-words",
     ],
 )

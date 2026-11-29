@@ -249,6 +249,8 @@ def test_a_refused_raise_is_rejected_unmarked_and_always_written(
         (TimeoutError("t"), False, True, False),
         (TimeoutError("t"), None, True, True),
         (ConnectionRefusedError(61, "refused"), None, True, False),
+        (TimeoutError("t"), "omitted", True, True),
+        (ConnectionRefusedError(61, "refused"), "omitted", True, False),
         (TimeoutError("t"), True, False, False),
         (TimeoutError("t"), None, False, False),
         (TimeoutError("t"), False, False, False),
@@ -259,6 +261,8 @@ def test_a_refused_raise_is_rejected_unmarked_and_always_written(
         "reached-false",
         "reached-none-asks-a-landing-class",
         "reached-none-asks-a-refusing-class",
+        "reached-omitted-asks-a-landing-class",
+        "reached-omitted-asks-a-refusing-class",
         "mark-false-over-reached-true",
         "mark-false-over-reached-none",
         "mark-false-over-reached-false",
@@ -266,14 +270,20 @@ def test_a_refused_raise_is_rejected_unmarked_and_always_written(
 )
 def test_the_mark_follows_reached_and_mark(
     error: Exception,
-    reached: bool | None,
+    reached: bool | str | None,
     mark: bool,
     marked: bool,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A retryable raise is marked as ``reached`` says, by its class for ``None``, never unmarked."""
+    """A retryable raise is marked as ``reached`` says, by its class for ``None``, never unmarked.
+
+    ``"omitted"`` leaves ``reached`` out of the call, so the helper's own default answers: a
+    site added later that says nothing must get the class's answer, not a mark by omission.
+    """
     marks = _spy_marks(monkeypatch)
-    kwargs = {**_PLAIN, "reached": reached, "mark": mark}
+    kwargs = {**_PLAIN, "mark": mark}
+    if reached != "omitted":
+        kwargs["reached"] = reached
     delivery = _run(Scripted(_raising(([0, 1], error, True, kwargs))), 2)
     assert delivery.attempts == 2, "the premise: a second round offered the events again"
     assert marks == ([[0, 1], [0, 1]] if marked else [])
