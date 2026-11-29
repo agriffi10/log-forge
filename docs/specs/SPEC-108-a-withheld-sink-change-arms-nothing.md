@@ -546,8 +546,8 @@ The completion ritual (`docs/process/completion-ritual.md`) records the rest.
 is rewritten in place:
 
 - its fence says that a withheld change arms nothing when its marking take saw the worker it
-  retargets or the retarget declined, and that it arms when the take saw no worker or its section
-  cedes;
+  retargets retired or the retarget declined, and that it arms when the take did not see the worker
+  retired or its section cedes;
 - Part 3 says so, with the Overview's argument and Andrew's two answers of 2026-11-29;
 - *Not covered* drops the expired-wait `fenced` double close, and adds the residual, the cede cost
   and the four-guard window, the last named as the reason the universal withhold was not taken;
@@ -575,8 +575,8 @@ is kept.
 **`docs/architecture.md` §12: narrowed, not resolved.** The item *A `fenced` retarget whose stop's
 wait ran out re-arms the sink the stop closed…* stays under `### Open`, rewritten in place to the
 residual and the cede cost. Its new lead is: **A sink change a shutdown withheld still arms the
-sink it installs where the marking take saw no worker or its section cedes a kept sink, so that
-sink can be closed a second time at the same write count.**
+sink it installs where the marking take did not see the worker retired or its section cedes a kept
+sink, so that sink can be closed a second time at the same write count.**
 
 This spec decides to keep an open item rather than move it to `### Resolved`, for three reasons:
 

@@ -693,8 +693,8 @@ OLD_FENCED_LEAD = (
 
 FENCED_LEAD = (
     "A sink change a shutdown withheld still arms the sink it installs where the marking take "
-    "saw no worker or its section cedes a kept sink, so that sink can be closed a second time "
-    "at the same write count"
+    "did not see the worker retired or its section cedes a kept sink, so that sink can be closed "
+    "a second time at the same write count"
 )
 """The narrowed item's lead (SPEC-108): its residual and its cede cost record Shape A's shape."""
 

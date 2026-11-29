@@ -15,9 +15,9 @@ removes its row in the same change. A row is added only by the pull request that
 ``_close_owed``'s with only ``_swap_sink`` arms between the takes is one of three things since
 SPEC-108. It is a regression of the swap item SPEC-097 closed, or of SPEC-108's keyed withhold;
 or it is the narrowed open item, *A sink change a shutdown withheld still arms the sink it
-installs where the marking take saw no worker or its section cedes a kept sink…*, whose residual
-and cede cost both record exactly that shape. The record does not carry whether the marking take
-saw the worker retired, so it cannot tell these apart, and each stays red
+installs where the marking take did not see the worker retired or its section cedes a kept
+sink…*, whose residual and cede cost both record exactly that shape. The record does not carry
+whether the marking take saw the worker retired, so it cannot tell these apart, and each stays red
 (``tests/test_soak_known.py``'s ``test_no_known_row_explains_shape_a``).
 
 The late-write predicate rests on one fact about the library: every write on a caller's thread

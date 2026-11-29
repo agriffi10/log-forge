@@ -1526,8 +1526,8 @@ The first take is ``_close_owed``'s, the only arm between the two takes is ``_sw
 the log that wrote entered before the first take. Red under FR-001's rule, and no known row may
 ever explain it (``tests/test_soak_known.py``). Since SPEC-108 a record of this shape is a
 regression of SPEC-097's swap item or of SPEC-108, or the narrowed open item: a withheld change
-whose marking take saw no worker, or whose section cedes, still arms the sink it installs, and
-both of those record exactly this shape. The record cannot tell them apart.
+whose marking take did not see the worker retired, or whose section cedes, still arms the sink it
+installs, and both of those record exactly this shape. The record cannot tell them apart.
 """
 
 FENCED: list[SinkEvent] = [

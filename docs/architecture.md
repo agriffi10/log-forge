@@ -1772,9 +1772,10 @@ an item leaves this list when a spec closes it, not because the arc names it.
   child-rebuild spec, which deletes them against the adversarial cells and rewrites in place, and
   dated, every decision that `grep -l "_await_swap_decisions\|_take_declines\|_shutdown_running\|_late_worker\|_sink_holder" docs/decisions/*/*.md`
   returns over what it deletes.
-- **A sink change a shutdown withheld still arms the sink it installs where the marking take saw
-  no worker or its section cedes a kept sink, so that sink can be closed a second time at the same
-  write count** (narrowed by SPEC-108; invariant 5, inside its two recorded exceptions for this).
+- **A sink change a shutdown withheld still arms the sink it installs where the marking take did
+  not see the worker retired or its section cedes a kept sink, so that sink can be closed a second
+  time at the same write count** (narrowed by SPEC-108; invariant 5, inside its two recorded
+  exceptions for this).
   SPEC-108 keys the withhold. A change a stop's `_close_owed` take marked arms nothing where that
   take saw the worker the change retargets already retired (`_Operation.withheld_saw`), or where the
   retarget declined. It still arms in two cases, and each can close the sink a second time, in
@@ -3571,8 +3572,8 @@ an item leaves this list when a spec closes it, not because the arc names it.
   ~~A `fenced` retarget reached through an expired wait still closes the installed sink twice; that
   is the open item *A `fenced` retarget whose stop's wait ran out…*.~~ → SPEC-108 closed that
   window. What remains of that item is the narrowed open item *A sink change a shutdown withheld
-  still arms the sink it installs where the marking take saw no worker or its section cedes a kept
-  sink…*.
+  still arms the sink it installs where the marking take did not see the worker retired or its
+  section cedes a kept sink…*.
 - ~~**`flush()` called on the drain thread waits on itself**~~ (SPEC-068 spec review; invariant 3;
   corrected in place by SPEC-085). A sink's `emit` that calls `flush()` waits on the thread it
   runs on: measured at `a0f44b5f`, `flush(timeout=2.0)` takes 2.00 s, `flush(timeout=None)` does
