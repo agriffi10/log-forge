@@ -20,7 +20,7 @@ from log_foundry.sinks._extras import import_extra
 from log_foundry.sinks._guard import ClosedGuard, GuardMode
 from log_foundry.sinks._refusal import final_refusal
 from log_foundry.sinks._retry import floor_count, require_timeout
-from log_foundry.sinks._rounds import Called, Lost, mark_may_have_landed, mark_sent, raised_line
+from log_foundry.sinks._rounds import Called, Lost, mark_sent, settle_raised
 from log_foundry.sinks.verdict import Outcome, SinkCounters, Verdict
 
 if TYPE_CHECKING:
@@ -402,13 +402,16 @@ class RabbitMQSink:
                     fates[position] = Outcome.UNKNOWN
                     unknown.append(kind)
                     continue
-                fates[position] = Outcome.RETRYABLE if called.retryable else Outcome.REJECTED
-                mark_may_have_landed([position], called.error, called.retryable, called.reached)
-                lost.add(
+                settle_raised(
+                    lost,
+                    [position],
                     [batch[position]],
-                    when=When.LAST if called.retryable else When.ALWAYS,
-                    key=kind,
-                    line=raised_line("message", "RabbitMQSink", kind),
+                    fates,
+                    called.error,
+                    called.retryable,
+                    unit="message",
+                    name="RabbitMQSink",
+                    reached=called.reached,
                 )
             lost.register()
             if unknown:

@@ -23,7 +23,7 @@ from log_foundry.sinks._extras import import_extra
 from log_foundry.sinks._guard import ClosedGuard, GuardMode
 from log_foundry.sinks._refusal import final_refusal
 from log_foundry.sinks._retry import floor_count, require_positive
-from log_foundry.sinks._rounds import Called, Lost, mark_may_have_landed, mark_sent, raised_line
+from log_foundry.sinks._rounds import Called, Lost, mark_sent, settle_raised
 from log_foundry.sinks.base import SinkDeliveryError
 from log_foundry.sinks.verdict import Outcome, SinkCounters, Verdict
 
@@ -460,29 +460,31 @@ class PostgresSink:
                 )
                 return Verdict.uniform(Outcome.REJECTED, len(batch))
             if called.error is None:
-                outcome = Outcome.ACCEPTED
+                for position in positions:
+                    fates[position] = Outcome.ACCEPTED
             else:
-                outcome = Outcome.RETRYABLE if called.retryable else Outcome.REJECTED
-                mark_may_have_landed(positions, called.error, called.retryable, called.reached)
                 suffix = (
                     ", borrowed connection is broken and this sink may not reopen it"
                     if not self._owns_connection and self._is_broken()
                     else ""
                 )
-                kind = _diag.type_name(called.error)
                 whole = unencodable_in_run(self)
                 context.count(self.log_foundry_counters, "failed_events", whole, when=When.FAILED)
                 lost = Lost(self)
-                lost.add(
+                settle_raised(
+                    lost,
+                    positions,
                     carried,
-                    when=When.LAST if called.retryable else When.ALWAYS,
-                    key=kind + suffix,
-                    line=raised_line("event", "PostgresSink", kind, suffix),
+                    fates,
+                    called.error,
+                    called.retryable,
+                    unit="event",
+                    name="PostgresSink",
+                    reached=called.reached,
+                    suffix=suffix,
                     whole=whole,
                 )
                 lost.register()
-            for position in positions:
-                fates[position] = outcome
         return Verdict(outcomes=tuple(fates))
 
     def _insert_round(self, rows: list[tuple[object, ...]]) -> Called[int]:

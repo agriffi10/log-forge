@@ -817,6 +817,9 @@ def test_the_engine_reads_httpsinks_own_max_retries_and_stop_signal() -> None:
 def _unadjudicated_writers(sources: dict[str, str]) -> list[str]:
     """Every place in the family's modules that counts or stores ``dropped_unadjudicated``.
 
+    A call of ``lose_unadjudicated``, the one function that makes the count (SPEC-106 FR-002),
+    is read as a count too, bare or as ``_rounds.lose_unadjudicated``.
+
     Args:
       sources: Module text by stem.
 
@@ -846,7 +849,14 @@ def _unadjudicated_writers(sources: dict[str, str]) -> list[str]:
                         and node.attr == "dropped_unadjudicated"
                         and isinstance(node.ctx, ast.Store)
                     )
-                    if counts or stores:
+                    hands_over = isinstance(node, ast.Call) and (
+                        (isinstance(node.func, ast.Name) and node.func.id == "lose_unadjudicated")
+                        or (
+                            isinstance(node.func, ast.Attribute)
+                            and node.func.attr == "lose_unadjudicated"
+                        )
+                    )
+                    if counts or stores or hands_over:
                         found.append(f"{stem}.{cls.name}.{fn.name}")
     return sorted(set(found))
 
@@ -865,8 +875,10 @@ def test_only_unadjudicated_counts_dropped_unadjudicated() -> None:
     [
         '        run_context().count(self, "dropped_unadjudicated", 1, when=When.ALWAYS)\n',
         "        self.dropped_unadjudicated += 1\n",
+        "        lose_unadjudicated(self, 1, lambda: None)\n",
+        "        _rounds.lose_unadjudicated(self, 1, lambda: None)\n",
     ],
-    ids=["count", "store"],
+    ids=["count", "store", "helper", "helper-attribute"],
 )
 def test_the_unadjudicated_roster_names_a_planted_writer(planted: str) -> None:
     sources = _family_modules()

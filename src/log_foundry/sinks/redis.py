@@ -15,7 +15,7 @@ from log_foundry.sinks._extras import import_extra
 from log_foundry.sinks._guard import ClosedGuard, GuardMode
 from log_foundry.sinks._refusal import final_refusal
 from log_foundry.sinks._retry import floor_count, require_positive
-from log_foundry.sinks._rounds import Lost, mark_may_have_landed, mark_sent, raised_line
+from log_foundry.sinks._rounds import Lost, mark_sent, settle_raised
 from log_foundry.sinks.verdict import Outcome, SinkCounters, Verdict
 
 if TYPE_CHECKING:
@@ -291,24 +291,25 @@ class _RedisSink:
                 pipe.execute()
             except Exception as err:
                 retryable = is_retryable(self._retryable_error, err)
-                kind = _diag.type_name(err)
                 whole = unencodable_in_run(self)
                 context.count(self.log_foundry_counters, "failed_events", whole, when=When.FAILED)
                 lost = Lost(self)
-                lost.add(
+                settle_raised(
+                    lost,
+                    positions,
                     carried,
-                    when=When.LAST if retryable else When.ALWAYS,
-                    key=kind,
-                    line=raised_line("event", _diag.type_name(self), kind),
+                    fates,
+                    err,
+                    retryable,
+                    unit="event",
+                    name=_diag.type_name(self),
+                    reached=True,
                     whole=whole,
                 )
                 lost.register()
-                outcome = Outcome.RETRYABLE if retryable else Outcome.REJECTED
-                mark_may_have_landed(positions, err, retryable, reached=True)
             else:
-                outcome = Outcome.ACCEPTED
-            for position in positions:
-                fates[position] = outcome
+                for position in positions:
+                    fates[position] = Outcome.ACCEPTED
             return Verdict(outcomes=tuple(fates))
 
     def _retryable_error(self, err: Exception) -> bool:

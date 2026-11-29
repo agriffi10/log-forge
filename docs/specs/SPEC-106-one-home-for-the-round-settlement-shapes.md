@@ -3,7 +3,7 @@ type: Spec
 id: SPEC-106
 title: "One Home for the Round Settlement Shapes"
 description: "Gives the three settlements the shipped sinks write by hand in their rounds (a batch call that raised, a reply nobody could adjudicate, and an entry still failing) one function each in the rounds module, for the library's maintainers, with no line, counter, verdict or resend mark a caller can observe changed."
-spec_status: Draft
+spec_status: Completed
 depends_on: [SPEC-073, SPEC-074, SPEC-093, SPEC-095]
 arc: one-home-per-shape
 arc_order: 1
@@ -36,7 +36,7 @@ a test whose expected values were recorded before any code moved proves it.
 - A test that calls the three helpers directly, for the cases no shipped sink reaches (FR-001 to
   FR-003).
 - A roster with a fixture corpus that refuses either hand-written shape outside its home (FR-004).
-- A differential test, recorded from `35b2f55d` before any source file changes, and the existing
+- A differential test, recorded from `a03c1fa9` before any source file changes, and the existing
   suite passing with one named roster restated (FR-005).
 
 ### Out of Scope
@@ -83,14 +83,14 @@ a test whose expected values were recorded before any code moved proves it.
 
 #### Description:
 
-At `35b2f55d` nine sites settle a raised call with the same three steps: each carried position
+At `a03c1fa9` nine sites settle a raised call with the same three steps: each carried position
 becomes `RETRYABLE` or `REJECTED` as the sink's predicate answered; the positions are marked as
 possibly landed; and the carried events join the round's `Lost` under `When.LAST` for a retryable
 raise and `When.ALWAYS` otherwise, with the line `raised_line` builds. `settle_raised` does those
 three steps and nothing else. It builds no `Lost`, calls no `register()` and counts nothing; a
 site that does any of those keeps doing it around the call.
 
-| Site at `35b2f55d` | `unit` | `name` | Mark | Also passes | Other keys in its `Lost` |
+| Site at `a03c1fa9` | `unit` | `name` | Mark | Also passes | Other keys in its `Lost` |
 |---|---|---|---|---|---|
 | `_rounds.settle_keyed`, 442 to 453 | `message` | its `name` | `reached=True` | | `held` (`_fifo.py:662`), `entry` |
 | `_rounds.settle_positional`, 572 to 583 | `record` | its `name` | `reached=True` | | `entry` |
@@ -162,7 +162,7 @@ which calls the helpers with a `Lost` and a run of its own. No shipped sink reac
 
 #### Description:
 
-Four places at `35b2f55d` write the same three statements: choose `When.LAST` when the run
+Four places at `a03c1fa9` write the same three statements: choose `When.LAST` when the run
 resends an `UNKNOWN` event and `When.ALWAYS` otherwise, count the events on
 `dropped_unadjudicated` under that rule, and announce one line under it. Three are in
 `_rounds.py` (lines 458 to 468 and 486 to 496 in `settle_keyed`, and 605 to 615 in
@@ -178,7 +178,7 @@ Decided, with the reason for each:
   `lose_unadjudicated`; and the function is public in `_rounds` because another module calls it.
 - **The import makes no cycle.** `_rounds.py` imports `_diag`, `_batch`, `_classify`, `_engine`
   and `verdict`, and nothing those import in turn, the package's top-level modules and
-  `_refusal` included, imports `http`. Measured at `35b2f55d`: importing
+  `_refusal` included, imports `http`. Measured at `a03c1fa9`: importing
   `log_foundry.sinks._rounds` in a fresh interpreter leaves `log_foundry.sinks.http` unloaded.
   No test reads `http.py`'s import list or patches `run_context`, and
   `tests/test_http_round_guards.py`, which overrides and calls `_unadjudicated`, reaches it as
@@ -191,7 +191,7 @@ Decided, with the reason for each:
   and counts differently. Second, `tests/test_diag.py` reads the arguments of every
   `_diag.<writer>(...)` call for a `repr`, and a detail built outside such a call would leave
   that roster's view with the suite still green. So the rule of this refactor is: **no line text
-  is formatted earlier than it is at `35b2f55d`, and every detail stays inside a `_diag` call.**
+  is formatted earlier than it is at `a03c1fa9`, and every detail stays inside a `_diag` call.**
 - **The counter's name is the literal `"dropped_unadjudicated"` inside the function,** never a
   parameter. `tests/test_deferral.py` refuses a run-context count whose counter is not a string
   literal, because it cannot tell which counter it is.
@@ -222,7 +222,7 @@ The criteria below that begin "Called directly" are held by `tests/test_settleme
       still written.
 - [ ] The function's body calls no `_diag` writer and builds no string; each of the four sites
       passes a `lambda` whose body is its `_diag.lost(...)` call, with the text it has at
-      `35b2f55d`.
+      `a03c1fa9`.
 - [ ] `HTTPSink._unadjudicated` keeps its name, its parameters `(items, detail, noun="event")`
       and its return of one `UNKNOWN` per item, and no caller of it changes.
 - [ ] In `tests/test_http_rounds.py`, `_unadjudicated_writers` reads both
@@ -269,7 +269,7 @@ by module and qualified name, that holds one of two shapes:
 - **A raised call settled by hand:** the function holds a conditional expression whose two
   results are `When.LAST` and `When.ALWAYS`, in either order, and also holds a call of
   `raised_line` or an attribute call named `add` that passes `line=`. The second form is the one
-  the two copies in `_rounds` use at `35b2f55d`, an inline lambda that bypasses `raised_line`.
+  the two copies in `_rounds` use at `a03c1fa9`, an inline lambda that bypasses `raised_line`.
 - **An unadjudicated reply settled by hand:** the function holds a call of an attribute named
   `resends_unknown` and a call of an attribute named `count` that names the literal
   `"dropped_unadjudicated"`.
@@ -279,7 +279,7 @@ shape has a table of exemptions that gives each row's reason: `_Writes.lose` in 
 `StdoutSink._lose` in `stdout.py`. The second has none. The functions the roster finds are
 compared exactly with the homes and the exemptions, so a home that loses its shape and an
 exemption that no longer applies are both findings, and a walker that matches nothing cannot
-pass. Measured over `35b2f55d`, the first rule finds eleven functions (the nine sites of FR-001
+pass. Measured over `a03c1fa9`, the first rule finds eleven functions (the nine sites of FR-001
 and the two exempt ones), none of them in the inverted order, and the second finds three
 (`settle_keyed`, `settle_positional` and `HTTPSink._unadjudicated`); `KafkaSink._round` and
 `GooglePubSubSink._round` call `raised_line` with an unconditional `When.LAST` and are found by
@@ -330,7 +330,7 @@ runs the sink through `_engine._run(..., sink_retries=1)`, the pattern
 rows (unread, named in neither list, unadjudicated, still failing) use scripted clients the new
 file defines itself. The HTTP rows use the scripted opener in `tests/test_http_rounds.py`.
 
-The rows, each recorded at `35b2f55d`:
+The rows, each recorded at `a03c1fa9`:
 
 | Row | Driven at |
 |---|---|
@@ -358,7 +358,7 @@ ClickHouse's), and the
 stays green because every existing run raises one error type; the two-type row writes two lines
 as shipped and one line for the mutant.
 
-What the build must leave as it found it, confirmed at `35b2f55d`:
+What the build must leave as it found it, confirmed at `a03c1fa9`:
 
 - No test imports, calls or patches `settle_keyed`, `settle_positional`, `raised_line` or
   `mark_may_have_landed`, and none asserts `_rounds.__all__`. The one roster that moves with this
@@ -382,7 +382,7 @@ What the build must leave as it found it, confirmed at `35b2f55d`:
 
 #### Acceptance Criteria:
 
-- [ ] `tests/test_settlement_differential.py`, copied onto `35b2f55d` with no other change,
+- [ ] `tests/test_settlement_differential.py`, copied onto `a03c1fa9` with no other change,
       passes, and it passes unchanged on the finished branch.
 - [ ] It has every row of the table in the Description, at every site or sink the row names.
 - [ ] Every row compares, with literals, the stderr lines in order, the run's `Delivery`, the
@@ -395,14 +395,14 @@ What the build must leave as it found it, confirmed at `35b2f55d`:
       drops `kind`; `lose_unadjudicated` skips its count.
 - [ ] So does each of these, at a site: one `reached=True` call loses the argument, tried at
       each of the five; MongoDB's call loses `mark=False`; Postgres's call loses `suffix`.
-- [ ] No file under `tests/` that exists at `35b2f55d` is modified, with one exception:
+- [ ] No file under `tests/` that exists at `a03c1fa9` is modified, with one exception:
       `tests/test_http_rounds.py`, where only `_unadjudicated_writers` and the planted cases of
       `test_the_unadjudicated_roster_names_a_planted_writer` change, as FR-002 says.
 - [ ] The repo's six gates are green.
 - [ ] `_rounds.__all__` gains `settle_raised`, `lose_unadjudicated` and `still_failing_line` and
       loses nothing, and `log_foundry.__all__` and `log_foundry.sinks.__all__` are unchanged.
 - [ ] This FR keeps invariants 2, 7 and 11 on every site it drives: the ledger's sink counts,
-      the `resent` count and each line's text are what they were at `35b2f55d`.
+      the `resent` count and each line's text are what they were at `a03c1fa9`.
 
 ---
 
@@ -512,3 +512,18 @@ tests/
 
 - Write `tests/test_settlement_shape_roster.py` with its exemption table and fixture corpus.
 - Run FR-005's mutants and FR-004's check removals, reverting each.
+
+## Revision history
+
+- 2026-11-29, at the start of the build: the baseline commit named throughout became `a03c1fa9`,
+  the commit the build branch was cut from; the spec was written and reviewed against
+  `35b2f55d`. Between the two, `src/` differs only in `sinks/rabbitmq.py` (SPEC-107):
+  `RabbitMQSink._release` now runs `_reset`, which is the close path, and docstrings changed.
+  `_reset`'s body, `_round`'s code and `tests/sink_rigs.py` are byte-identical, so no row of
+  FR-005's table observes the difference and every quoted line number still holds. Re-run at
+  `a03c1fa9` with the same answer: the grep of every site FR-001 to FR-003 name, and the import
+  measurement in FR-002. No line the tests gained between the two commits names `_rounds`, a
+  settlement function, `run_context` or `_unadjudicated`, so FR-005's "must leave as it found
+  it" list stands. Not re-run by hand: FR-004's counts, which its own roster measures, and the
+  two mutants the spec review ran, which the build runs again. Recording from the branch's own
+  base keeps "before any source moves" checkable against one commit.

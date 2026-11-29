@@ -2639,6 +2639,36 @@ an item leaves this list when a spec closes it, not because the arc names it.
   described it. **Closed by** a decision on whether anything is owed to a sink written
   after the library's exit drain, and then the code or that paragraph saying so.
 
+- **`tests/test_http_rounds.py`'s `_unadjudicated_writers` recognises a count of
+  `dropped_unadjudicated` only when the counter's name is a positional argument** (no
+  invariant: a structural roster over where code sits; no spec; found while SPEC-106 was
+  completed). Its docstring says it names every place in the HTTP family's modules that counts
+  or stores `dropped_unadjudicated`, but its `count` predicate reads `node.args` alone, so a
+  call spelt `count(self, name="dropped_unadjudicated", ...)` is not named: planting
+  `run_context().count(self, name="dropped_unadjudicated", n=1)` in
+  `HoneycombSink._outcomes` at `0af1a70a`, SPEC-106's last code commit, leaves that function out of
+  the derived list, where the positional spelling planted at the same place is named. The
+  keyword spelling is covered today by `tests/test_settlement_shape_roster.py`, whose
+  `counts_unadjudicated` reads positional arguments and keywords over every module under
+  `sinks/` and refuses a count outside `lose_unadjudicated`. **Closed by** the older predicate
+  reading the keyword spelling too, with a planted case for it in
+  `test_the_unadjudicated_roster_names_a_planted_writer`.
+
+- **`tests/test_numeric_door_roster.py` puts a source line number in its parametrised test
+  ids** (no invariant: test naming, with no behaviour behind it; no spec; found while SPEC-106
+  was built). `test_removing_a_helper_call_is_reported` is parametrised with
+  `ids=lambda call: f"{call.site or call.file}@{call.lineno}"`, so an edit above a
+  `floor_count` or `exact_int` call renames the collected test, and a comparison of test names
+  collected from the runner on two refs reports it as one test removed and another added. Between
+  `a03c1fa9` and `0af1a70a`, SPEC-106's base and its last code commit, four ids changed with no test touched,
+  because import lines moved in `sinks/clickhouse.py`, `sinks/eventhubs.py` and `sinks/http.py`:
+  `ClickHouseSink.max_retries@146` became `@140`, `AzureEventHubsSink.max_retries@91` became
+  `@85`, and `HTTPSink.max_retries@2319` and `HTTPSink.max_batch_count@2324` became `@2320` and
+  `@2325`. That is the noise the runner-level name diff exists to see through, and each such
+  rename has to be checked by hand to tell it from a deleted test. **Closed by** ids that name
+  the file, the function and the argument without a line number; at `0af1a70a` no two
+  calls share those three, so the line number disambiguates nothing.
+
 ### Resolved
 
 - ~~**Tagging the pending release `v1.3.0` without renaming its notes file silently ships generated

@@ -27,6 +27,7 @@ from log_foundry.sinks._retry import (
     require_positive,
     require_timeout,
 )
+from log_foundry.sinks._rounds import lose_unadjudicated
 from log_foundry.sinks.base import (
     _ABSENT,
     _MRO,
@@ -2694,14 +2695,12 @@ class HTTPSink:
         Raises:
           None.
         """
-        context = _engine.run_context()
-        when = When.LAST if context.resends_unknown(self) else When.ALWAYS
         sent = len(items)
         name = _diag.type_name(self)
-        context.count(self, "dropped_unadjudicated", sent, when=when)
-        context.announce(
+        lose_unadjudicated(
+            self,
+            sent,
             lambda: _diag.lost(noun, sent, f"{name} {detail}; they may have landed; not retried"),
-            when=when,
         )
         return (Outcome.UNKNOWN,) * sent
 
