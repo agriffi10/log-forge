@@ -2349,6 +2349,9 @@ def test_no_close_of_a_sink_beneath_a_withheld_changes_sink_overlaps_the_workers
     worker is held before its next batch. Row 3a: a second change to Y runs its stale loop. Row 3c:
     the stop's wait has run out, so its stop of the held worker expires and its final take runs
     while the worker's thread is alive. The worker is then released and writes B, and through it K.
+    In row 3c the test waits for that thread to end before the next ``shutdown()``: while it lives,
+    a take passes K over as beneath a sink the thread may be inside, by design, so K's close after
+    its last write is owed to the first take after the thread has ended.
     B is owed (the marking take saw no worker), so both the stale loop's ``in_use`` and the
     closer's pass-over count it and leave K owed: no close of K overlaps that write. On the
     universal withhold B is owed by nothing, and K is closed under the worker's write.
@@ -2393,6 +2396,10 @@ def test_no_close_of_a_sink_beneath_a_withheld_changes_sink_overlaps_the_workers
             choreo.go("worker-before-batch")
             _finish(stop_a)
             k.hold_close = False
+            worker = _lifecycle._state.worker_exists()
+            assert worker is not None
+            worker._thread.join(GATE_WAIT)
+            assert not worker._thread.is_alive(), "the released worker's thread never ended"
         log_foundry.shutdown(timeout=5.0)
         _lifecycle._close_owed()
     finally:
