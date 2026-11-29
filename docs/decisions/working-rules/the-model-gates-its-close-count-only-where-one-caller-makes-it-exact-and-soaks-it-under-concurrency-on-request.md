@@ -77,7 +77,8 @@ overrun row with none; a red soak item
 whose every finding on every sink has a row ends as a non-strict expected failure naming that item.
 A row whose item leaves `### Open` fails the default suite, so the spec that closes an item removes
 its row. No row may ever explain Shape A's record, which a regression of the swap item SPEC-097
-closed and the open `fenced` item both produce, so either stays red. Each row has a nightly ceiling
+closed and the open item SPEC-108 narrowed it to (its residual and its cede cost) both produce, so
+either stays red. Each row has a nightly ceiling
 in `tests/soak_ceilings.py`, outside the clearing files, set so a rate that doubles stays under it
 and one that triples passes it; a row a clearing pull request has just filed reads 3 until a
 reviewed pull request measures it. That holds because a ceiling is looked up by the row's name
@@ -140,6 +141,8 @@ falls back on a value it cannot parse.
 
 ### 2026-11-29
 
+- **Refined** by SPEC-108: the open `fenced` item is narrowed to its residual and its cede cost,
+  which still record Shape A's shape, so no row may explain that record.
 - **Refined** by SPEC-110: the soak wraps `_CloseRegistry.put_back` as a fifth name and records a
   `PutBack` naming the entry its take returned; a put-back undoes that take by identity, an
   unpaired one is a failure no row explains, and the late-write row explains nothing after

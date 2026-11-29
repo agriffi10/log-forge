@@ -1411,7 +1411,11 @@ close it.
   prototyped for SPEC-097 and turned 34 cells red (`CloseBroken:repeat@1` on 26, `repeat@2` on 8),
   because the re-arm cannot tell a write after the close from one before it, so what closes it is
   a mark a closer's take consults, which is the inside-emit item's mark. The reproduction stays
-  red at its pin.
+  red at its pin. **SPEC-108 widens where this reaches**: where the keyed withhold drops a
+  change's arm, an orphan log on a fourth thread that passed its owed check before the stop's take
+  writes after the close and is owed nothing, where that change's arm used to close the sink again
+  after the write by accident. Andrew accepted it on 2026-11-29 ("Accept, record it"), and it is
+  still the only interleaving known to lose such a close.
 
 - **`KinesisSink`'s limits predate Kinesis's 10 MiB records** (found while authoring SPEC-096,
   2026-11-16, from the live AWS pages and not measured against a stream; invariant 2's
@@ -1768,8 +1772,39 @@ an item leaves this list when a spec closes it, not because the arc names it.
   child-rebuild spec, which deletes them against the adversarial cells and rewrites in place, and
   dated, every decision that `grep -l "_await_swap_decisions\|_take_declines\|_shutdown_running\|_late_worker\|_sink_holder" docs/decisions/*/*.md`
   returns over what it deletes.
-- **A `fenced` retarget whose stop's wait ran out re-arms the sink the stop closed, so it is closed
-  a second time at the same write count** (SPEC-097's build; invariant 5, inside its recorded
+- **A sink change a shutdown withheld still arms the sink it installs where the marking take saw
+  no worker or its section cedes a kept sink, so that sink can be closed a second time at the same
+  write count** (narrowed by SPEC-108; invariant 5, inside its two recorded exceptions for this).
+  SPEC-108 keys the withhold. A change a stop's `_close_owed` take marked arms nothing where that
+  take saw the worker the change retargets already retired (`_Operation.withheld_saw`), or where the
+  retarget declined. It still arms in two cases, and each can close the sink a second time, in
+  sequence and losing nothing:
+  - **The residual.** The marking take saw no worker (a no-worker stop's first take made before any
+    worker existed) or saw the worker unretired (a stop continuing in a forked child). Then the
+    change keeps its arm, because that worker may still write the sink. Where the worker writes
+    nothing to it afterwards, the sink is closed a second time at the same write count. This is
+    unchanged from 1.3.0. `docs/audits/2026-11-14-probes/verification/spec108_residual_no_write.py`
+    forces it, exit 1 on both trees.
+  - **The cede cost.** The section cedes a kept sink into the graph it installs, which needs an owed
+    holder. Then the change arms that graph, though a stop already closed its root, and the root is
+    closed a second time at the same write count, as in 1.3.0. `spec108_cede.py` and
+    `spec108_joins.py`'s forwarding forms force it, with a caller's wrapper as the root.
+
+  The record of either is Shape A's exactly, so a scheduled night that meets one goes red, and no
+  `KNOWN` row may explain it (`tests/soak_known.py`). **Closed by**, not designed: for the residual,
+  a mark that can tell whether the worker wrote the sink after the take; for the cede cost, a cede
+  that does not depend on an owed holder.
+  **Closed by SPEC-108, recorded here as this item's history:** ~~**A `fenced` retarget whose stop's
+  wait ran out re-arms the sink the stop closed, so it is closed a second time at the same write
+  count**~~, the lead until SPEC-108. Both of its windows are closed: the expired wait, and the
+  soak's late-worker order whose last take saw the worker retired. So are two cede gaps of 1.3.0, in
+  which a withheld change ceded a kept member and armed nothing, leaving the member written after
+  its last close and owed by nothing:
+  - on the no-worker branch (`spec108_cede.py no-worker`, exit 3 becoming 1);
+  - on the worker branch after a `declined` retarget (`spec108_joins.py declined`, exit 3 becoming
+    1).
+
+  What follows is the item as it stood (SPEC-097's build; invariant 5, inside its recorded
   exception for a `shutdown()` that a sink change in flight does not let take its decision). A
   `shutdown()` on another thread waits within its closer grace for a change in flight to decide.
   When that wait runs out after the change's retarget answered `fenced`, the stop takes the
@@ -1779,10 +1814,14 @@ an item leaves this list when a spec closes it, not because the arc names it.
   open; this is a second one. `tests/test_shutdown_mid_swap.py`'s
   `test_a_retarget_answering_fenced_keeps_its_arm_and_closes_the_sink_once_after_its_write` forces
   it and asserts what holds: the sink is owed when `configure()` returns, and its last close comes
-  after its last write. **Closed by** a `fenced` arm that can tell a sink the worker wrote to after
+  after its last write. ~~**Closed by** a `fenced` arm that can tell a sink the worker wrote to after
   the stop's take, which must be owed again, from one it did not write to, which must not be; a
   withhold without that test leaves a sink written after its last close owed by nobody, which is
-  why FR-001 keeps the arm.
+  why FR-001 keeps the arm.~~ → closed by SPEC-108 by another route: the withhold is keyed on whether
+  the marking take saw the worker retired. A retired worker was claimed in the section that retired
+  it, so it cannot write the sink again. The test named above is renamed
+  `test_a_retarget_answering_fenced_after_an_expired_wait_closes_the_sink_once`, and asserts that
+  the sink is closed once, after its last write, and not owed when `configure()` returns.
   **Met by the soak, unforced** (2026-11-27, by the session that narrowed the loaded-runner
   timing item, in a Linux container, src at `35b2f55d`). Ten soak items carried an unexplained
   `CloseBroken:repeat` in about 165,000 run: 3 in about 52,000 with `main`'s tests and 7 in about
@@ -1850,17 +1889,45 @@ an item leaves this list when a spec closes it, not because the arc names it.
   S while the change's fence flush is in flight, and it was not removed separately; no other
   order of calls was forced, and the diagnosis describes a sub-path with no log made outside
   a span, which was not run here; and how long a `shutdown()` leaves the window open was not
-  timed. **The probe and the diagnosis are not in the repository yet**: they arrive
+  timed. ~~**The probe and the diagnosis are not in the repository yet**: they arrive
   with the spec that fixes this, which also says whether the closure named above, written for
-  the first window, serves both. Two passages are stale until that spec corrects them, and
+  the first window, serves both.~~ → SPEC-108 brought them in, as six probes in
+  `docs/audits/2026-11-14-probes/verification/`: `spec108_forced_retarget.py`,
+  `spec108_forced_same_sink.py`, `spec108_residual_no_write.py`, `spec108_cede.py`,
+  `spec108_joins.py` and `spec108_fork.py`. It closed both windows by the keyed withhold, not by
+  the closure named above. ~~Two passages are stale until that spec corrects them, and
   neither is rewritten here. `tests/soak_known.py` still says the two cannot be told apart.
   And invariant 5's recorded exceptions (`docs/invariants.md`, from "a `shutdown()` that a
   sink change in flight does not let take its decision") say that a sink change which starts
   after a `shutdown()` and retargets a worker built during it "may leave the sink that change
   installs open" until a later `shutdown()` or the exit closes it, and tie the second close
   to a `shutdown()` that "gave up waiting": in this window no wait runs out, and the sink is
-  closed twice rather than left open. A scheduled night that meets this record still goes
-  red.
+  closed twice rather than left open.~~ → both corrected by SPEC-108: `tests/soak_known.py` now
+  names what a Shape A record can be, and invariant 5 carries the two narrower exceptions above in
+  place of the "gave up waiting" one. A scheduled night that meets this record still goes red.
+  **Two more runner sightings since**, on `Model soak` measurement dispatches of SPEC-109's branch,
+  on trees based on `72c5001f`:
+  - run 46278679236, `[deliver-seed73900]`, `CloseBroken:repeat@3`; its second close followed a
+    later swap's stale take 12.3 ms after the first;
+  - run 46279936615, `[emit-seed91476]`, `CloseBroken:repeat@2`; the worker wrote nothing to that
+    sink, and the second close came 4.3 ms after the first.
+
+  Both have a `take(_close_owed)` then an `arm(change:_swap_sink)` before the first close, which is
+  Shape A's record. The record does not carry whether the marking take saw the worker retired, so
+  it cannot tell the window SPEC-108 closed from the residual it records.
+- **A written member beneath a caller's wrapper that does not forward its close, armed after a swap
+  read the graph, is never closed** (found by SPEC-108's execution review; invariant 5; it predates
+  SPEC-108, which neither introduces nor fixes it). A caller's wrapper R holds a member K, and R's
+  `close()` does not close K. A sink change installs R, and K is armed and written after the swap
+  read R's graph (`_attach_written` runs at the swap's start), so the swap cedes K into R's graph
+  without recording K as written beneath R. The SPEC-101 after-holder close then never reaches K:
+  K is written and never closed. `docs/audits/2026-11-14-probes/verification/spec108_joins.py`'s
+  `noforward` forms force it. K was never closed in 5 of 5 runs each on SPEC-108's tree, on that
+  tree without its `joins or` term, and on `6430b618`, by the execution review. The probe exits 3
+  in those forms on both trees, 10 of 10 each, in SPEC-108's build. With a wrapper that forwards
+  its close, K is closed after its last write. **Closed by**, not designed: a member armed after
+  the swap's read recorded as written beneath the holder it is ceded into, so the after-holder close
+  reaches it.
 - **A signal handler that interrupts `_FactorySink`'s claim read inside `yielding()` and calls
   `shutdown()` still deadlocks** (SPEC-097's build; invariants 1 and 3; read from the code, not
   reproduced). `flush()`, `shutdown()` and a sink-changing `configure()` wrap their wait in
@@ -3469,8 +3536,12 @@ an item leaves this list when a spec closes it, not because the arc names it.
     adopts it, and the worker then writes S. At `027b39a5`, S's closes were `[1, 2]`, which is
     correct. A withhold keyed on any take left `[1]` with two writes: written after its last close
     and owed by nobody. A third diff reviewer measured this, 3 of 3.
-  - **On `fenced` and `unfenced`, the swap's arm stays.** It is the only arm the worker's new sink
-    gets.
+  - ~~**On `fenced` and `unfenced`, the swap's arm stays.** It is the only arm the worker's new sink
+    gets.~~
+    > Narrowed by SPEC-108: on `fenced` and `unfenced` the arm stays only where the marking take
+    > saw no worker or saw it unretired, or the section cedes a kept sink. Where the take saw the
+    > worker retired, that worker cannot write the sink again and the change arms nothing. See
+    > `docs/decisions/pipeline/a-shutdown-waits-for-a-swap-in-flight-to-decide-and-a-swap-releases-only-what-the-record-owes.md`.
   - **The mark is per sink change.** It is published lock-free before `_rebind`, as
     `_swaps_running` is, because taking `_state._lock` there would add an acquisition to counts
     that tests pin. One global slot is overwritten by an unserialized or re-entrant `configure()`.
@@ -3491,13 +3562,17 @@ an item leaves this list when a spec closes it, not because the arc names it.
   → **closed by SPEC-097 FR-001**, by the second route with its three bounds as written: a
   non-re-entrant change publishes its operation before `_rebind`, a `_close_owed` take of the sink
   it installs marks it withheld, and a withheld change does not arm that sink on the no-worker
-  branch or after a `declined` retarget; on `fenced` and `unfenced` it keeps its arm. On the build,
+  branch or after a `declined` retarget; ~~on `fenced` and `unfenced` it keeps its arm~~ (narrowed
+  by SPEC-108 to a take that saw no worker or saw it unretired, or a cede). On the build,
   `p11_swap_arms_a_sink_a_shutdown_closed.py`'s `forced` variant closes S twice in 0 of 7 runs,
   every run's closes entering at `[1]`. The `declined` half reverses SPEC-054's trade, by Andrew's
   answer of 2026-11-16, and the trade test is rewritten as
-  `test_a_declined_swap_does_not_re_arm_a_sink_a_stop_closed_so_the_trade_is_reversed`. A
-  `fenced` retarget reached through an expired wait still closes the installed sink twice; that
-  is the open item *A `fenced` retarget whose stop's wait ran out…*.
+  `test_a_declined_swap_does_not_re_arm_a_sink_a_stop_closed_so_the_trade_is_reversed`.
+  ~~A `fenced` retarget reached through an expired wait still closes the installed sink twice; that
+  is the open item *A `fenced` retarget whose stop's wait ran out…*.~~ → SPEC-108 closed that
+  window. What remains of that item is the narrowed open item *A sink change a shutdown withheld
+  still arms the sink it installs where the marking take saw no worker or its section cedes a kept
+  sink…*.
 - ~~**`flush()` called on the drain thread waits on itself**~~ (SPEC-068 spec review; invariant 3;
   corrected in place by SPEC-085). A sink's `emit` that calls `flush()` waits on the thread it
   runs on: measured at `a0f44b5f`, `flush(timeout=2.0)` takes 2.00 s, `flush(timeout=None)` does

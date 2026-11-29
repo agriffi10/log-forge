@@ -1,7 +1,7 @@
 ---
 type: Decision
 title: "A shutdown waits for a swap in flight to decide, and a swap releases only what the record owes"
-description: "a `shutdown()` or the exit drain waits on each sink change in flight's `_Operation.decided`, published before its config write and snapshotted in its entry section, within its one closer grace, before it drains; one made from inside a running stop or change, or inside a library lock section, never waits: it is merged, deferred or held (SPEC-097). A swap's fenced branch releases the displaced sink only while `_CloseRegistry.owes` it, and cedes it when the installed graph still holds it; a no-worker or `declined` swap does not arm a sink a stop's `_close_owed` take took since its config write. Never hold or wait on `config._sink_lock` for this. (fix after SPEC-079; SPEC-087; SPEC-097)"
+description: "a `shutdown()` or the exit drain waits on each sink change in flight's `_Operation.decided`, published before its config write and snapshotted in its entry section, within its one closer grace, before it drains; one made from inside a running stop or change, or inside a library lock section, never waits: it is merged, deferred or held (SPEC-097). A swap's fenced branch releases the displaced sink only while `_CloseRegistry.owes` it, and cedes it when the installed graph still holds it; a change whose sink a stop's `_close_owed` take took arms nothing with no worker, after `declined`, or where that take saw its worker retired, unless it cedes (SPEC-108). Never hold or wait on `config._sink_lock` for this. (fix after SPEC-079; SPEC-087; SPEC-097; SPEC-108)"
 ---
 
 **The defect.** `configure(sink=B)` with a live worker on A retargets the worker (A to B, verdict
@@ -65,11 +65,51 @@ decides with that same operation, its budget set from what the wait for `config.
 The operation records the sink it installs (`installing`) and drops it when the change ends
 (`close_command_swap`), so a published change never keeps a superseded sink alive.
 
-**Part 3: a swap does not arm a sink a stop closed since its config write** (SPEC-097 FR-001). A
-`_close_owed` take that takes a published change's `installing` marks that change `withheld`, in
-the same section. A withheld change does not arm the sink on the no-worker branch, nor after a
-retarget that answered `declined`; on `fenced` and `unfenced` it arms, because that is the only arm
-the worker's new sink gets. Without it, `p11_swap_arms_a_sink_a_shutdown_closed.py`'s forced
+**Part 3: a swap does not arm a sink a stop closed since its config write, where nothing can write
+it again** (SPEC-097 FR-001; keyed by SPEC-108 FR-001). A `_close_owed` take that takes a published
+change's `installing` marks that change `withheld`, in the same section. Since SPEC-108 the same
+loop records `_Operation.withheld_saw`. That is the worker the section read from
+`_state.worker_exists()`, but only when `_state.live_worker()` says it has already retired, and
+`None` otherwise. Each marking take overwrites it.
+
+A withheld change then arms nothing on the no-worker branch, after a `declined` retarget, or where
+`withheld_saw` is the worker it retargets. In every other case it arms: where the take saw no worker
+or saw it unretired, and whenever its deciding section cedes a kept sink into the installed graph.
+The conditions are `if not op.withheld or joining:` on the no-worker branch, and
+`if joins or not (op.withheld and (outcome.verdict == "declined" or op.withheld_saw is worker)):` on
+the worker branch, moved below the `joins` computation and before the cedes.
+
+**Why a take that saw the worker retired lets the arm go.** Every retirement is made in a
+`_state._lock` section that also calls `Worker.claim_stop`, which takes `Worker._lock`. These are
+`_shutdown_worker`'s entry section and the late-worker loop's section, and a take also runs under
+`_state._lock`. So a take that sees W retired comes after W's claim. `Worker.retarget` reads the
+retirement count and reassigns inside one `Worker._lock` section. Either the reassign finished
+before the claim, `installing` is in W's `_held`, and `Runtime.held` keeps every take off it until
+W's thread has ended; or the reassign comes after and answers `declined`. A process builds one
+worker, so `withheld_saw is worker` means the worker this change retargets was retired at the take.
+
+**Why existence is not enough, and why the arm stays otherwise.**
+- A take that saw no worker came before the worker the change retargets was built. That worker may
+  write `installing`.
+- A take can see the worker unretired in a forked child. `_clear_after_fork` empties
+  `_stops_running`, so a stop continuing there makes its no-worker first take with the child's late
+  worker live, and `_take_declines`, which asks `op in _state._stops_running` first, does not
+  decline. Keyed on existence, the withhold dropped the arm there, and the worker wrote the closed
+  sink: 5 of 5 by SPEC-108's execution review, where `main` closed it after its last write.
+
+**Why the cede keeps the arm.** `_CloseRegistry.cede` relies on an owed holder, so a cede with the
+arm withheld leaves the member owed by nothing. That was a gap since SPEC-097, on the no-worker
+branch and after a `declined` retarget, which Andrew's answer of 2026-11-29 ("Keep the arm only for
+a cede") closes.
+
+**Why not withhold on every verdict.** That leaves a live worker's sink owed by nothing until its
+next write. Four SPEC-087 guard paths read "in use" from the owed record: the stale loop's `in_use`,
+the first and second swap `_Keep`'s `remaining`, and `_close_owed`'s pass-over. In that window they
+closed a sink under a live write, 5 of 5 each in SPEC-108's plan sweep and never on `main`. The
+keyed withhold never leaves a live sink unowed, so the window never opens. Andrew chose it on
+2026-11-29 ("Keyed withhold") over the same design with a four-site guard.
+
+Without the withhold at all, `p11_swap_arms_a_sink_a_shutdown_closed.py`'s forced
 variant closed the installed sink twice at one write count in 7 of 7 runs at `ead40798`; with it,
 in 0 of 7. **This is not the arm re-check the `_sink_lock` decision rejects**, which can leave a
 sink owed by nobody. The mark is set only by a `_close_owed` take, whose taker closes the sink, and
@@ -161,10 +201,25 @@ retarget and its decision when it takes — so it waits on exactly that.
 **Not covered, recorded.** A swap that starts after the shutdown's entry and retargets a *late*
 worker (one built during a no-worker shutdown) is not in the snapshot. Part 1 keeps the displaced
 sink once; the installed one may be left owed until the exit closes it. `invariants.md` §5 records
-it beside the not-decided fallback, the only one of the two that writes a `pending` line. A
-`shutdown()` whose wait for a `fenced` change runs out takes and closes the installed sink before
+it beside the not-decided fallback, the only one of the two that writes a `pending` line.
+~~A `shutdown()` whose wait for a `fenced` change runs out takes and closes the installed sink before
 the change decides, and the change, which keeps its arm on `fenced`, arms it again, so the exit
-closes it a second time at the same write count; `architecture.md` §12 holds that open. ~~Nor is
+closes it a second time at the same write count; `architecture.md` §12 holds that open.~~ (closed
+by SPEC-108: that take saw the worker retired, so the change arms nothing.)
+
+What the keyed withhold leaves, which `architecture.md` §12's open item *A sink change a shutdown
+withheld still arms the sink it installs…* and invariant 5 record:
+- **The residual.** Where the marking take saw no worker or saw it unretired and the worker then
+  writes nothing to `installing`, the kept arm closes it a second time in sequence at the same write
+  count, as before SPEC-108.
+- **The cede cost.** A withheld change that cedes still arms the graph, so its root, which a stop
+  already closed, is closed a second time in sequence at the same write count. Its member is closed
+  after its last write where the wrapper forwards its close or the member was armed before the swap
+  read the graph. §12 holds the member that neither reaches as an open item of its own.
+- **The orphan-log sliver.** An orphan log that passed its owed check before the take writes after
+  the close and is owed nothing, which §12's orphan late-write item records.
+
+~~Nor is
 a re-entrant shutdown (on the drain thread, on the swap's own thread, or in a signal handler)
 landing between the retarget and the decision: it drains and returns with the installed sink not
 yet owed~~, and ~~a `shutdown()` nested in a sink's `close()`, or in a signal handler on a thread
@@ -173,6 +228,17 @@ now merged into the running stop, deferred to the change's end or held on its th
 drains under the change and none waits on the close it is inside.
 
 ## History
+
+### 2026-11-29
+
+- **Keyed by SPEC-108**: SPEC-097 FR-001's kept `fenced` and `unfenced` arm is narrowed. A withheld
+  change arms nothing where the marking take saw the worker it retargets already retired
+  (`_Operation.withheld_saw`), and still arms where the take saw no worker or saw it unretired, and
+  whenever its section cedes. The reason is that a retired worker was claimed in the section that
+  retired it, so it cannot write the sink again. Withholding on every verdict was rejected because
+  it opens the guard paths' window, and keying on existence because of the forked child. The
+  expired-wait and late-worker double closes are closed. The fence, Part 3 and *Not covered* say
+  so, recording the residual, the cede cost and the orphan sliver.
 
 ### 2026-11-18
 

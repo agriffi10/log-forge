@@ -470,10 +470,19 @@ changing thread, or a signal handler) landing between that change's retarget and
 leave the sink that change installs open until a later `shutdown()` or the exit closes it — only
 the first with a `pending` line (`docs/decisions/pipeline/`); the re-entrant `shutdown()` is struck
 by SPEC-097, which merges it into a running stop, defers it to the change's end or holds it until
-the interrupted call returns, so it no longer drains under the change; and where such a
+the interrupted call returns, so it no longer drains under the change; ~~and where such a
 `shutdown()` gave up waiting on a change whose retarget answered `fenced`, that change arms again
 the installed sink the `shutdown()` closed, which is then closed a second time at the same write
-count (`architecture.md` §12); a forked child that cannot tell what
+count (`architecture.md` §12)~~ (struck by SPEC-108, which closed that window by keying the
+withhold); a change whose installed sink a stop's take closed keeps its arm where that take saw no
+worker or saw the worker unretired, so where that worker writes nothing to the sink afterwards, the
+sink is closed a second time in sequence at the same write count (SPEC-108; `architecture.md`
+§12); a withheld change whose section cedes a kept sink into the graph it installs still arms that
+graph, so where a stop had already closed it, that graph's root, a caller's wrapper in the measured
+case, is closed a second time in sequence at the same write count, and its member is closed after
+its last write where the wrapper forwards its close or the member was armed before the swap read
+the graph (SPEC-108; `architecture.md` §12, which also holds the member that neither reaches); a
+forked child that cannot tell what
 it inherited — its heap scan after a tripped marking raised or met a frozen heap, or its walk
 raised — records a sink it is handed with `sink=` that has no record of its own as `_FOREIGN` and
 never closes it, with one `pending` line, while the lazy default, a `sink_factory=` sink and an
@@ -485,7 +494,11 @@ one a walk that raised first never reached (SPEC-081 FR-006).
 `shutdown()` or the exit drain landing mid-swap closes the displaced sink once and the installed
 one before it returns, and that a swap whose worker such a `shutdown()` retires after the
 reassign closes the displaced sink once and leaves the installed one owed, counting no incomplete
-swap when that shutdown took the displaced sink and one when it left it owed; `tests/test_invariants_model.py`
+swap when that shutdown took the displaced sink and one when it left it owed, and that a sink
+change a stop's take withheld closes the sink it installs once where that take saw the worker
+retired, keeps its arm where the take saw no worker or saw it unretired, in a forked child
+included, and keeps it for a cede, with no close overlapping a write (SPEC-108);
+`tests/test_invariants_model.py`
 that every sink written to is closed and no two closes overlap, in both halves, and in its
 sequential half, where one caller makes the count exact, that no close enters at the write count of
 the close before it, after every step, and that no sink is written after its last close returned,

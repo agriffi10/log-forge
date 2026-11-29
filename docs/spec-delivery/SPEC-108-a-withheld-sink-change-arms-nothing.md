@@ -1,0 +1,77 @@
+# Completed Spec — SPEC-108: A Sink Change a Shutdown Withheld Arms Nothing Where the Shutdown Saw Its Worker Retired
+
+## What was completed?
+
+- **The keyed withhold** (`src/log_foundry/_lifecycle.py`, nothing else in `src/`).
+  `_Operation.withheld_saw` records the worker a marking `_close_owed` take read, only when
+  `Runtime.live_worker` says it had already retired.
+  - On the worker branch the arm moves below `joins` and is withheld where the take saw the
+    retargeted worker retired, or the retarget declined.
+  - On both branches a withheld change still arms when its section cedes a kept sink.
+
+  A retired worker was claimed in the section that retired it, so it cannot write the sink again.
+  The soak's order and its same-sink sub-path now close the installed sink once.
+- **Two cede gaps of 1.3.0 are closed**: a no-worker change, and a worker-branch change after a
+  `declined` retarget. Each ceded a member and armed nothing, leaving it written after its last
+  close and owed by nothing.
+- **Recorded, not fixed.** These are invariant 5's two narrower exceptions and §12's narrowed item:
+  - the residual: a take that saw no worker, or saw it unretired, keeps the arm;
+  - the cede cost: a root already closed is closed again in sequence.
+
+  The orphan-log sliver Andrew accepted reaches §12's orphan item. A new §12 item records a member
+  that is never closed beneath a caller's wrapper that does not forward its close, which predates
+  this spec.
+- **Tests and probes.** The tests are in `tests/test_shutdown_mid_swap.py`. They cover the two
+  windows with controls, the cede orders on both branches, the late-worker guard tests, the window
+  rows 3a and 3c, the writers after the close, and the forked child, whose script is the new
+  `tests/_spec108_fork_child.py`. Six probes are in `docs/audits/2026-11-14-probes/verification/`
+  (`spec108_*.py`). The roster rows are in `tests/test_worker_predicate_roster.py`. The soak's
+  `FENCED` record, its planted row and `tests/soak_known.py`'s docstring follow the narrowed item.
+- **Deviations, recorded in the spec's revision history:**
+  - The mechanism was replaced twice before the build: from a universal withhold, then from a
+    worker-side arm, on the guard-path window.
+  - The key became retirement rather than existence, because of the forked child.
+  - The probes check premises first, in the order 2, 3, 1, 0.
+  - The stale-take test's docstring stays, as it is still true.
+
+## What changed from earlier specs?
+
+- **SPEC-097 FR-001.** Its kept `fenced` and `unfenced` arm is narrowed to a take that saw no
+  worker or saw it unretired, or a cede. The sentence is struck and marked superseded in that spec,
+  in §12's resolved SPEC-097 item, in invariant 5, and in the pipeline decision *A shutdown waits
+  for a swap in flight to decide…*, which is rewritten in place.
+- **SPEC-054's reversed trade and SPEC-087's cede.** A withheld declined change that cedes now arms
+  the holder. Recorded in *One lifecycle owner…* and *A swap keeps the sinks the graph it installs
+  holds…*.
+- **SPEC-099.** `FENCED` is now one close, the `fenced` lead is narrowed, and Shape A's record may
+  now be the narrowed item's.
+- **Renamed test.** `test_a_retarget_answering_fenced_keeps_its_arm_and_closes_the_sink_once_after_its_write`
+  is now `test_a_retarget_answering_fenced_after_an_expired_wait_closes_the_sink_once`, and asserts
+  one close.
+
+## Verification
+
+- **Probes.** Each was run in a fresh process, 10 times on `6430b618` and 10 times on the built
+  tree:
+
+  | Probe | `6430b618` | Built tree |
+  |---|---|---|
+  | retarget, forced | 1 | 0 |
+  | retarget, control | 0 | 0 |
+  | same-sink, forced | 1 | 0 |
+  | same-sink, control | 0 | 0 |
+  | residual | 1 | 1 |
+  | cede, worker form | 1 | 1 |
+  | cede, no-worker | 3 | 1 |
+  | joins, declined | 3 | 1 |
+  | joins, fenced | 1 | 1 |
+  | joins, noforward | 3 | 3 |
+  | fork | 0 | 0 |
+
+  Every premise broken by hand exits 2.
+- **Tests.** Against `6430b618` the old test name is renamed and 18 new test IDs are added. A local
+  model soak of seeds 0-99 was 300 of 300 clean, and the Python 3.12 leg passed the SPEC-108 files.
+- **A flake fixed in the build.** The row 3c test flaked 2 of 20 until it joined the released
+  worker's thread before its next `shutdown()`. After that it passed 40 of 40.
+- **Owed against CI.** The model soak's pull-request run is owed, since the branch changes
+  `tests/soak_known.py`.
