@@ -195,6 +195,9 @@ installed by name:
 - `log_foundry.api._note_orphan_emit`, the orphan path's call that arms a sink for a write;
 - `_lifecycle._get_worker`, whose build arms the configured sink for the worker to write.
 
+> **Superseded in part by SPEC-110.** The soak wraps a fifth name, `_lifecycle._CloseRegistry.put_back`,
+> and records a `PutBack` that undoes the take it names. The decision lives in `docs/decisions/working-rules/the-model-gates-its-close-count-only-where-one-caller-makes-it-exact-and-soaks-it-under-concurrency-on-request.md`.
+
 A **writer's arm** is either of two arms. One is an arm of the very sink a `_note_orphan_emit`
 on the same thread was called for. The other is any arm recorded on a thread inside
 `_get_worker`. The build's sink is resolved inside it, where a wrapper cannot read it without
@@ -210,6 +213,11 @@ started when a `shutdown()` takes the re-armed sink and closes it inline, so two
 closes, the latest would serve both, and the writer's arm between them would be missed. A close
 with no take left to discharge is reported as `CloseBroken:untaken@<count>`, a wiring failure the
 wiring test also asserts, and is never judged against a wider window.
+
+> **Superseded in part by SPEC-110.** The reason given for the earliest take is wrong: a sink's next
+> take waits for its close, so a sink change's close cannot be overtaken that way, and in every record
+> the soak makes the earliest and latest pending take are one take. The rule is kept, and a close
+> skips any take a put-back undid. The decision lives in `docs/decisions/working-rules/the-model-gates-its-close-count-only-where-one-caller-makes-it-exact-and-soaks-it-under-concurrency-on-request.md`.
 
 - **Unowed repeat close.** Two closes of a sink that entered at one write count are a finding
   unless a writer's arm of that sink was recorded between the first close's take and the

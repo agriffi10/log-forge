@@ -3,7 +3,7 @@ type: Spec
 id: SPEC-110
 title: "The Soak Records a Put-Back, and Reads It as the Undoing of the Take It Names"
 description: "Makes the nightly model soak record each time the library puts a taken sink back in its owed record, paired by identity with the take it undoes, so that the repeat rule and the orphan late-write row stop reading a take that closed nothing as one that closed, for the maintainers who read a red soak night, with nothing under src/ changed."
-spec_status: In Progress
+spec_status: Completed
 depends_on: [SPEC-086, SPEC-099]
 ---
 
