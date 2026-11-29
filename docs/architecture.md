@@ -1354,7 +1354,42 @@ close it.
   returned at count 1, and nothing is owed after a later `shutdown()` and the exit drain, on 7 of 7
   forced runs at `acf5196e`, the unparked control closing at count 2 on 7 of 7. Unforced, it is
   SPEC-086's soak failing the late-write rule at `519-http`, `1335-http` and `1695-http`, measured
-  at `5447d26a` while that spec was authored. **Closed by** a mark around the orphan
+  at `5447d26a` while that spec was authored.
+  **The scheduled night of 2026-11-29 met it in a record order the known row refuses** (run
+  46248424269, attempt 1, at `a03c1fa9`; filed as `46248424269-1` in `FILED_NIGHTS` on Andrew's
+  answer of that day). Its one new finding was
+  `test_soak_the_close_count_under_concurrency[http-seed61370]`: `CloseBroken:late-write@1` on
+  one of 29 sinks, `writes=2`, one close entered and returned at count 1, with
+  `note(A) arm(writer:_note_orphan_emit) write(A) take(_close_owed) note(B)` recorded before that
+  close and `write(B)` after it, A and B being two caller threads. The report read 15,000 of
+  15,000 soak items run, 14,678 clean, 321 known and 1 new, with 8 of 8 wiring items passed. The
+  library did what this item records: B's owed check passed before the take, so it armed nothing
+  and wrote after the close. What differs is the record. The soak's `take` wrapper (`_install` in
+  `tests/test_invariants_model.py`) appends its `Take` before it calls `_CloseRegistry.take`,
+  whose first statement removes the sink from the owed record, and `_note_orphan_emit` reads that
+  record without `_state._lock`. B's `Note` and its read fell between the wrapper's record and
+  that removal, and `orphan_late_write` (`tests/soak_known.py`) asks for the late writer's last
+  `Note` before the sink's last `Take`, so the known row did not explain it. The record admits no
+  other reading: a log whose read follows the removal finds the sink not owed, takes the lock
+  behind the stop and arms the sink, which records an `Arm` after the `Take` and owes a second
+  close, and the record has neither. The one route back into the owed record that records no
+  `Arm`, `_CloseRegistry.put_back`, leaves the sink owed until a second take, and the record has
+  one `Take` and one close. Forced on an unmodified tree at `a03c1fa9`, by a script kept
+  outside the repository, with the wrapper's order copied: a stop held between the wrapper's
+  record and the library's take, while B passes its owed check, gives the night's record and the
+  predicate answers `False`; with B's check passed before the stop starts, the library's result
+  is the same and the predicate answers `True`, each on 10 of 10 runs on macOS with Python
+  3.13.1, the unparked control closing at count 2 on 10 of 10. The same order has a quieter twin
+  in the repeat rule, read from the oracle and not forced: `owed_between`
+  (`tests/model_oracles.py`) takes a `Note` after the first `Take`, followed by a `Write` on that
+  thread, for a log that entered after the take, so a log recorded this way would excuse a second
+  close it does not owe. No `KNOWN` row is added, because the shape is this item's and a row
+  accepting a `Note` after the `Take` would also explain a log that entered after the take and
+  armed nothing, which would be a different defect. The remedy for the record is the order in
+  which the soak records a take, a change to `tests/test_invariants_model.py`, which is not a
+  clearing file and is a pull request of its own. It leaves this item open, and a night that
+  meets this order before it merges is red again.
+  **Closed by** a mark around the orphan
   path's delivery call that a closer waits for or that re-arms the sink once the call returns~~, or
   by one lifecycle command path~~. SPEC-097 built the command path and it does not close this: the
   orphan path is not a command, and gating it as one would put a wait on the caller's thread for a
