@@ -33,9 +33,11 @@ new fields on `FlushResult`, `Health`, `SinkLosses` and `SinkCounters`. `FileSin
 write a batch's lines again after a write that failed partway; `KafkaSink` and
 `GooglePubSubSink` move onto it too, and each batch waits for its delivery reports. Sinks count,
 with a line, what their destination did not confirm, and a resend after a lost reply is counted
-in `SinkLosses.resent`. Under a backlog the worker sends larger batches, the exit drain sends its
-backlog in batches it can finish inside the `shutdown()` budget, and an open span's events ship
-about once a flush interval. A `flush()`, `shutdown()` or `configure()` made from inside the
+in `SinkLosses.resent`. Under a backlog the worker sends larger batches, and the exit drain sends
+its backlog in batches sized to finish inside the `shutdown()` budget, which a first batch longer
+than the budget, a retry after a call that failed at once, or a sink that slows partway through
+the exit can still overrun. An open span's events ship about once a flush interval. A `flush()`,
+`shutdown()` or `configure()` made from inside the
 library no longer waits on the call it is inside. `RabbitMQSink` no longer closes a connection
 you passed in; `AzureEventHubsSink` and `NATSSink` still close a client you passed in. No
 existing argument's default changed and no `configure()` setting was added, but several

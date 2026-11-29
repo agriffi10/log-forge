@@ -368,10 +368,14 @@ either. The grace is what recovers the slow-close case that the daemon flag alon
 `configure()` is still a startup call. Two threads passing `sink=` (or `sink_factory=`) at once
 are safe: the calls run one after the other, whichever runs second wins both `get_config()` and
 delivery, and the wait for the first comes out of the second's own swap budget. A span finishing
-on another thread mid-swap may still land on either sink. Every sink you pass here is closed, once,
-however many swaps are outstanding and whatever races the call (SPEC-045). That
+on another thread mid-swap may still land on either sink. Every sink you pass here that receives
+an event is closed, once, however many swaps are outstanding and whatever races the call
+(SPEC-045), with one exception: in a narrow race between `shutdown()` and `configure(sink=…)` it
+can be closed a second time, one close after the other. That
 is a guarantee about closes, not about buffers — an event still in flight when a `configure()`
-lands can arrive at a sink whose close has already run, and nothing owes that sink another.
+lands can arrive at a sink whose close has already run, and nothing owes that sink another. A
+sink the process never logs through is never closed by the library: `configure(sink=s)` followed
+by `shutdown()`, with no log call between, leaves `s.close()` uncalled.
 
 ### `@trace`
 

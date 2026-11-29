@@ -1801,27 +1801,43 @@ an item leaves this list when a spec closes it, not because the arc names it.
   it needs.
   **That diagnosis was made on 2026-11-28: the no-load record is a second window of this
   item's record, with a different cause, and it is not a regression of the swap item SPEC-097
-  closed.** No stop's wait runs out. A `shutdown()` enters while no worker is live and no sink
-  change is in flight, so it waits on none; a span on another thread builds a worker during
-  it; and a `configure(sink=S)` that starts after that shutdown entered retargets that worker.
-  The shutdown's last `_close_owed` take takes S, marks the change withheld
+  closed.** No stop's wait runs out. In the one order measured, four things coincide while a
+  single `shutdown()` is still running. That `shutdown()` enters while no worker is live and
+  no sink change is in flight, so it waits on none. A span on another thread builds a worker
+  during it. A `configure(sink=S)` that starts after that shutdown entered retargets that
+  worker. And a log made outside any span, after that `configure()`, writes S on its own
+  thread and arms it as its writer, which is what leaves S owed for the shutdown to take; the
+  runner's record above has that arm, `arm(writer:_note_orphan_emit)`, before its first take.
+  The shutdown's last `_close_owed` take then takes S, marks the change withheld
   (`_lifecycle.py:5274`; this line and the next are at `a03c1fa9`) and closes S. The change
   then arms S anyway, since its retarget answered `fenced` and the withhold applies only to a
   `declined` retarget (`_lifecycle.py:6740`,
   `if not (op.withheld and outcome.verdict == "declined")`). The next `shutdown()`, or the
   exit, closes S again at the same write count. The two closes are in sequence, with nothing
   written between them. **Measured** by the coordinating session on 2026-11-28 with a probe
-  that holds the three calls at those points, `forced_shape_a_retarget.py`, against `src/` at
+  that holds those calls at those points, `forced_shape_a_retarget.py`, against `src/` at
   `da282e8b` and against a `git archive` of `v1.2.0`: forced, the newly configured sink is
   closed twice at one write count on both trees, and with the probe's `control` order, in
   which the change decides before the shutdown's last take, once on both. Re-run for the 1.3.0
   release preparation on macOS under Python 3.13.1, five times in each order against `src/`
   at `a03c1fa9`, which is `da282e8b`'s unchanged, and against `v1.2.0`'s: every forced run
   closed that sink twice, at write counts `[2, 2]`, with the retarget answering `fenced` and
-  no stderr line written, and every control run closed it once. In the order the probe
-  forces, a log made outside any span also writes S before the fence; the diagnosis
-  describes a sub-path with no such log, which was not run here. So the window is in
-  1.2.0. **The probe and the diagnosis are not in the repository yet**: they arrive
+  no stderr line written, and every control run closed it once. So the window is in 1.2.0.
+  **The log made outside any span is necessary in that order** (measured in the first diff
+  review of the release preparation on 2026-11-29, with that one call removed from the probe
+  and nothing else changed, three runs in each order on each tree, and re-run for the
+  preparation with the same result): every run closed S once, the stopping shutdown of the
+  forced order closed the old sink where it had closed S, and on this tree the change was not
+  marked withheld. **The exit makes the second close as a second `shutdown()` does** (measured
+  for the preparation with a copy of the probe that makes no second `shutdown()` and reports
+  from an `atexit` handler registered before the library's, three runs in each order on each
+  tree): forced, S's second close came on the main thread after the probe's `main()` had
+  returned, at the same write count as the first, and control, S was closed once. **Not
+  measured:** the probe's order also has a second span whose events the worker is writing to
+  S while the change's fence flush is in flight, and it was not removed separately; no other
+  order of calls was forced, and the diagnosis describes a sub-path with no log made outside
+  a span, which was not run here; and how long a `shutdown()` leaves the window open was not
+  timed. **The probe and the diagnosis are not in the repository yet**: they arrive
   with the spec that fixes this, which also says whether the closure named above, written for
   the first window, serves both. Until then `tests/soak_known.py` still says the two cannot
   be told apart, and a scheduled night that meets this record still goes red.
@@ -2365,9 +2381,10 @@ an item leaves this list when a spec closes it, not because the arc names it.
   (`docs/decisions/sink-lifecycle/rabbitmqsink-closes-the-channel-it-opened-and-never-a-connection-it-was-handed.md`,
   which speaks for that sink alone). The other sinks that take an injected `client=`, `producer=`,
   `stream=` or `opener=` were not read for this item. ~~Whether these two sinks change or the
-  README's universal wording does is a product call that has not been made.~~ **Closed by** that
-  ruling, the sink or README change it asks for, and then a roster derived from the sinks that
-  asserts what the ruling says of every injected client, which SPEC-107 deliberately did not build
+  README's universal wording does is a product call that has not been made.~~ **Closed by** a
+  ruling on whether these two sinks go on closing a client they were handed, the sink or README
+  change that ruling asks for, and then a roster derived from the sinks that asserts what the
+  ruling says of every injected client, which SPEC-107 deliberately did not build
   because it would have ruled on sinks that spec did not change.
   **The README names the two since the 1.3.0 release preparation** (2026-11-29, Andrew's
   decision; no sink changed). Its *Ownership* rule for an injected resource now reads "An
@@ -2470,6 +2487,26 @@ an item leaves this list when a spec closes it, not because the arc names it.
   `test_the_fast_return…` test behind the `test_lock_reentry` sighting was fixed on 2026-11-27
   (*Two timing tests fail…*, above). So two of the four are answered, and the two `NATSSink`
   sightings are what this item is still open for.
+
+- **A sink that is configured and never logged through is never closed by the library**
+  (invariant 5, whose promise is for a sink the library wrote to; found in the first diff
+  review of the 1.3.0 release preparation on 2026-11-29; present on `v1.2.0`; recorded and not
+  fixed, and not ruled on). `configure(sink=s)`, then `shutdown()`, a second `shutdown()` and
+  the process exit, with no log call and no traced call anywhere, call `s.close()` zero times.
+  The review measured that with a short script on `src/` at `a03c1fa9` and on a `git archive`
+  of `v1.2.0`, and it was re-run for the preparation with the same result on both; the script
+  is in neither tree. Invariant 5 promises a close to "a sink the library wrote to", and its
+  observable to "every sink that received an event", so the invariants page does not say
+  otherwise. The README did: under *`configure(...)`* it said "Every sink you pass here is
+  closed, once", and the preparation qualified that sentence to a sink that receives an
+  event and added that one the process never logs through is not closed. What follows for a
+  caller is that a sink which acquired something when it was built keeps it until the caller
+  closes it or the process ends; which shipped sinks acquire at construction was not read
+  for this item. Whether the library should close a sink it was handed and never wrote to is
+  a product call that has not been made. **Closed by** that ruling, and then either a close
+  owed from the `configure()` that hands the sink over, held by a test of this sequence, or
+  invariant 5's observable saying in as many words that a sink the library never wrote to is
+  not closed.
 
 ### Resolved
 
