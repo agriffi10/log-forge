@@ -150,6 +150,7 @@ from model_oracles import (
     Closes,
     LedgerBroken,
     Note,
+    PutBack,
     SinkEvent,
     Stalled,
     Take,
@@ -159,6 +160,7 @@ from model_oracles import (
     check_ledger,
     check_repeat,
     check_unowed_repeat,
+    pair_takes,
     rerun_command,
     seeds_from,
     soak_from,
@@ -230,6 +232,8 @@ class _SoakRecord:
       report: The failure text of a red run, empty for a clean one.
       judged: Each sink's events and close record exactly as the rules judged them, one read per
         sink, so the known-shape verdict explains the same snapshot (SPEC-099).
+      entries: Every in-flight entry the library's take returned, held for the length of the test
+        so that an ``id()`` a :class:`Take` or :class:`PutBack` records names one entry (SPEC-110).
     """
 
     def __init__(self) -> None:
@@ -251,6 +255,7 @@ class _SoakRecord:
         self.judged_late = 0
         self.report = ""
         self.judged: list[tuple[list[SinkEvent], Closes]] = []
+        self.entries: list[object] = []
         self._events: dict[int, list[SinkEvent]] = {}
         self._sinks: dict[int, object] = {}
         self._lock = threading.Lock()
@@ -1166,6 +1171,7 @@ _WRAPPED: tuple[tuple[object, str, str], ...] = (
     (_lifecycle._CloseRegistry, "take", "_lifecycle._CloseRegistry.take"),
     (log_foundry.api, "_note_orphan_emit", "log_foundry.api._note_orphan_emit"),
     (_lifecycle, "_get_worker", "_lifecycle._get_worker"),
+    (_lifecycle._CloseRegistry, "put_back", "_lifecycle._CloseRegistry.put_back"),
 )
 """The four private names the soak wraps, by owner, attribute and the name it reports.
 
@@ -1235,6 +1241,7 @@ def _install(monkeypatch: pytest.MonkeyPatch, soak: _SoakRecord) -> None:
     real_take = _lifecycle._CloseRegistry.take
     real_note = log_foundry.api._note_orphan_emit
     real_build = _lifecycle._get_worker
+    real_put_back = _lifecycle._CloseRegistry.put_back
 
     def arm(registry: Any, sink: Any) -> None:
         by = sys._getframe(1).f_code.co_name
@@ -1244,8 +1251,14 @@ def _install(monkeypatch: pytest.MonkeyPatch, soak: _SoakRecord) -> None:
     def take(registry: Any, sink: Any, rule: Any) -> Any:
         by = sys._getframe(1).f_code.co_name
         taken = real_take(registry, sink, rule)
-        soak.add(sink, Take(by=by))
+        soak.entries.append(taken)
+        soak.add(sink, Take(by=by, entry=id(taken)))
         return taken
+
+    def put_back(registry: Any, sink: Any, close: Any) -> None:
+        by = sys._getframe(1).f_code.co_name
+        real_put_back(registry, sink, close)
+        soak.add(sink, PutBack(entry=id(close), by=by))
 
     def note(sink: Any) -> None:
         soak.add(sink, Note(threading.current_thread().name))
@@ -1267,6 +1280,7 @@ def _install(monkeypatch: pytest.MonkeyPatch, soak: _SoakRecord) -> None:
     monkeypatch.setattr(_lifecycle._CloseRegistry, "take", take)
     monkeypatch.setattr(log_foundry.api, "_note_orphan_emit", note)
     monkeypatch.setattr(_lifecycle, "_get_worker", build)
+    monkeypatch.setattr(_lifecycle._CloseRegistry, "put_back", put_back)
     soak.installed = [label for _, _, label in _WRAPPED]
 
 
@@ -1344,6 +1358,8 @@ def _sink_record(index: int, keys: list[str], events: list[SinkEvent], closes: C
             marks.append(f"write({event.thread})")
         elif isinstance(event, Note):
             marks.append(f"note({event.thread})")
+        elif isinstance(event, PutBack):
+            marks.append(f"put-back({event.by})")
     lines.append(f"  after the last close: {' '.join(marks) or 'nothing'}")
     return "\n".join(lines)
 
@@ -1723,6 +1739,13 @@ def test_the_soak_is_wired(
     soak = _SoakRecord()
     ledger, _ = _interleaving(WIRING_SEED, form, monkeypatch, capfd, soak)
     assert soak.installed == [label for _, _, label in _WRAPPED]
+    assert soak.installed == [
+        "_lifecycle._CloseRegistry.arm",
+        "_lifecycle._CloseRegistry.take",
+        "log_foundry.api._note_orphan_emit",
+        "_lifecycle._get_worker",
+        "_lifecycle._CloseRegistry.put_back",
+    ], f"the soak wraps {soak.installed}, not the five names"
     events = soak.all_events()
     kinds = collections.Counter(type(event).__name__ for event in events)
     assert {kinds[name] > 0 for name in ("Arm", "Take", "Write", "Close", "Note")} == {True}, kinds
@@ -1738,6 +1761,12 @@ def test_the_soak_is_wired(
         if None in take_of_each_close(soak.events_of(sink))
     ]
     assert not untaken, f"a close with no take: the take wrapper missed one on sinks {untaken}"
+    unpaired = [
+        index
+        for index, sink in enumerate(ledger.sinks)
+        if pair_takes(soak.events_of(sink)).unpaired
+    ]
+    assert not unpaired, f"a put-back naming no single pending take, on sinks {unpaired}"
 
     fresh = Recorder(0.0)
     soak.register(fresh)
@@ -1773,6 +1802,35 @@ def test_the_soak_records_the_worker_path(monkeypatch: pytest.MonkeyPatch) -> No
     assert isinstance(soak.events_of(sink)[-1], Close), soak.events_of(sink)
 
 
+def _spy_on_takes(monkeypatch: pytest.MonkeyPatch, sink: object) -> list[object]:
+    """Records each in-flight entry the library's take returns for one sink, beneath the soak.
+
+    Installed before :func:`_install`, which then wraps the spy as the library's take, so what it
+    records is exactly what the soak's take wrapper is handed (SPEC-110 FR-001).
+
+    Args:
+      monkeypatch: The test's monkeypatch.
+      sink: The sink whose takes are recorded.
+
+    Returns:
+      The list each returned entry is appended to, in order.
+
+    Raises:
+      None.
+    """
+    returned: list[object] = []
+    true_take = _lifecycle._CloseRegistry.take
+
+    def spied(registry: Any, target: Any, rule: Any) -> Any:
+        taken = true_take(registry, target, rule)
+        if target is sink:
+            returned.append(taken)
+        return taken
+
+    monkeypatch.setattr(_lifecycle._CloseRegistry, "take", spied)
+    return returned
+
+
 def test_the_soak_records_a_take_once_the_sink_has_left_the_owed_record(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1790,9 +1848,10 @@ def test_the_soak_records_a_take_once_the_sink_has_left_the_owed_record(
     true order against every ``Arm``. A take the library made outside the lock would otherwise
     show only as the library's own double close, with nothing naming the soak's premise.
     """
+    sink = Recorder(0.0)
+    returned = _spy_on_takes(monkeypatch, sink)
     soak = _SoakRecord()
     _install(monkeypatch, soak)
-    sink = Recorder(0.0)
     soak.register(sink)
     owed_as_recorded: list[bool] = []
     locked_as_recorded: list[bool] = []
@@ -1810,7 +1869,11 @@ def test_the_soak_records_a_take_once_the_sink_has_left_the_owed_record(
     assert _lifecycle._state._closes.owes(sink), "the premise: the log armed the sink"
     log_foundry.shutdown(timeout=SHUTDOWN_TIMEOUT)
     takes = [event for event in soak.events_of(sink) if isinstance(event, Take)]
-    assert takes == [Take(by="_close_owed")], soak.events_of(sink)
+    assert [take.by for take in takes] == ["_close_owed"], soak.events_of(sink)
+    assert len(returned) == 1, returned
+    assert [take.entry for take in takes] == [id(entry) for entry in returned], (
+        f"the Take does not name the entry the library's take returned: {takes}"
+    )
     assert owed_as_recorded == [False], (
         "the soak recorded the take while the library still owed the sink, so a log reading the "
         f"owed record then is recorded after a take it preceded: {soak.events_of(sink)}"

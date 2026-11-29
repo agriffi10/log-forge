@@ -35,14 +35,17 @@ from model_oracles import (
     Close,
     Closes,
     Note,
+    Pairing,
+    PutBack,
     Take,
     Write,
     owed_between,
+    pair_takes,
     take_of_each_close,
 )
 from soak_known import Known
-from test_invariants_model import Recorder, _install, _sink_record, _SoakRecord
-from test_model_oracles import FENCED, SHAPE_A, closes_of, open_item_leads
+from test_invariants_model import Recorder, _install, _sink_record, _SoakRecord, _spy_on_takes
+from test_model_oracles import FENCED, SHAPE_A, UNPAIRED_RECORDS, closes_of, open_item_leads
 from test_shutdown_mid_swap import Sink, _force_fenced
 
 if TYPE_CHECKING:
@@ -76,6 +79,29 @@ LATE = Closes(2, (1,), (1,))
 
 ORPHAN_LATE: list[SinkEvent] = [Note(T1), LOG_ARM, Write(T1), Note(T2), OWED, _close(1), Write(T2)]
 """§12's orphan late write: thread 2's log passed its owed check before the last take."""
+
+LATE_LOG = "late-log"
+"""The thread of the second log in the forced runs below: the late-write one and the put-backs'."""
+
+SECOND_CONSEQUENCE: list[SinkEvent] = [
+    Note("MainThread"),
+    LOG_ARM,
+    Write("MainThread"),
+    Take(by="_close_owed", entry=1),
+    _close(1),
+    Note(LATE_LOG),
+    LOG_ARM,
+    Write(LATE_LOG),
+    Take(by="_close_owed", entry=2),
+    PutBack(entry=2, by="_put_back_ordered"),
+]
+"""SPEC-110 FR-003's second consequence: a second log arms and writes, and the last take is put back.
+
+Written with the forced run's thread names and labels, so that
+:func:`test_a_forced_put_back_of_the_last_take_is_not_the_orphan_late_write` holds this fixed
+record to what the library records. The library still owes the sink a close here, so the late
+write is not the orphan item's.
+"""
 
 
 def _fixture_late_write(events: Sequence[SinkEvent], closes: Closes) -> bool:
@@ -158,6 +184,53 @@ def _live_row(name: str) -> Known:
             Closes(3, (1,), (1,)),
             False,
         ),
+        (SECOND_CONSEQUENCE, LATE, False),
+        (
+            [
+                Note(T1),
+                LOG_ARM,
+                Write(T1),
+                Note(T2),
+                Take(entry=1),
+                Take(entry=2),
+                PutBack(entry=1),
+                _close(1),
+                Write(T2),
+            ],
+            LATE,
+            False,
+        ),
+        (
+            [
+                Note(T1),
+                LOG_ARM,
+                Write(T1),
+                Note(T2),
+                Take(entry=1),
+                _close(1),
+                Take(entry=2),
+                PutBack(entry=2),
+                Write(T2),
+            ],
+            LATE,
+            False,
+        ),
+        (
+            [
+                Note(T1),
+                LOG_ARM,
+                Write(T1),
+                Note(T2),
+                Take(entry=1),
+                PutBack(entry=1),
+                Take(entry=2),
+                _close(1),
+                Write(T2),
+            ],
+            LATE,
+            True,
+        ),
+        ([Write(T1), Take(entry=1), PutBack(entry=1), _close(1), Write(T2)], LATE, False),
     ],
     ids=[
         "orphan-late-write",
@@ -165,16 +238,29 @@ def _live_row(name: str) -> Known:
         "note-after-the-last-take",
         "arm-after-it",
         "two-late-writes-the-earlier-on-the-worker-thread",
+        "a-second-log-arms-and-the-last-take-is-put-back",
+        "a-put-back-follows-the-last-take-that-stood",
+        "the-last-take-is-put-back-with-no-arm-after-the-one-that-stood",
+        "the-late-writer-passed-its-check-before-the-take-that-stood",
+        "no-take-stands",
     ],
 )
 def test_the_late_write_predicate(events: list[SinkEvent], closes: Closes, matches: bool) -> None:
-    """FR-002: each no-match row fails exactly one of the predicate's three clauses.
+    """FR-002: each no-match row of the first five fails exactly one of the predicate's clauses.
 
     A late write on ``log-foundry-worker`` is never the orphan path's (invariant 6), even with a
     ``Note`` of that thread before the take; a log whose ``Note`` follows the last take entered
     after it; and anything arming the sink after the last take makes the write owed, not orphan.
     With two late writes every one is read, not the last alone: an earlier one on the worker
     thread makes the sink's late writes not the orphan item's.
+
+    The last five carry a ``PutBack`` (SPEC-110 FR-003), and the row reads the last take no
+    put-back undid. A second log that arms and writes before the last take is put back is not
+    explained, which the row's body before SPEC-110 got wrong; a put-back after the take that
+    stood refuses, both when a later take stood with it and when the last take was the one put
+    back with no arm after, and the refusal removed reddens both; a late writer whose ``Note``
+    precedes the take that stood still matches, which a refusal widened to any put-back would
+    deny; and a record in which every take was undone answers ``False`` rather than raising.
     """
     row = _live_row(LIVE_LATE_WRITE)
     assert row.predicate(events, closes) is matches
@@ -244,6 +330,26 @@ def test_a_row_of_another_kind_is_never_honoured() -> None:
     untaken = [(_UNTAKEN, Closes(1, (1,), (1,)))]
     assert soak_verdict.signatures_of(*untaken[0]) == ["CloseBroken:untaken@1"]
     assert soak_verdict.explain_run(untaken, (*FIXTURE, planted)) == []
+
+
+@pytest.mark.parametrize(
+    ("events", "index"), list(UNPAIRED_RECORDS.values()), ids=list(UNPAIRED_RECORDS)
+)
+def test_an_unpaired_put_back_is_never_known(events: list[SinkEvent], index: int) -> None:
+    """SPEC-110 FR-002: a planted row claiming ``unpaired-put-back`` explains nothing.
+
+    The model is the ``untaken`` case above: an unpaired put-back is a wiring failure of the soak
+    itself, its kind is not in ``KINDS``, and a clearing pull request's row cannot excuse it. The
+    signature is asserted first, so a rule that dropped it could not pass vacuously.
+    """
+    planted = Known(
+        "explains-unpaired", "A fixture lead", "unpaired-put-back", lambda _events, _closes: True
+    )
+    closes = closes_of(events)
+    assert soak_verdict.signatures_of(events, closes) == [
+        f"CloseBroken:unpaired-put-back@{index}"
+    ]
+    assert soak_verdict.explain_run([(events, closes)], (*FIXTURE, planted)) == []
 
 
 def test_a_reason_names_each_shape_once() -> None:
@@ -632,7 +738,8 @@ def _projection(events: Sequence[object]) -> list[tuple[object, ...]]:
       events: One sink's events.
 
     Returns:
-      Each event's type and its labels: ``by`` and ``by_writer``, a thread, or a count.
+      Each event's type and its labels: ``by`` and ``by_writer``, a thread, or a count; a
+      put-back shows as ``("put-back", by)`` (SPEC-110).
 
     Raises:
       None.
@@ -647,6 +754,8 @@ def _projection(events: Sequence[object]) -> list[tuple[object, ...]]:
             shown.append((type(event).__name__, event.thread))
         elif isinstance(event, Close):
             shown.append(("close", event.count))
+        elif isinstance(event, PutBack):
+            shown.append(("put-back", event.by))
     return shown
 
 
@@ -685,9 +794,6 @@ def test_the_forced_fenced_choreography_records_the_fixed_record(
     _lifecycle._close_owed()
     assert _projection(soak.events_of(b)) == _projection(FENCED), soak.events_of(b)
 
-
-LATE_LOG = "late-log"
-"""The thread whose log passes its owed check while the stop is held inside its take."""
 
 STEP_WAIT = 10.0
 """Seconds the forced late-write test's own thread waits for each step to arrive, or to leave."""
@@ -825,6 +931,250 @@ def test_a_log_that_passed_its_owed_check_inside_the_take_is_recorded_before_it(
         f"the forced orphan late write is explained by {[known.name for known in explained]}: "
         f"{shown}"
     )
+
+
+SHUTDOWN_WAIT = 5.0
+"""Seconds each ``shutdown()`` of the forced put-back runs is given."""
+
+
+def _interrupt_next_inline_choice(monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    """Makes the next ``shutdown()`` raise ``KeyboardInterrupt`` between its take and its close.
+
+    ``_close_owed`` picks its inline close with ``_inline_close_choice`` after its take and before
+    any close is handed off, so an interrupt raised there reaches its ``finally``, which puts every
+    taken sink back (``_put_back_ordered``). The choice raises once and then behaves as the
+    library's own.
+
+    Args:
+      monkeypatch: The test's monkeypatch.
+
+    Returns:
+      A list that gains one entry each time the interrupt is raised.
+
+    Raises:
+      None.
+    """
+    fired: list[int] = []
+    true_choice = _lifecycle._inline_close_choice
+
+    def choice(owed: Any, worker: Any) -> Any:
+        if not fired:
+            fired.append(1)
+            raise KeyboardInterrupt
+        return true_choice(owed, worker)
+
+    monkeypatch.setattr(_lifecycle, "_inline_close_choice", choice)
+    return fired
+
+
+def _log_on_late_thread(message: str) -> None:
+    """Makes one orphan log on a thread named :data:`LATE_LOG`, and waits for it to return.
+
+    Args:
+      message: The log's message.
+
+    Returns:
+      None.
+
+    Raises:
+      None.
+    """
+    thread = threading.Thread(target=log_foundry.info, args=(message,), name=LATE_LOG, daemon=True)
+    thread.start()
+    thread.join(STEP_WAIT)
+    assert not thread.is_alive(), "the late log never returned"
+
+
+@pytest.mark.usefixtures("no_close_left_in_flight")
+def test_a_forced_put_back_before_a_second_log_reads_as_its_takes_undoing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """SPEC-110 FR-001, FR-004: the first consequence, forced, records the put-back and reads clean.
+
+    One log, a ``shutdown()`` interrupted between its take and its close so the library puts the
+    sink back, a second log on :data:`LATE_LOG` that finds the sink owed and arms nothing, and a
+    ``shutdown()`` that takes and closes it at count 2. The record holds one ``PutBack`` after the
+    first ``Take``, naming the very entry the interrupted take returned, which a spy beneath the
+    soak's wrapper reads, recorded by ``_put_back_ordered`` once the sink is owed again and under
+    ``_state._lock``; the record keeps that entry alive; and the close pairs with the second take,
+    the one that closed it. Every assertion is made before the cleanup ``shutdown()``.
+    """
+    sink = Recorder(0.0)
+    returned = _spy_on_takes(monkeypatch, sink)
+    soak = _SoakRecord()
+    _install(monkeypatch, soak)
+    soak.register(sink)
+    at_add: list[tuple[bool, bool]] = []
+    real_add = soak.add
+
+    def add(target: object, event: SinkEvent) -> None:
+        if target is sink and isinstance(event, PutBack):
+            at_add.append(
+                (_lifecycle._state._closes.owes(sink), _lifecycle._state._lock._is_owned())
+            )
+        real_add(target, event)
+
+    monkeypatch.setattr(soak, "add", add)
+    log_foundry.configure(service="soak-known", sink=sink)
+    log_foundry.info("a")
+    fired = _interrupt_next_inline_choice(monkeypatch)
+    with pytest.raises(KeyboardInterrupt):
+        log_foundry.shutdown(timeout=SHUTDOWN_WAIT)
+    _log_on_late_thread("b")
+    log_foundry.shutdown(timeout=SHUTDOWN_WAIT)
+
+    events, closes = soak.events_of(sink), sink.record.closes()
+    shown = _projection(events)
+    assert shown == [
+        ("Note", "MainThread"),
+        ("arm", True, "_note_orphan_emit"),
+        ("Write", "MainThread"),
+        ("take", "_close_owed"),
+        ("put-back", "_put_back_ordered"),
+        ("Note", LATE_LOG),
+        ("Write", LATE_LOG),
+        ("take", "_close_owed"),
+        ("close", 2),
+    ], shown
+    put_backs = [index for index, event in enumerate(events) if isinstance(event, PutBack)]
+    assert put_backs == [4], shown
+    take, put_back = events[3], events[4]
+    assert isinstance(take, Take), events
+    assert isinstance(put_back, PutBack), events
+    assert put_back.by == "_put_back_ordered", put_back
+    assert take.entry == id(returned[0]), (
+        f"the Take names entry {take.entry}, not the _Close the library's take returned"
+    )
+    assert put_back.entry == take.entry, (put_back, take)
+    assert any(kept is returned[0] for kept in soak.entries), (
+        "the record does not hold the entry the Take names, so its id() can be reused"
+    )
+    assert at_add == [(True, True)], (
+        "the soak recorded the put-back before the library returned the sink to the owed record, "
+        f"or off the lock: {at_add}"
+    )
+    assert pair_takes(events) == Pairing([7], [3], []), pair_takes(events)
+    assert soak_verdict.signatures_of(events, closes) == [], shown
+    text = _sink_record(0, [], events, closes)
+    assert "put-back(_put_back_ordered)" in text, text
+    assert fired == [1], fired
+    log_foundry.shutdown(timeout=SHUTDOWN_WAIT)
+
+
+@pytest.mark.usefixtures("no_close_left_in_flight")
+def test_a_forced_put_back_of_the_last_take_is_not_the_orphan_late_write(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """SPEC-110 FR-003, FR-004: the second consequence, forced, stays red and is never known.
+
+    One log, a ``shutdown()`` closing at 1, a second log on :data:`LATE_LOG` that arms and
+    writes, and a ``shutdown()`` interrupted between its take and its close, so the library puts
+    the sink back and still owes it a close. The record carries ``late-write@1``; the live
+    ``orphan-write-after-close`` row, whose item says its sink is owed nothing, answers ``False``,
+    and the live ``KNOWN`` explains nothing, over this record and over the fixed
+    :data:`SECOND_CONSEQUENCE` it is held to. ``owes`` and the signature hold only before the
+    cleanup ``shutdown()``, which closes the sink. This reads the live row, so the spec that
+    closes the row's item removes it with the row.
+    """
+    row = _live_row(LIVE_LATE_WRITE)
+    sink = Recorder(0.0)
+    soak = _SoakRecord()
+    _install(monkeypatch, soak)
+    soak.register(sink)
+    log_foundry.configure(service="soak-known", sink=sink)
+    log_foundry.info("a")
+    log_foundry.shutdown(timeout=SHUTDOWN_WAIT)
+    _log_on_late_thread("c")
+    fired = _interrupt_next_inline_choice(monkeypatch)
+    with pytest.raises(KeyboardInterrupt):
+        log_foundry.shutdown(timeout=SHUTDOWN_WAIT)
+
+    events, closes = soak.events_of(sink), sink.record.closes()
+    with _lifecycle._state._lock:
+        owed = _lifecycle._state._closes.owes(sink)
+    shown = _projection(events)
+    assert shown == _projection(SECOND_CONSEQUENCE), shown
+    assert owed, "the premise: the library still owes the sink a close after the put-back"
+    assert soak_verdict.signatures_of(events, closes) == ["CloseBroken:late-write@1"], shown
+    assert row.predicate(events, closes) is False, (
+        f"the live row explains a sink the library still owes a close: {shown}"
+    )
+    assert soak_verdict.explain_run([(events, closes)], soak_known.KNOWN) == [], shown
+    assert soak_verdict.explain_run([(SECOND_CONSEQUENCE, LATE)], soak_known.KNOWN) == []
+    assert fired == [1], fired
+    log_foundry.shutdown(timeout=SHUTDOWN_WAIT)
+
+
+@pytest.mark.usefixtures("no_close_left_in_flight")
+def test_a_forced_put_back_before_shape_a_reads_as_a_repeat(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """SPEC-110 FR-002, FR-004: the third consequence, forced, reads ``repeat@2`` as its control.
+
+    Two sequences on one runtime, one sink each. The control: one log, a second log on
+    :data:`LATE_LOG` that finds the sink owed, a ``shutdown()`` closing at 2, a planted change
+    arm, and ``_close_owed()`` closing again at 2, which is Shape A. The other makes the same
+    steps with an interrupted ``shutdown()`` first, whose take the library puts back. The planted
+    arm is made as a sink change makes it, by a function named ``_swap_sink`` calling the
+    registry's ``arm`` under ``_state._lock``, since the library's own swap is not forced. Before
+    SPEC-110 the put-back take owned the first close and the second log excused the repeat; now
+    both sequences give the same ``repeat@2``. Read against :data:`FIXTURE` only, never the live
+    ``KNOWN``, and every assertion is made before the cleanup ``shutdown()``.
+    """
+    soak = _SoakRecord()
+    _install(monkeypatch, soak)
+
+    def _swap_sink(target: Recorder) -> None:
+        with _lifecycle._state._lock:
+            _lifecycle._state._closes.arm(target)
+
+    control, undone = Recorder(0.0), Recorder(0.0)
+    soak.register(control)
+    soak.register(undone)
+    log_foundry.configure(service="soak-known", sink=control)
+    log_foundry.info("a")
+    _log_on_late_thread("b")
+    log_foundry.shutdown(timeout=SHUTDOWN_WAIT)
+    _swap_sink(control)
+    _lifecycle._close_owed()
+    log_foundry.configure(service="soak-known", sink=undone)
+    log_foundry.info("a")
+    fired = _interrupt_next_inline_choice(monkeypatch)
+    with pytest.raises(KeyboardInterrupt):
+        log_foundry.shutdown(timeout=SHUTDOWN_WAIT)
+    _log_on_late_thread("b")
+    log_foundry.shutdown(timeout=SHUTDOWN_WAIT)
+    _swap_sink(undone)
+    _lifecycle._close_owed()
+
+    first, second = soak.events_of(control), soak.events_of(undone)
+    head = [("Note", "MainThread"), ("arm", True, "_note_orphan_emit"), ("Write", "MainThread")]
+    late = [("Note", LATE_LOG), ("Write", LATE_LOG)]
+    shape_a = [
+        ("take", "_close_owed"),
+        ("close", 2),
+        ("arm", False, "_swap_sink"),
+        ("take", "_close_owed"),
+        ("close", 2),
+    ]
+    assert _projection(first) == [*head, *late, *shape_a], _projection(first)
+    assert _projection(second) == [
+        *head,
+        ("take", "_close_owed"),
+        ("put-back", "_put_back_ordered"),
+        *late,
+        *shape_a,
+    ], _projection(second)
+    found = soak_verdict.signatures_of(first, control.record.closes())
+    assert found == ["CloseBroken:repeat@2"], found
+    assert soak_verdict.signatures_of(second, undone.record.closes()) == found, (
+        f"the put-back take still owns the first close: {pair_takes(second)}"
+    )
+    assert pair_takes(second).undone == [3], pair_takes(second)
+    for events, sink in ((first, control), (second, undone)):
+        assert soak_verdict.explain_run([(events, sink.record.closes())], FIXTURE) == []
+    assert fired == [1], fired
+    log_foundry.shutdown(timeout=SHUTDOWN_WAIT)
 
 
 _WRITE_SITES = collections.Counter(

@@ -23,6 +23,9 @@ parsers here before any file is collected.
 
 **SPEC-099 adds** the soak's :class:`Note`, the ``by`` labels on :class:`Arm` and :class:`Take`,
 and :func:`owed_between`, the one rule the soak item and ``tests/soak_verdict.py`` judge by.
+
+**SPEC-110 adds** :class:`PutBack`, the ``entry`` a :class:`Take` names, and :func:`pair_takes`,
+the one walk over a sink's takes that the repeat rule and the late-write row both read.
 """
 
 from __future__ import annotations
@@ -32,7 +35,7 @@ import os
 import re
 import shlex
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping, Sequence
@@ -809,17 +812,43 @@ class Take:
     it: it then missed and armed the sink itself, or found it owed because something armed it
     again, and either :class:`Arm` is made under that same lock and recorded after the ``Take``;
     or it found the sink owed because the library put the taken sink back, which arms nothing and
-    which the soak does not record. So a ``Note`` before a ``Take`` with no ``Arm`` after that
-    ``Take`` can only be a log that passed its owed check before the take, or one whose read
-    followed a take that was put back; and a log that did pass before the take may still have an
-    ``Arm`` after it, another log's. ``_install`` in ``tests/test_invariants_model.py`` says
-    what each rule makes of that.
+    which the soak records as a :class:`PutBack` naming this take's ``entry`` (SPEC-110). So a
+    ``Note`` before a ``Take`` with no ``Arm`` after that ``Take`` can only be a log that passed
+    its owed check before the take, or one whose read followed a take the record shows undone;
+    and a log that did pass before the take may still have an ``Arm`` after it, another log's.
+    ``_install`` in ``tests/test_invariants_model.py`` says what each rule makes of that.
 
     Attributes:
       by: The name of the library function that called ``take``, read from the caller's frame,
         or empty where nothing recorded it (SPEC-099 FR-001).
+      entry: The ``id()`` of the in-flight entry the library's take returned, which the soak holds
+        alive for the test so the ``id()`` names one entry; ``0`` for a constructed record, which
+        names none, since a real ``id()`` is never ``0`` (SPEC-110 FR-001).
     """
 
+    by: str = ""
+    entry: int = 0
+
+
+@dataclass(frozen=True)
+class PutBack:
+    """The library put a taken sink back in its owed record (``_CloseRegistry.put_back``).
+
+    SPEC-110 FR-001. A take whose close was never handed to a closer ends in a put-back, which
+    returns the sink to the owed record with ``setdefault``, arming nothing, and discharges the
+    take's entry. The soak records it once the library's put-back has returned, still under the
+    ``_state._lock`` its one caller, ``_put_back_ordered``, holds, so its order against every
+    :class:`Arm` and :class:`Take` is the true one. It undoes the take whose ``entry`` it names:
+    :func:`pair_takes` pairs no close with that take.
+
+    Attributes:
+      entry: The ``id()`` of the in-flight entry the put-back discharged, the one its take
+        returned.
+      by: The name of the library function that called ``put_back``, read from the caller's
+        frame, or empty where nothing recorded it.
+    """
+
+    entry: int
     by: str = ""
 
 
@@ -863,7 +892,70 @@ class Close:
     at: float
 
 
-SinkEvent = Arm | Take | Write | Close | Note
+SinkEvent = Arm | Take | Write | Close | Note | PutBack
+
+
+class Pairing(NamedTuple):
+    """One sink's takes paired with its closes, after each put-back undid the take it names.
+
+    Attributes:
+      owners: For each close in order, the index of the take it discharges, or ``None``.
+      undone: The index of each take a put-back removed, in record order.
+      unpaired: The index of each put-back that names no pending take, or more than one.
+    """
+
+    owners: list[int | None]
+    undone: list[int]
+    unpaired: list[int]
+
+
+def pair_takes(events: Sequence[SinkEvent]) -> Pairing:
+    """Pairs each close with its take, after removing each take a put-back undid by its entry.
+
+    SPEC-110 FR-002, the one walk every take-reading rule uses. It goes through the events in
+    order and keeps the takes still pending. A :class:`Take` joins them. A :class:`PutBack`
+    removes the one pending take whose ``entry`` equals its own; when no pending take names that
+    entry, or more than one does, the put-back is **unpaired** and nothing is removed, which the
+    repeat rule reports as a wiring failure of the soak itself. A :class:`Close` discharges the
+    earliest take still pending, or gets ``None`` when none is left.
+
+    **By identity, not order.** No second take of a sink lands between a take and its put-back:
+    the taken entry stays in flight until the put-back discharges it, ``Runtime.held`` answers
+    true all that time, and every take site refuses a held sink. But two takes can still be
+    pending in the record at once, where a take's entry was discharged with no close (see
+    :func:`take_of_each_close`). If the later of two such takes is put back, removing the
+    earliest would leave the undone take to discharge the next close. The concurrent half makes
+    no such pair today, so the two readings agree on every record the soak makes; identity keeps
+    the walk right where they would not.
+
+    A record with no ``PutBack`` is walked exactly as before SPEC-110.
+
+    Args:
+      events: One sink's events, in the order recorded.
+
+    Returns:
+      The owner of each close, the takes undone and the put-backs unpaired, each as indexes.
+
+    Raises:
+      None.
+    """
+    pending: list[tuple[int, int]] = []
+    owners: list[int | None] = []
+    undone: list[int] = []
+    unpaired: list[int] = []
+    for index, event in enumerate(events):
+        if isinstance(event, Take):
+            pending.append((index, event.entry))
+        elif isinstance(event, PutBack):
+            named = [item for item in pending if item[1] == event.entry]
+            if len(named) == 1:
+                pending.remove(named[0])
+                undone.append(named[0][0])
+            else:
+                unpaired.append(index)
+        elif isinstance(event, Close):
+            owners.append(pending.pop(0)[0] if pending else None)
+    return Pairing(owners, undone, unpaired)
 
 
 def take_of_each_close(events: Sequence[SinkEvent]) -> list[int | None]:
@@ -887,14 +979,7 @@ def take_of_each_close(events: Sequence[SinkEvent]) -> list[int | None]:
     Raises:
       None.
     """
-    pending: list[int] = []
-    owners: list[int | None] = []
-    for index, event in enumerate(events):
-        if isinstance(event, Take):
-            pending.append(index)
-        elif isinstance(event, Close):
-            owners.append(pending.pop(0) if pending else None)
-    return owners
+    return pair_takes(events).owners
 
 
 def check_unowed_repeat(events: Sequence[SinkEvent]) -> None:
@@ -919,11 +1004,13 @@ def check_unowed_repeat(events: Sequence[SinkEvent]) -> None:
         ``untaken@<count>`` for each close with no take to discharge.
     """
     closes = [(index, event) for index, event in enumerate(events) if isinstance(event, Close)]
-    owners = take_of_each_close(events)
+    pairing = pair_takes(events)
+    owners = pairing.owners
     keys: list[str] = []
     for (_, close), owner in zip(closes, owners, strict=True):
         if owner is None and f"untaken@{close.count}" not in keys:
             keys.append(f"untaken@{close.count}")
+    keys.extend(f"unpaired-put-back@{index}" for index in pairing.unpaired)
     pairs = zip(closes, closes[1:], owners, owners[1:], strict=False)
     for (_, first), (_, second), first_take, second_take in pairs:
         if first.count != second.count or f"repeat@{second.count}" in keys:

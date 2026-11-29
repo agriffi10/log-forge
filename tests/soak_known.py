@@ -52,7 +52,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
-from model_oracles import Arm, Note, Take, Write
+from model_oracles import Arm, Note, PutBack, Take, Write, pair_takes
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
@@ -124,7 +124,13 @@ def orphan_late_write(events: Sequence[SinkEvent], closes: Closes) -> bool:
     late = closes.writes - closes.at_return[-1]
     if not takes or len(writes) < late:
         return False
-    last_take = takes[-1]
+    undone = pair_takes(events).undone
+    standing = [index for index in takes if index not in undone]
+    if not standing:
+        return False
+    last_take = standing[-1]
+    if any(isinstance(event, PutBack) for event in events[last_take + 1 :]):
+        return False
     if any(isinstance(event, Arm) for event in events[last_take + 1 :]):
         return False
     for index in writes[-late:]:
