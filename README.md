@@ -352,7 +352,8 @@ you ask. Non-zero once is a swap in progress; non-zero every time you look is a 
 is not coming back, still holding its resources.
 
 **What happens to that background close when the process exits.** `shutdown()` (which `atexit`
-runs for you) drains and closes the live sink first, then gives any still-running swapped-out close
+runs for you) drains and closes the live sink first (one that never received an event may be left
+unclosed, as the end of this section says), then gives any still-running swapped-out close
 a short grace — 2 s, per `shutdown()` call, carved from that call's own timeout — to finish. A
 close that was merely slow completes. One that is genuinely stuck is abandoned there, and **its
 own buffered data is lost**: for a sink whose `close()` still pushes a client buffer, like
@@ -369,13 +370,15 @@ either. The grace is what recovers the slow-close case that the daemon flag alon
 are safe: the calls run one after the other, whichever runs second wins both `get_config()` and
 delivery, and the wait for the first comes out of the second's own swap budget. A span finishing
 on another thread mid-swap may still land on either sink. Every sink you pass here that receives
-an event is closed, once, however many swaps are outstanding and whatever races the call
-(SPEC-045), with one exception: in a narrow race between `shutdown()` and `configure(sink=…)` it
-can be closed a second time, one close after the other. That
-is a guarantee about closes, not about buffers — an event still in flight when a `configure()`
-lands can arrive at a sink whose close has already run, and nothing owes that sink another. A
-sink the process never logs through is never closed by the library: `configure(sink=s)` followed
-by `shutdown()`, with no log call between, leaves `s.close()` uncalled.
+events is closed, by the `configure()` that replaces it, by `shutdown()` or at exit, however many
+swaps are outstanding and whatever races the call (SPEC-045). A sink can be closed more than once:
+after it takes events again following a close, as when it is logged to after `shutdown()` or
+passed to `configure()` again, and, in a narrow race between `shutdown()` and
+`configure(sink=…)`, a second time with nothing written between. The protocol's idempotent
+`close()` absorbs both. A sink that never receives an event may be left unclosed, so if you built
+one that holds something open, close it yourself. The guarantee is about closes, not about
+buffers — an event still in flight when a `configure()` lands can arrive at a sink whose close
+has already run, and nothing owes that sink another.
 
 ### `@trace`
 
@@ -646,11 +649,12 @@ A few conventions hold across every sink below:
   beside an injected `client=`, `producer=` or `connection=`, is a `ValueError` at construction,
   since nothing would read it; `SQLiteSink`'s required `database` is the one exception.
   The tables show the destination-defining arguments only; sinks that retry also take `max_retries`.
-- **Ownership.** A resource the sink opens itself is closed on `shutdown()`, except that the four
+- **Ownership.** A sink's `close()` closes a resource the sink opened itself, except that the four
   AWS sinks and `GooglePubSubSink` never close the client they build, and `KafkaSink` flushes the
-  producer it builds without closing it. An injected one is left open for you to manage, with two
-  exceptions: `AzureEventHubsSink` closes a `producer=` you passed in, and `NATSSink` closes a
-  `client=` you passed in, without flushing or draining it first, when the sink is closed.
+  producer it builds without closing it. It leaves an injected one open for you to manage, except
+  that `AzureEventHubsSink` closes a `producer=` you passed in, and `NATSSink` closes a `client=`
+  you passed in, without flushing or draining it first. When the library calls a sink's `close()`,
+  and when it may not, is under *`configure(...)`* above.
 - **Forking.** A forked child repairs the library automatically — it rebuilds the worker so it keeps
   delivering, re-initialises every lock (without which the child's *first* log call can deadlock),
   and re-opens any file it inherited, leaving unwritten whatever the parent still had pending, so
@@ -1683,7 +1687,7 @@ docstring states its own worst case.
 | | `flush()` | `shutdown()` |
 |---|---|---|
 | Drains buffered events | yes | yes |
-| Closes the sink | no | yes |
+| Closes the sink | no | yes, a sink that has received events; one that never did may be left unclosed |
 | Worker survives | yes | **no** — it never comes back |
 | Repeatable | yes | idempotent, but only the first call does anything |
 | Use it | before returning from a handler, or at a checkpoint | once, as the process exits |
@@ -1947,7 +1951,7 @@ when assembly makes the same substitution, and nothing is counted as lost. The s
 **`SQLiteSink` and `PostgresSink` store a projected column value their driver cannot bind as its
 JSON text; `ClickHouseSink` does not yet.** One value its typed columns refuse, which only a direct
 `emit` or a `TransformSink` rewriting a top-level key can bring, costs every event in its insert
-chunk, counted in `failed` and announced. The fix is planned after 1.2.0.
+chunk, counted in `failed` and announced. The fix is planned after 1.3.0.
 
 ## Development
 

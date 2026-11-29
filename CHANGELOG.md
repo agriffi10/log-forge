@@ -21,16 +21,17 @@ forgotten rather than by failing.
 
 ## 1.3.0 — 2026-11-29
 
-**Sinks count what their destination did not confirm, and the file and stream sinks never write
-a line twice; nothing removed or renamed.** A minor release under the `1.x` freeze, numbered
+**Sinks count what their destination did not confirm, and the file and stream sinks no longer
+write a batch's lines again after a write that failed partway; nothing removed or renamed.** A
+minor release under the `1.x` freeze, numbered
 1.3.0 because it adds public API: `EventLedger`, a new public name (`log_foundry.__all__` goes
 from 35 to 36) behind the new `health().events`, which places every accepted event in exactly one
 term; keyword-only arguments on five sinks, `max_message_bytes` on `SQSSink` and `SNSSink`,
 `fifo`, `message_group_id` and `message_deduplication_id` on `SNSSink`, which now writes SNS
 FIFO topics, `ack_wait` on `SyslogSink` and `LogstashSink`, and `confirm` on `RabbitMQSink`; and
 new fields on `FlushResult`, `Health`, `SinkLosses` and `SinkCounters`. `FileSink`,
-`RotatingFileSink`, `StdoutSink` and `StderrSink` move onto the delivery engine and no longer
-write a batch's lines again after a write that failed partway; `KafkaSink` and
+`RotatingFileSink`, `StdoutSink` and `StderrSink` move onto the delivery engine, which is what
+ends that rewrite, and now count and announce what they lose; `KafkaSink` and
 `GooglePubSubSink` move onto it too, and each batch waits for its delivery reports. Sinks count,
 with a line, what their destination did not confirm, and a resend after a lost reply is counted
 in `SinkLosses.resent`. Under a backlog the worker sends larger batches, and the exit drain sends
@@ -42,8 +43,8 @@ library no longer waits on the call it is inside. `RabbitMQSink` no longer close
 you passed in; `AzureEventHubsSink` and `NATSSink` still close a client you passed in. No
 existing argument's default changed and no `configure()` setting was added, but several
 counters, stderr lines and timings move, and some calls 1.2.0 accepted are refused. The notes'
-opening lists the forty cases that can break a working caller, and *Known gaps* names the
-thirteen things still open; read both before you bump a `>=1,<2` pin.
+opening lists the forty cases that can break a working caller, and *Known gaps* lists fourteen
+things that are still open; read both before you bump a `>=1,<2` pin.
 [**Full release notes**](https://github.com/agriffi10/log-forge/blob/v1.3.0/docs/release-notes/v1.3.0.md).
 
 ## 1.2.0 — 2026-11-14

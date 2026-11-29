@@ -1839,8 +1839,15 @@ an item leaves this list when a spec closes it, not because the arc names it.
   a span, which was not run here; and how long a `shutdown()` leaves the window open was not
   timed. **The probe and the diagnosis are not in the repository yet**: they arrive
   with the spec that fixes this, which also says whether the closure named above, written for
-  the first window, serves both. Until then `tests/soak_known.py` still says the two cannot
-  be told apart, and a scheduled night that meets this record still goes red.
+  the first window, serves both. Two passages are stale until that spec corrects them, and
+  neither is rewritten here. `tests/soak_known.py` still says the two cannot be told apart.
+  And invariant 5's recorded exceptions (`docs/invariants.md`, from "a `shutdown()` that a
+  sink change in flight does not let take its decision") say that a sink change which starts
+  after a `shutdown()` and retargets a worker built during it "may leave the sink that change
+  installs open" until a later `shutdown()` or the exit closes it, and tie the second close
+  to a `shutdown()` that "gave up waiting": in this window no wait runs out, and the sink is
+  closed twice rather than left open. A scheduled night that meets this record still goes
+  red.
 - **A signal handler that interrupts `_FactorySink`'s claim read inside `yielding()` and calls
   `shutdown()` still deadlocks** (SPEC-097's build; invariants 1 and 3; read from the code, not
   reproduced). `flush()`, `shutdown()` and a sink-changing `configure()` wrap their wait in
@@ -2387,12 +2394,12 @@ an item leaves this list when a spec closes it, not because the arc names it.
   ruling says of every injected client, which SPEC-107 deliberately did not build
   because it would have ruled on sinks that spec did not change.
   **The README names the two since the 1.3.0 release preparation** (2026-11-29, Andrew's
-  decision; no sink changed). Its *Ownership* rule for an injected resource now reads "An
-  injected one is left open for you to manage, with two exceptions: `AzureEventHubsSink` closes
-  a `producer=` you passed in, and `NATSSink` closes a `client=` you passed in, without flushing
-  or draining it first, when the sink is closed", and the 1.3.0 notes say the same under
-  *Known gaps* and in SPEC-107's entry. So the README no longer contradicts the code, and this
-  item's lead describes it as it was filed. For that sentence the other sinks were read, at
+  decision; no sink changed). Its *Ownership* rule for an injected resource now reads "It
+  leaves an injected one open for you to manage, except that `AzureEventHubsSink` closes a
+  `producer=` you passed in, and `NATSSink` closes a `client=` you passed in, without flushing
+  or draining it first", "It" being a sink's own `close()`, and the 1.3.0 notes say the same
+  under *Known gaps* and in SPEC-107's entry. So the README no longer contradicts the code, and
+  this item's lead describes it as it was filed. For that sentence the other sinks were read, at
   `a03c1fa9`, from each sink's `close`
   and release bodies and a search of `src/log_foundry/sinks/` for a call that closes, stops,
   disconnects or releases what the sink was handed, and not run: `ClickHouseSink`,
@@ -2404,7 +2411,11 @@ an item leaves this list when a spec closes it, not because the arc names it.
   preparation qualified it.** It said a resource the sink opens itself is closed on
   `shutdown()`, and six sinks build a client they never close; it now excepts them: "except
   that the four AWS sinks and `GooglePubSubSink` never close the client they build, and
-  `KafkaSink` flushes the producer it builds without closing it". Read at `a03c1fa9`, not run:
+  `KafkaSink` flushes the producer it builds without closing it". The bullet now speaks only
+  of what a sink's own `close()` does, and leaves when the library calls it to the
+  *`configure(...)`* paragraph, since a sink that never receives an event may not be closed at
+  all (the last open item below). Read at `a03c1fa9`, and run in the first diff review with a
+  recording client for each sink, owned and injected, which agreed:
   each builds its client in `__init__` when none is passed (`sinks/sqs.py:211`, `sns.py:200`,
   `kinesis.py:96`, `firehose.py:93`, `pubsub.py:173`, `kafka.py:332`); the four AWS `close`
   methods have no body but a docstring, `GooglePubSubSink.close` waits for its unconfirmed
@@ -2488,25 +2499,48 @@ an item leaves this list when a spec closes it, not because the arc names it.
   (*Two timing tests fail…*, above). So two of the four are answered, and the two `NATSSink`
   sightings are what this item is still open for.
 
-- **A sink that is configured and never logged through is never closed by the library**
-  (invariant 5, whose promise is for a sink the library wrote to; found in the first diff
-  review of the 1.3.0 release preparation on 2026-11-29; present on `v1.2.0`; recorded and not
-  fixed, and not ruled on). `configure(sink=s)`, then `shutdown()`, a second `shutdown()` and
-  the process exit, with no log call and no traced call anywhere, call `s.close()` zero times.
-  The review measured that with a short script on `src/` at `a03c1fa9` and on a `git archive`
-  of `v1.2.0`, and it was re-run for the preparation with the same result on both; the script
-  is in neither tree. Invariant 5 promises a close to "a sink the library wrote to", and its
-  observable to "every sink that received an event", so the invariants page does not say
-  otherwise. The README did: under *`configure(...)`* it said "Every sink you pass here is
-  closed, once", and the preparation qualified that sentence to a sink that receives an
-  event and added that one the process never logs through is not closed. What follows for a
-  caller is that a sink which acquired something when it was built keeps it until the caller
-  closes it or the process ends; which shipped sinks acquire at construction was not read
-  for this item. Whether the library should close a sink it was handed and never wrote to is
-  a product call that has not been made. **Closed by** that ruling, and then either a close
-  owed from the `configure()` that hands the sink over, held by a test of this sequence, or
-  invariant 5's observable saying in as many words that a sink the library never wrote to is
-  not closed.
+- **A sink that never receives an event is closed in some orders of calls and left unclosed in
+  others** (invariant 5, whose promise is for a sink the library wrote to; found in the first
+  diff review of the 1.3.0 release preparation on 2026-11-29 and widened by the second the same
+  day; present on `v1.2.0`; recorded and not fixed, and not ruled on). Measured in the second
+  diff review with a recording sink, on `src/` at `a03c1fa9` and on a `git archive` of `v1.2.0`,
+  and re-run for the preparation with the same result on both trees; the corpus is in neither
+  tree. `work()` is a traced call that logs once, and each count is `close()` calls by the end
+  of the process:
+  - `configure(s)`, `shutdown()`: `s` zero. The same with `flush()` before the `shutdown()`,
+    and with no `shutdown()` at all, only the exit.
+  - `configure(a)`, `configure(b)`, `work()`, `shutdown()`: `a` zero, and `b`, which took the
+    events, one.
+  - `configure(a)`, `work()`, `flush()`, `configure(b)`, `shutdown()`: `b`, which took no
+    event, one, made by the `shutdown()`. Without the `shutdown()`: one, made at exit.
+  - `configure(a)`, a log outside any span, `configure(b)`, `shutdown()`: `b` one, made by the
+    `shutdown()`.
+  - `configure(a)`, `work()`, `flush()`, `configure(b)`, `configure(c)`: `b` one, made by the
+    swap to `c`.
+  - A `FileSink` and a `SQLiteSink`, each built, configured and shut down with nothing
+    logged: no `close()` call, and the descriptor each opened at construction still open after
+    the `shutdown()`. With one log between, each was closed once and its descriptor released.
+
+  In these rows the sinks left unclosed are the ones installed before the process's first log
+  or traced call and never written to, and a sink installed after it is closed without an
+  event. That is a reading of the rows, not a rule read from the code, and no other order was
+  run. Invariant 5 promises a close to "a sink the library wrote to", and its observable to
+  "every sink that received an event", so the invariants page does not say otherwise, and the
+  item *A sink a swap installs is closed twice… when an orphan log armed it…*, under
+  *Resolved*, already records a sink closed once at count 0. Two sites did say otherwise. The
+  README, under *`configure(...)`*, said "Every sink you pass here is closed, once"; the
+  preparation rewrote that paragraph to what every row above bears, a close for a sink that
+  receives events and no promise for one that never does, and reworded *Ownership* to speak
+  only of what a sink's own `close()` does. **`configure()`'s docstring still states the
+  unqualified claim** (`src/log_foundry/config.py:306-307` at `a03c1fa9`: "Every sink this has
+  been given is closed (SPEC-045), whatever races the call and however many are
+  outstanding"), which the first two rows falsify; the preparation changed nothing under
+  `src/`, so it stands until this item is ruled on. Whether the library should close a sink it
+  was handed and never wrote to is a product call that has not been made. **Closed by** that
+  ruling; then either a close owed from the `configure()` that hands a sink over or the
+  behaviour kept as it is, held in either case by a test of the rows above; and with it
+  `configure()`'s docstring corrected to what the code then does, and invariant 5's observable
+  saying of a sink that received no event only what every one of those rows bears.
 
 ### Resolved
 

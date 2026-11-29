@@ -825,7 +825,8 @@ with their columns' types, so only a direct `emit` brings one, or a `TransformSi
 rewrites a projected key with a wrong type (it replaces a lone surrogate, so that kind is direct
 `emit` only). Measured against ClickHouse 24 and clickhouse-connect 1.4.2 at `1545113c`: one such
 event in four lost all four. The fix is deferred until
-after 1.2.0, by Andrew's choice of 2026-11-13, and nothing guards this yet.
+after 1.3.0: Andrew's choice of 2026-11-13 deferred it past 1.2.0, and 1.3.0 ships without it.
+Nothing guards this yet.
 The three config stamps `service`, `version` and `env` are copied from
 the config without a ceiling — `configure()` refuses one that is not a `str` or cannot encode
 (invariant 13), but an over-long one is stamped unbounded (SPEC-055, Out of Scope). A boundary
