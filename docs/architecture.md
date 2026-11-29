@@ -1579,11 +1579,12 @@ an item leaves this list when a spec closes it, not because the arc names it.
   invariant 3's *Guarded* clause that the exit drain's retries fit the budget, the pipeline
   decision *A backlog drains in larger batches, and capacity is not a setting*, whose emit stays
   inside the interval, and the sink-lifecycle decision on the exit decline, whose trade names only
-  a prediction that runs long. The README and the pending v1.2.1 notes are qualified in the same
+  a prediction that runs long. The README and the release notes (`docs/release-notes/v1.3.0.md`,
+  pending as `v1.2.1.md` at the time) are qualified in the same
   change that files this item. SPEC-105 added a qualification at each of these sites, since
   none carried one, naming what can still overrun (a sink that slows during the exit, a retry
   after a call that failed at once, a first exit batch longer than the budget) and pointing
-  here, and narrowed the README's and the v1.2.1 notes' caveat to those, dropping "a batch the
+  here, and narrowed the README's and those notes' caveat to those, dropping "a batch the
   exit has grown since". **Closed by**, for the first shape, SPEC-105 (landed: the fit bound,
   marked closed above, except its remainder, and recorded under *Resolved*). The item stays open
   for the first shape's remainder, the second and third shapes, and a sink slow from its very
@@ -1785,6 +1786,17 @@ an item leaves this list when a spec closes it, not because the arc names it.
   closed, which the record cannot tell apart; it was not diagnosed further, and 600 repeats of
   seed 386 alone met it on neither tree. The runner's first two scheduled nights and one
   dispatch, 45,000 items, did not meet it. A scheduled night that does goes red, as designed.
+  **Met on the runner since** (read from the run's log for the 1.3.0 release preparation, and
+  not diagnosed): run 46081483295, a dispatch of `Model soak` on `main` at `da282e8b` on
+  2026-11-27, failed one item, `[http-seed53526]`, of the 15,008 tests its pytest summary counts,
+  with `CloseBroken:repeat@4` on one sink: a writer's arm (`arm(writer:_note_orphan_emit)`), four
+  writes and a take by `_close_owed` before the first close, then a second take by
+  `_close_owed`, with no arm recorded between the two takes, and a second close at the same
+  count 2.2 ms after the first, on another runner thread, with nothing after the last close.
+  The gap between the closes is of the size the no-load records show, but this record carries
+  no `_swap_sink` arm at all, where each of those three has one between its two takes, so
+  nothing here says it is the same defect. It was a dispatch, and the queue reads only
+  scheduled nights, so no filing was owed.
   **What the no-load record is owed** is a diagnosis that tells the two apart: 4 ms between the
   closes does not look like a stop's wait running out, so the closure above may not be the one
   it needs.
@@ -2022,15 +2034,7 @@ an item leaves this list when a spec closes it, not because the arc names it.
   by** the arc's CI track timing the step when it edits those files, which is what verifying it
   takes, and then anchoring each number to a commit or deleting it, as
   `docs/process/completion-ritual.md` asks of a volatile number.
-- **Tagging the pending release `v1.3.0` without renaming its notes file silently ships generated
-  notes** (found by SPEC-093's completion ritual, 2026-11-20; unfixed under the audit scope
-  freeze). `release.yml` reads curated notes from `docs/release-notes/${GITHUB_REF_NAME}.md`, by the
-  exact tag name, and falls back to `--generate-notes` with only a workflow warning when that file
-  is missing. The pending notes are `docs/release-notes/v1.2.1.md`, and since SPEC-093 and SPEC-094
-  add keyword arguments their opener says the release may be numbered 1.2.1 or 1.3.0. Tagged
-  `v1.3.0` with the file unrenamed, the release gets a changelog built from commit subjects and a
-  green job. **Closed by** renaming the file to the chosen tag in the commit that is tagged, or by
-  `release.yml` refusing a tag whose curated notes are missing when a pending notes file exists.
+- ~~**Tagging the pending release `v1.3.0` without renaming its notes file silently ships generated notes**~~ → **closed by the 1.3.0 release preparation** (no spec); struck and moved under *Resolved*.
 - **Reply shapes beside decision A's still read as full delivery** (found by SPEC-093's second diff
   review, 2026-11-22; unfixed under the audit scope freeze). SPEC-093 FR-003 made a reply that
   names no event adjudicate none of it, and kept "every other combination" as before. Two of those
@@ -2335,11 +2339,27 @@ an item leaves this list when a spec closes it, not because the arc names it.
   an injected client or connection open, and since SPEC-107 `RabbitMQSink` does
   (`docs/decisions/sink-lifecycle/rabbitmqsink-closes-the-channel-it-opened-and-never-a-connection-it-was-handed.md`,
   which speaks for that sink alone). The other sinks that take an injected `client=`, `producer=`,
-  `stream=` or `opener=` were not read for this item. Whether these two sinks change or the
-  README's universal wording does is a product call that has not been made. **Closed by** that
+  `stream=` or `opener=` were not read for this item. ~~Whether these two sinks change or the
+  README's universal wording does is a product call that has not been made.~~ **Closed by** that
   ruling, the sink or README change it asks for, and then a roster derived from the sinks that
   asserts what the ruling says of every injected client, which SPEC-107 deliberately did not build
   because it would have ruled on sinks that spec did not change.
+  **The README names the two since the 1.3.0 release preparation** (2026-11-29, Andrew's
+  decision; no sink changed). Its *Ownership* sentence now ends "an injected one is left open
+  for you to manage, with two exceptions: `AzureEventHubsSink` closes a `producer=` you passed
+  in, and `NATSSink` closes a `client=` you passed in, without flushing or draining it first,
+  when the sink is closed", and the 1.3.0 notes say the same under *Known gaps* and in SPEC-107's
+  entry. So the README no longer contradicts the code, and this item's lead describes it as it
+  was filed. For that sentence the other sinks were read, at `a03c1fa9`, from each sink's `close`
+  and release bodies and a search of `src/log_foundry/sinks/` for a call that closes, stops,
+  disconnects or releases what the sink was handed, and not run: `ClickHouseSink`,
+  `MongoDBSink`, `PostgresSink`, `SQLiteSink`, the Redis pair and `RabbitMQSink` close it only
+  under an ownership flag, the two SQL sinks committing on it first; the AWS sinks,
+  `GooglePubSubSink`, `HTTPSink` with the sinks built on it, and `LoggingSink` close nothing
+  they were handed; and `KafkaSink`, `SentrySink` and the stream sinks flush what they were
+  handed and do not close it. **The ruling is still open**: whether these two sinks should
+  leave an injected client open, as `RabbitMQSink` now does, has not been decided, and this
+  item stays open for it and for the roster.
 
 - **`RabbitMQSink.close()` in a forked child closes the channel and the owned connection it
   inherited** (invariant 12; SPEC-107, Out of Scope, 2026-11-27; present before SPEC-107, which
@@ -2414,6 +2434,26 @@ an item leaves this list when a spec closes it, not because the arc names it.
   sightings are what this item is still open for.
 
 ### Resolved
+
+- ~~**Tagging the pending release `v1.3.0` without renaming its notes file silently ships generated
+  notes**~~ (found by SPEC-093's completion ritual, 2026-11-20; unfixed under the audit scope
+  freeze). `release.yml` reads curated notes from `docs/release-notes/${GITHUB_REF_NAME}.md`, by the
+  exact tag name, and falls back to `--generate-notes` with only a workflow warning when that file
+  is missing. The pending notes are `docs/release-notes/v1.2.1.md`, and since SPEC-093 and SPEC-094
+  add keyword arguments their opener says the release may be numbered 1.2.1 or 1.3.0. Tagged
+  `v1.3.0` with the file unrenamed, the release gets a changelog built from commit subjects and a
+  green job. **Closed by** renaming the file to the chosen tag in the commit that is tagged, or by
+  `release.yml` refusing a tag whose curated notes are missing when a pending notes file exists.
+  → **closed by the 1.3.0 release preparation** (2026-11-29, no spec, on Andrew's decision that
+  the release is 1.3.0 because it adds public API), by the first of those two closures. The
+  preparation renamed the file to `docs/release-notes/v1.3.0.md` with `git mv` and rewrote its
+  title and opener, which no longer leave the number open, in the commit that also wrote the
+  `CHANGELOG.md` section and the `docs/spec-delivery/RELEASES.md` row, so a `v1.3.0` tag cut from
+  that commit or a later one finds its notes by name. The second closure was not built:
+  `release.yml` still falls back to generated notes, with only a warning, when a tag has no
+  file of its name, so the next release whose pending notes carry a provisional number is
+  exposed the same way. `RELEASES.md`'s paragraph *The notes file is coupled to the tag by
+  NAME* is where that warning lives.
 
 - ~~**A fork test that runs in the test worker that ran the OTel mapping tests takes about a hundred
   times longer, and two such tests then miss their 5 s windows on CI**~~ (no invariant: it concerns

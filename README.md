@@ -80,7 +80,7 @@ pip install 'log-foundry>=1,<2'   # pin to the frozen API above
 >   injects through `client=`** rather than the old `sdk` keyword, with no alias, and the sink attribute the
 >   library assigns for interruptible backoff is **`log_foundry_stop_signal`**, not
 >   `stop_signal` — a prefixed name cannot silently overwrite one your own sink already uses.
->   Since 1.2.1 that event is its own, one per sink:
+>   Since 1.3.0 that event is its own, one per sink:
 >   it is set when a shutdown starts,
 >   stays set for a delivery after it, and is cleared when `configure()` installs it again.
 >
@@ -643,7 +643,9 @@ A few conventions hold across every sink below:
   since nothing would read it; `SQLiteSink`'s required `database` is the one exception.
   The tables show the destination-defining arguments only; sinks that retry also take `max_retries`.
 - **Ownership.** A resource the sink opens itself is closed on `shutdown()`; an injected one is left
-  open for you to manage.
+  open for you to manage, with two exceptions: `AzureEventHubsSink` closes a `producer=` you passed
+  in, and `NATSSink` closes a `client=` you passed in, without flushing or draining it first, when
+  the sink is closed.
 - **Forking.** A forked child repairs the library automatically — it rebuilds the worker so it keeps
   delivering, re-initialises every lock (without which the child's *first* log call can deadlock),
   and re-opens any file it inherited, leaving unwritten whatever the parent still had pending, so
@@ -1288,7 +1290,7 @@ offered one. The event is set when a shutdown starts. It stays set for a deliver
 sink the library reaches after `shutdown()` with no `configure()` between backs off not at all,
 though every attempt is still made; it is cleared when `configure()` installs it again, and
 the sink is then assigned it again. A `sink_factory` that returns a sink it built before is the
-exception in 1.2.1: the `configure()` that installs the factory cannot reach a sink not yet built,
+exception in 1.3.0: the `configure()` that installs the factory cannot reach a sink not yet built,
 so such a sink keeps an event a `shutdown()` set. A forked child keeps the same object, and its own
 `shutdown()` sets the child's copy. **Honour it in your retry backoff** — pass it to
 `Event.wait(timeout)` instead of calling `time.sleep`:
