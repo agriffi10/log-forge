@@ -961,14 +961,26 @@ def pair_takes(events: Sequence[SinkEvent]) -> Pairing:
 def take_of_each_close(events: Sequence[SinkEvent]) -> list[int | None]:
     """Returns, for each close in order, the index of the take it discharges, or ``None``.
 
-    Each close discharges the earliest take of the sink not yet discharged that was recorded
-    before it entered. Earliest and not latest, because two takes can both precede the closes
-    they own: a ``configure()`` hands its close to a closer thread that has not started when a
-    ``shutdown()`` takes the re-armed sink and closes it inline, so the closes enter in the
-    reverse of the takes' order and the latest take would serve both. Whichever close a take is
-    paired with, the stretch between two closes' takes is the same. A close with no take left
-    to discharge is ``None``: the record missed a take, which is a wiring failure, never a
-    reason to judge that close against a wider window.
+    It is :func:`pair_takes`'s ``owners``: each close discharges the earliest take of the sink
+    not yet discharged that was recorded before it entered, once each take a put-back undid has
+    been removed (SPEC-110).
+
+    In the library a sink's next take waits for its close. Every take site asks
+    ``Runtime.held`` under ``_state._lock`` first, and a taken entry stays in flight, ``held``
+    true, until its close's release discharges it, after ``sink.close()`` has entered and so
+    after its :class:`Close` is recorded. So a sink's takes and closes alternate in the record.
+    Two takes are pending at once only where a take's entry is discharged with no close, and
+    there are three routes to that: a put-back, which :func:`pair_takes` undoes; a release that
+    ``releasable`` refuses, which is a forked child's refusal of a sink its parent recorded; and
+    a detached release whose closer thread never starts. An entry never discharged at all is not
+    a fourth: it keeps ``held`` true for good, so no second take of the sink can follow it. The
+    concurrent half forks nothing and has never failed to start a thread, so in every record the
+    soak makes today the earliest pending take and the latest are one take, and the rule's choice
+    decides no verdict. Earliest is kept by the settled decision, whose *Rejected* list holds
+    latest-take pairing (SPEC-110 corrected this rationale; the rule is unchanged).
+
+    A close with no take left to discharge is ``None``: the record missed a take, which is a
+    wiring failure, never a reason to judge that close against a wider window.
 
     Args:
       events: One sink's events, in the order recorded.
@@ -993,6 +1005,12 @@ def check_unowed_repeat(events: Sequence[SinkEvent]) -> None:
     excuses nothing, since that is #339's double close. A close with no take of its own is
     reported as ``untaken`` and excuses nothing either.
 
+    SPEC-110: the takes are :func:`pair_takes`'s, so no close is paired with a take a put-back
+    undid. A put-back that names no pending take, or more than one, is reported as
+    ``unpaired-put-back@<index>``, its position in the sink's events: like ``untaken``, a wiring
+    failure of the soak itself, which no known row may explain. The keys come in that order:
+    ``untaken``, then ``unpaired-put-back``, then ``repeat``.
+
     Args:
       events: One sink's events, in the order recorded.
 
@@ -1000,8 +1018,9 @@ def check_unowed_repeat(events: Sequence[SinkEvent]) -> None:
       None.
 
     Raises:
-      CloseBroken: ``repeat@<count>`` once for each count at which it happened, and
-        ``untaken@<count>`` for each close with no take to discharge.
+      CloseBroken: ``repeat@<count>`` once for each count at which it happened,
+        ``untaken@<count>`` for each close with no take to discharge, and
+        ``unpaired-put-back@<index>`` for each put-back no single pending take is named by.
     """
     closes = [(index, event) for index, event in enumerate(events) if isinstance(event, Close)]
     pairing = pair_takes(events)
@@ -1042,6 +1061,11 @@ def owed_between(between: Sequence[SinkEvent]) -> bool:
     taken and closed, as owed. Nothing else owes the second close either: not a ``Note`` alone,
     not a ``Write`` with no ``Note`` of its thread before it in the stretch, and not a ``Note``
     on one thread with a ``Write`` on another.
+
+    **Nor a put-back** (SPEC-110). A :class:`PutBack` returns a sink that was already owed to
+    the record, arming nothing, so it is no writer's arm and no log's entry and write; it can lie
+    between two closes' takes, as the undoing of a take neither close owns, and excuses nothing
+    there.
 
     Args:
       between: One sink's events strictly between the two takes, in the order recorded.

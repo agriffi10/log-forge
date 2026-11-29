@@ -36,12 +36,12 @@ that lands inside the take.
 
 The order guarantees that one direction and no more. The library can also return a taken sink to
 the owed record with no arm (``_CloseRegistry.put_back``, for a take whose close was never handed
-off), and the soak records nothing when it does, so a ``Note`` before the last take with no arm
-after it can also be a log whose read followed a take that was put back. A sink put back is owed
-again and a later take owns its close, and against that take the log's ``Note`` reads true. When
-the take put back is the sink's last, though, this row explains a record whose sink is still owed
-a close, which its item says it is not: ``docs/architecture.md`` §12 holds that open (*The soak
-records nothing when the library puts a taken sink back*).
+off), so a ``Note`` before a take with no arm after it can also be a log whose read followed a
+take that was put back. Since SPEC-110 the soak records that as a ``PutBack`` naming the take it
+undoes, and the late-write row reads the last take no put-back undid: against that take such a
+log's ``Note`` reads true, since it passed its owed check before it. Once a put-back follows the
+take that stood, the library still owes the sink a close, which the orphan item says its sink is
+not, so the row explains nothing there.
 
 ``FILED_NIGHTS`` is read as text by ``scripts/pr-queue/queue.sh`` on ``refs/pr-queue/main``, so
 each entry is one line, four spaces in: ``"<run id>-<attempt>": "<§12 lead>",``.
@@ -89,8 +89,9 @@ def orphan_late_write(events: Sequence[SinkEvent], closes: Closes) -> bool:
     appends a write's event under the same lock that counts it, so the event order is the count
     order. Each must be on a thread not named ``log-foundry-*``, so a worker-path late write is
     never read as the orphan path's (invariant 6); that thread's last :class:`Note` for the sink
-    must come before the sink's last :class:`Take`, where a log that passed its owed check before
-    the take has it; and nothing may arm the sink after that take.
+    must come before the sink's last :class:`Take` that no :class:`PutBack` undid, where a log
+    that passed its owed check before the take has it; and nothing may arm the sink, or put it
+    back, after that take. With every take undone, nothing matches (SPEC-110 FR-003).
 
     The last two clauses read as they do because the soak records a ``Take`` once the library's
     take has returned, after the sink left the owed record and under the lock an arm is made
@@ -100,12 +101,14 @@ def orphan_late_write(events: Sequence[SinkEvent], closes: Closes) -> bool:
 
     A match is not the same thing as "passed its owed check before the take", in two ways. A log
     that did pass before the take is not matched when anything armed the sink after it, another
-    log included. And a ``Note`` before the last take with no arm after it can also be a log
-    whose read followed a take the library put back: ``_CloseRegistry.put_back`` arms nothing and
-    the soak records nothing for it. A sink put back is owed again and a later take owns its
-    close, and against that take the log's ``Note`` reads true. Where the take put back is the
-    sink's last, this answers ``True`` for a sink the library still owes a close, which
-    ``docs/architecture.md`` §12 holds open.
+    log included. And a ``Note`` before a take with no arm after it can also be a log whose read
+    followed a take the library put back, which arms nothing. The soak records that put-back,
+    and :func:`model_oracles.pair_takes` reads it as the undoing of the take it names, so the row
+    reads the last take that stood, against which such a log's ``Note`` reads true. A put-back
+    after the take that stood refuses: the library still owes the sink a close then, and the
+    orphan item's sink is owed nothing. Reading the last take recorded instead of the last that
+    stood would change no answer while the refusal is in place, since an undone take after the
+    one that stood has its put-back after it too; the row reads the one its clauses mean.
 
     Args:
       events: One sink's events, in the order recorded.

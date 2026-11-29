@@ -2246,7 +2246,7 @@ an item leaves this list when a spec closes it, not because the arc names it.
   admits that interleaving and the failure matches it, the premise assertion having passed, but
   it was not reproduced. The outer test fails on any red test in the two child modules, so it
   inherits every timing assumption they make.
-  Since SPEC-099, `test_the_soak_is_wired[http]` is also one of the eight wiring items that
+  Since SPEC-099, `test_the_soak_is_wired[http]` is also one of the nine wiring items that
   `model-soak.yml` runs every night on `main` (`WIRING` in `scripts/model-soak-report.py`), and
   no known-shape row explains a wiring item. A night on a loaded runner can therefore go red on
   this bound, and a red scheduled night stops the PR queue until a pull request files it in
@@ -2262,9 +2262,9 @@ an item leaves this list when a spec closes it, not because the arc names it.
   took 768.50 s where the night before, run 45793914793 at `eee6737d`, took 415.05 s with 62
   known and none new. Re-run alone at `35b2f55d` on an idle ten-core macOS machine, that item
   passed 6 of 6 times in 0.43 to 0.45 s. So every soak item is exposed to this bound on a loaded
-  runner, 15,000 a night. Of the eight wiring items the paragraph above names, only the three
+  runner, 15,000 a night. Of the nine wiring items the paragraph above names, only the three
   `test_the_soak_is_wired` items make bounded calls; they run `_interleaving` with no soak
-  verdict, and the other five make none. Since SPEC-109 a soak item's small overrun is a known
+  verdict, and the other six make none. Since SPEC-109 a soak item's small overrun is a known
   shape, as the last paragraph of this item says; until then no row could excuse the gating
   bound inside a soak item.
   ~~**Closed by** two test changes. The soak's bound needs to hold on a loaded 4-CPU runner
@@ -2394,35 +2394,6 @@ an item leaves this list when a spec closes it, not because the arc names it.
   lead of a §12 bullet, open or struck under *Resolved*, because an item's closing change must
   leave its filing in place: removing the line puts the night back to blocking while it is inside
   the queue's window of 30 scheduled runs.
-
-- **The soak records nothing when the library puts a taken sink back, so a take that closed nothing
-  reads as one that closed** (SPEC-099; invariant 5; found on 2026-11-29 by the first diff review
-  of the change that moved the soak's `Take` record after the library's take, and not fixed with
-  it). `_CloseRegistry.put_back` returns a taken sink to the owed record with `setdefault`, arming
-  nothing, and it is not among the four names the soak wraps (`_WRAPPED` in
-  `tests/test_invariants_model.py`: `arm`, `take`, `_note_orphan_emit` and `_get_worker`). Its
-  one caller is `_put_back_ordered`, which `_close_owed` reaches in its `finally` for each taken
-  sink it handed to no closer, and which `_put_back_rest` reaches for the ordered members a
-  release took and did not hand on. So the soak's record keeps a `Take` whose close never ran,
-  and nothing in it says so. Two consequences, each shown by a forced probe of that review on
-  the change's tree, with a `KeyboardInterrupt` raised from `_inline_close_choice` between a
-  `shutdown()`'s take and its close, and neither met unforced. A log whose owed read follows a
-  put-back take finds the sink owed and arms nothing, so no `Arm` follows that `Take`: the record
-  reads `note arm write take`, then `note write` for the second log, and a second `shutdown()`
-  takes the sink and closes it at count 2 with no finding. And when a sink's last take is one
-  that was put back, `orphan_late_write` (`tests/soak_known.py`) answers `True`, so the known row
-  explains a record whose sink the library still owes a close, which that row's item says it is
-  not: after one close at count 1, a second log that arms and writes, and a second `shutdown()`
-  interrupted that way, the record carries `late-write@1`, the row explains it, and
-  `_CloseRegistry.owes` answers `True` for the sink. The review's counter on `put_back` counted
-  none over 1,500 soak items (seeds 0 to 499, in the three forms), and its self-check counted the
-  one an interrupted stop makes. A third consequence is read from the oracle on a constructed
-  record and was not forced through the library: a put-back `Take` stays the earliest take no
-  close has discharged, so `take_of_each_close` (`tests/model_oracles.py`) gives it the next
-  close, and a Shape A pair that follows a log's `Note` and `Write` after the put-back take then
-  reads as owed. It predates that change: the take is recorded under either order. **Closed by**
-  an event for the put-back in the soak's record, wrapped by name like the other four, which the
-  known row and the repeat rule read as that take's undoing.
 
 - **zizmor's `self-repository` finding is open on five workflows** (no invariant: it concerns the
   workflows, not the library; recorded by SPEC-099's session on 2026-11-25, when the alert on its
@@ -2716,6 +2687,46 @@ an item leaves this list when a spec closes it, not because the arc names it.
   calls share those three, so the line number disambiguates nothing.
 
 ### Resolved
+
+- ~~**The soak records nothing when the library puts a taken sink back, so a take that closed nothing
+  reads as one that closed**~~ (SPEC-099; invariant 5; found on 2026-11-29 by the first diff review
+  of the change that moved the soak's `Take` record after the library's take, and not fixed with
+  it). `_CloseRegistry.put_back` returns a taken sink to the owed record with `setdefault`, arming
+  nothing, and it is not among the four names the soak wraps (`_WRAPPED` in
+  `tests/test_invariants_model.py`: `arm`, `take`, `_note_orphan_emit` and `_get_worker`). Its
+  one caller is `_put_back_ordered`, which `_close_owed` reaches in its `finally` for each taken
+  sink it handed to no closer, and which `_put_back_rest` reaches for the ordered members a
+  release took and did not hand on. So the soak's record keeps a `Take` whose close never ran,
+  and nothing in it says so. Two consequences, each shown by a forced probe of that review on
+  the change's tree, with a `KeyboardInterrupt` raised from `_inline_close_choice` between a
+  `shutdown()`'s take and its close, and neither met unforced. A log whose owed read follows a
+  put-back take finds the sink owed and arms nothing, so no `Arm` follows that `Take`: the record
+  reads `note arm write take`, then `note write` for the second log, and a second `shutdown()`
+  takes the sink and closes it at count 2 with no finding. And when a sink's last take is one
+  that was put back, `orphan_late_write` (`tests/soak_known.py`) answers `True`, so the known row
+  explains a record whose sink the library still owes a close, which that row's item says it is
+  not: after one close at count 1, a second log that arms and writes, and a second `shutdown()`
+  interrupted that way, the record carries `late-write@1`, the row explains it, and
+  `_CloseRegistry.owes` answers `True` for the sink. The review's counter on `put_back` counted
+  none over 1,500 soak items (seeds 0 to 499, in the three forms), and its self-check counted the
+  one an interrupted stop makes. A third consequence is read from the oracle on a constructed
+  record and was not forced through the library: a put-back `Take` stays the earliest take no
+  close has discharged, so `take_of_each_close` (`tests/model_oracles.py`) gives it the next
+  close, and a Shape A pair that follows a log's `Note` and `Write` after the put-back take then
+  reads as owed. It predates that change: the take is recorded under either order. **Closed by**
+  an event for the put-back in the soak's record, wrapped by name like the other four, which the
+  known row and the repeat rule read as that take's undoing. → **closed by
+  SPEC-110** (2026-11-29). The soak wraps `_CloseRegistry.put_back` as a fifth name and records a
+  `PutBack` once the library's put-back has returned, under `_state._lock`, naming by `id()` the
+  in-flight entry its take returned, which every `Take` now records as `entry` and the record
+  keeps alive for the test. `pair_takes` (`tests/model_oracles.py`), the one walk the repeat rule
+  and the late-write row both read, removes the take a put-back names; a put-back that names no
+  pending take, or more than one, is `unpaired-put-back`, a wiring failure of the soak that no
+  row may explain. `orphan_late_write` reads the last take no put-back undid and refuses once a
+  put-back follows it. So the second consequence now stays red, `late-write@1` with no known
+  shape; the third reads `repeat@2`, as the same steps do with no put-back; and the first reads
+  clean against the take that did close the sink. Three forced runs in
+  `tests/test_soak_known.py` hold each through the library.
 
 - ~~**Tagging the pending release `v1.3.0` without renaming its notes file silently ships generated
   notes**~~ (found by SPEC-093's completion ritual, 2026-11-20; unfixed under the audit scope

@@ -29,11 +29,13 @@ KNOWN_PREFIX = "known soak finding:"
 """How a known soak item's reason starts; the nightly report's floor reads it."""
 
 KINDS = ("repeat", "late-write")
-"""The sink signature kinds a row may explain; no other row explains a sink, ``untaken`` above all.
+"""The sink signature kinds a row may explain; no other is ever explained, ``untaken`` above all.
 
 ``untaken`` is a close with no take to discharge, a wiring failure of the soak itself, and a row
-in the clearing file claiming to explain it would excuse a broken record; the kinds are held here,
-outside the clearing file, so a clearing pull request cannot widen them. A row of the
+in the clearing file claiming to explain it would excuse a broken record. So is
+``unpaired-put-back`` (SPEC-110), a put-back that names no pending take, or more than one: the
+record then cannot say which take was undone. The kinds are held here, outside the clearing
+file, so a clearing pull request cannot widen them. A row of the
 :data:`OVERRUN` kind explains no sink signature either: it is read by :func:`explain_overrun`
 alone, over the calls a soak item found over their bound (SPEC-109).
 """
@@ -96,8 +98,9 @@ def explain(
     """Returns the known shape behind each of one sink's signatures, or ``[]`` if any is new.
 
     A signature is explained by the first row of its kind whose predicate holds for the sink. Only
-    rows of a kind in :data:`KINDS` are read, so ``untaken`` is never explained, whatever row a
-    clearing pull request plants, and an overrun row is never read here. A sink-kind row with no
+    rows of a kind in :data:`KINDS` are read, so neither ``untaken`` nor ``unpaired-put-back`` is
+    ever explained, whatever row a clearing pull request plants, and an overrun row is never read
+    here. A sink-kind row with no
     predicate explains nothing, rather than raising ``TypeError`` on the call (SPEC-109 FR-002).
 
     Args:

@@ -1,14 +1,19 @@
 """SPEC-099 FR-001 and FR-002: the known soak shapes, the reading of a red run, and their guards.
 
-The late-write predicate's corpus isolates one clause per row, so each clause's mutant reddens its
-own row and no other. ``test_no_known_row_explains_shape_a`` holds the live ``KNOWN`` to never
-reading Shape A's record, or the forced ``fenced`` record, as known; the forced record is a fixed
-copy of a measurement, and :func:`test_the_forced_fenced_choreography_records_the_fixed_record`
-re-records it from the live choreography so the copy cannot go stale unseen. The write-site roster
-holds the one fact about the library the late-write predicate rests on, and
+The late-write predicate's corpus isolates one clause per row in its first five rows, which hold
+no put-back, so each clause's mutant reddens its own row and no other. Its last five each carry a
+``PutBack`` (SPEC-110) and are named by the mutant that reddens them; removing the row's refusal
+after a trailing put-back reddens two of them. ``test_no_known_row_explains_shape_a`` holds the
+live ``KNOWN`` to never reading Shape A's record, or the forced ``fenced`` record, as known; the
+forced record is a fixed copy of a measurement, and
+:func:`test_the_forced_fenced_choreography_records_the_fixed_record` re-records it from the live
+choreography so the copy cannot go stale unseen. The write-site roster holds the one fact about
+the library the late-write predicate rests on, and
 :func:`test_a_log_that_passed_its_owed_check_inside_the_take_is_recorded_before_it` forces the one
 fact about the soak's record it rests on: a ``Take`` is recorded after the library's take, so a
-log that passed its owed check inside the take is recorded before it. This file sits outside the
+log that passed its owed check inside the take is recorded before it. Three forced runs make the
+library put a taken sink back, one for each consequence §12 recorded before SPEC-110 closed it,
+and hold the soak's record of each to what the rules now make of it. This file sits outside the
 soak's import closure, so editing it does not trigger the nightly workflow's pull-request run.
 """
 
@@ -95,7 +100,7 @@ SECOND_CONSEQUENCE: list[SinkEvent] = [
     Take(by="_close_owed", entry=2),
     PutBack(entry=2, by="_put_back_ordered"),
 ]
-"""SPEC-110 FR-003's second consequence: a second log arms and writes, and the last take is put back.
+"""SPEC-110 FR-003's second consequence: a second log arms and writes, then the last take is undone.
 
 Written with the forced run's thread names and labels, so that
 :func:`test_a_forced_put_back_of_the_last_take_is_not_the_orphan_late_write` holds this fixed

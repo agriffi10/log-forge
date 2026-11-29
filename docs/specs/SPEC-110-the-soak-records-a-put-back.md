@@ -207,12 +207,17 @@ return type are unchanged.
 **Why identity and not order.** A put-back removes the take it names, not the earliest pending one.
 No second take of a sink can land between a take and its put-back: the taken entry stays in flight
 until `put_back` discharges it (`finish`, `:744`), `held` is true all that time (`:1676-1677`), and
-every take site refuses a held sink (`:5263`, `:6683`, `:6745`). But two takes can still be pending
-in the record at once where a take records no close: a take whose release `releasable` refuses
-(`:2851`), which is a forked child's refusal of a sink its parent recorded, leaves a `Take` with no
-`Close`. A later take of the sink, once re-armed, is then pending beside it. If that later take is
-put back, removing the earliest would leave the take that was undone to discharge the next close.
-The concurrent half forks nothing, so the two rules agree on every record the soak makes today;
+every take site refuses a held sink (`:5264`, `:6683`, `:6747`). But two takes can still be pending
+in the record at once where a take's entry is discharged with no close. Three routes do that: a
+put-back; a release `releasable` refuses (`:2851`, the refusal at `:3058-3062`), which is a forked
+child's refusal of a sink its parent recorded; and a detached release whose closer thread never
+starts (`_start_closer` returning `None`, `:3072-3076`). The last two leave a `Take` with no
+`Close` and no `PutBack`. An entry never discharged at all is not a fourth route: it keeps `held`
+true for good, so no second take of the sink can follow it. After either of the last two, a later
+take of the sink, once re-armed, is pending beside the first. If that later take is put back,
+removing the earliest would leave the take that was undone to discharge the next close. The
+concurrent half forks nothing and has never failed to start a thread, so the two rules agree on
+every record the soak makes today;
 identity is what keeps the walk right where they would not, and FR-004's "two pending, the later
 put back" case constructs it.
 
@@ -297,7 +302,7 @@ explains nothing, by either clause, and the sink's finding has no known shape.
 **The first consequence, read by the row.** A log whose owed read followed a put-back take finds
 the sink owed and arms nothing. Its `Note` can be anywhere before the next standing `Take`: before
 the undone `Take`, between that `Take` and its `PutBack` (the take section and `_close_owed`'s
-`finally` are separate sections of `_state._lock`, `:5258` and `:5341`), or after the `PutBack`.
+`finally` are separate sections of `_state._lock`, `:5256` and `:5341`), or after the `PutBack`.
 Wherever it is, it precedes the next `Take` that stands. So if that log's write lands after the close that `Take` owns, the row reads it
 against the take that stood. That is a log that passed its owed check before the take that closed
 the sink, which is the orphan item's race, and the row explains it as it would with no put-back.
@@ -472,7 +477,10 @@ are measurements of their nights and are left as they are.
 - a paragraph states that a put-back undoes the take it names by `entry`, that an unpaired one is
   a wiring failure no row explains, and that the late-write row explains nothing after a trailing
   put-back;
-- the fence gains "a take the library puts back is undone, by identity";
+- the fence is rewritten to carry "a put-back undoes the take it names". The fence was 776 bytes
+  against `scripts/docs-lint.sh`'s 800-byte cap (`DIGEST_MAX_BYTES`), so the clause and SPEC-110's
+  name cannot simply be added: the rewrite keeps "between the takes" and trims elsewhere, under
+  the cap with headroom;
 - *Do NOT build* gains "a put-back paired by order rather than by the entry it names, or read as
   an excuse";
 - under the existing `### 2026-11-29` heading, a new first entry reads **Refined** by SPEC-110.
@@ -524,16 +532,19 @@ and in the soak decision's *Why a writer's arm, and the earliest take* (`:88-94`
 `6430b618`, that interleaving cannot happen. The sink change's take leaves its entry in flight
 until its closer's release discharges it (`release`, `finish`), and that comes after the closer's
 `sink.close()` has entered and so after its `Close` is recorded. `held` is true for that whole time,
-and `_close_owed` refuses a held sink (`:5263`). So a `shutdown()` cannot take the sink until the
+and `_close_owed` refuses a held sink (`:5264`). So a `shutdown()` cannot take the sink until the
 sink change's close has been recorded, and the two closes cannot enter in the reverse of their
 takes' order. The build reads the source again at the branch head:
 
 - **If the sentence is stale there, as it is at `6430b618`,** the build rewrites it in all three
   places to say what is true. Earliest-take pairing stays, by the settled decision, whose
   *Rejected* list keeps latest-take pairing. In the library a sink's next take waits for its close,
-  so a sink's takes and closes alternate in the record. The exceptions are a take that records no
-  close, either a put-back, which this spec now undoes, or a release `releasable` refuses, which is
-  a forked child's and which the concurrent half never makes. So in every record the soak makes
+  so a sink's takes and closes alternate in the record. The exceptions are a take whose entry is
+  discharged with no close, by three routes: a put-back, which this spec now undoes; a release
+  `releasable` refuses (`:3058-3062`), which is a forked child's; and a detached release whose
+  closer thread never starts (`:3072-3076`). The concurrent half makes neither of the last two.
+  An entry never discharged keeps `held` true for good, so it cannot precede a second take, and is
+  not an exception. So in every record the soak makes
   today the earliest and the latest pending take are one take, and the rule's choice does not decide
   a verdict. The decision's History entry for SPEC-110 says the rationale was corrected and the
   rule was not.

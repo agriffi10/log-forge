@@ -310,7 +310,7 @@ def selection(text: str) -> list[str]:
 
 
 def check_selection(text: str) -> list[str]:
-    """(13) The selection is exactly 6 soak items and the eight of the wiring set at seeds 0-1."""
+    """(13) The selection is exactly 6 soak items and the nine of the wiring set at seeds 0-1."""
     ids = selection(text)
     soaked = [item for item in ids if item.startswith(report_mod.SOAK)]
     rest = sorted(set(ids) - set(soaked))
@@ -663,7 +663,7 @@ def _xml(bodies: list[str], wiring: dict[str, str] | None = None) -> str:
 
     Args:
       bodies: Each soak item's inner XML, empty for a pass.
-      wiring: The wiring items to write and their bodies; all eight passing when ``None``.
+      wiring: The wiring items to write and their bodies; all nine passing when ``None``.
 
     Returns:
       The document.
