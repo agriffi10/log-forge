@@ -4,7 +4,9 @@ name: Model soak
 #
 # A red soak item whose every finding has a shape an open item of `docs/architecture.md` §12
 # records (`tests/soak_known.py`) ends as an expected failure and the run stays green, under each
-# shape's nightly ceiling (`tests/soak_ceilings.py`). Anything else turns the run red, and a red
+# shape's nightly ceiling (`tests/soak_ceilings.py`). So does a soak item whose only gating failure
+# is a small overrun of calls given no timeout, the shape `starved-instant-call` (SPEC-109).
+# Anything else turns the run red, and a red
 # SCHEDULED night stops the PR queue until a pull request files it (`scripts/pr-queue/PROTOCOL.md`);
 # a dispatch's or a pull request's run never reaches the queue. `tests/test_model_soak_workflow.py`
 # holds this file to what the soak needs, and `scripts/pr-queue/queue.sh` reads its runs by this

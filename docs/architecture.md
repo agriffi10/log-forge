@@ -2262,10 +2262,11 @@ an item leaves this list when a spec closes it, not because the arc names it.
   took 768.50 s where the night before, run 45793914793 at `eee6737d`, took 415.05 s with 62
   known and none new. Re-run alone at `35b2f55d` on an idle ten-core macOS machine, that item
   passed 6 of 6 times in 0.43 to 0.45 s. So every soak item is exposed to this bound on a loaded
-  runner, 15,000 a night, and not only the eight wiring items the paragraph above counts. No
-  `KNOWN` row is added for it: a row explains a signature read from a sink's close record
-  (`tests/soak_known.py`), and this is the gating timing bound failing inside a soak item, which
-  no row may excuse, so a later loaded night is red again until this bound changes.
+  runner, 15,000 a night. Of the eight wiring items the paragraph above names, only the three
+  `test_the_soak_is_wired` items make bounded calls; they run `_interleaving` with no soak
+  verdict, and the other five make none. Since SPEC-109 a soak item's small overrun is a known
+  shape, as the last paragraph of this item says; until then no row could excuse the gating
+  bound inside a soak item.
   ~~**Closed by** two test changes. The soak's bound needs to hold on a loaded 4-CPU runner
   without letting a real stall through, for instance by subtracting the time the calling thread
   was not scheduled rather than widening `EPSILON`, which `_machine` rules out. The fast-return
@@ -2308,11 +2309,56 @@ an item leaves this list when a spec closes it, not because the arc names it.
   way: on four CPUs under
   96 busy-loops `main`'s tests failed 1 item in four runs at twelve workers and none in four at
   six or eight, which took 102 to 119 s against 76 to 90 s.
-  **Closed by** a decision about what this bound means on a loaded runner, which is a spec's to
+  ~~**Closed by** a decision about what this bound means on a loaded runner, which is a spec's to
   make and Andrew asked for on 2026-11-27: no use of `schedstat`'s wait count measured here
   separates a caller starved of a CPU from one that is stalled, and that count was not truthful
   on the kernel measured. Until then a night that fails this bound on load is filed under this
+  item.~~
+  **Narrowed on 2026-11-29 by SPEC-109: the soak half is answered, and the gating half stays
+  open.** Andrew decided what the bound means in the soak on 2026-11-27: a small overrun is a
+  known shape under a nightly ceiling, so an isolated one no longer stops the PR queue and many
+  still do, and the 1.0 s bound stays as it is everywhere.
+  *The soak half.* A soak item whose only gating failure is calls given no timeout, each
+  returning at most `OVERRUN_LIMIT`, 0.5 s, past the bound (1.5 s in all, inclusive), with a
+  clean or wholly known close count, ends as the known shape `starved-instant-call`, whose row in
+  `tests/soak_known.py` names this item; the test itself is `explain_overrun` in
+  `tests/soak_verdict.py`. A call with a budget fails at any size, and so does a call given no
+  timeout past 1.5 s. The limit: the one overrun measured on an unburned runner went 0.029 s past
+  the bound (night 45975518690), two dispatches with artificial busy loops beyond any real night
+  went at most 0.439 s and 0.880 s past it, and the shortest stall the library can add to such a
+  call, the 2.0 s closer grace, lands at least 1.0 s past it, so 0.5 s leaves a gap of 0.5 s
+  below that. The ceiling is 2 items a night (`tests/soak_ceilings.py`): twelve unburned
+  15,000-item runs of the real runner, six nights and dispatches on `main` and six measurement
+  dispatches of the library at `72c5001f`, the slow-mode run 46279947238 among them, had at most
+  1 such item a night. Both burned runs would fail the night: in 46278694154 all 14 items were
+  within the limit, over the ceiling, and in 46279952211 15 of 28 were past it.
+  *The gating half.* `test (py3.12)` and `test (py3.13)` run the gating model items, and the
+  three `test_the_soak_is_wired` items run `_interleaving` in the soak's job with no soak
+  verdict. All of them still hold the 1.0 s bound strictly, by Andrew's choice, and can still
+  fail on a loaded runner; a night that fails a wiring item on load is still filed under this
   item.
+  **Closed by** a remedy for those items that keeps a real stall visible, or a decision recorded
+  as a Known Constraint that the gating job may flake under load. Either way, the change that
+  closes it files the soak half as an item of its own under `### Open` and moves the
+  `starved-instant-call` row's `item` to that item's lead in the same change, because the soak's
+  own `-n 12` keeps the runner loaded every night, so a starved call stays possible whatever is
+  done about the gating half (SPEC-109 FR-002; `test_splitting_the_timing_item_keeps_the_row_open`
+  in `tests/test_soak_future_edits.py` applies that closure to a copy of the tree).
+
+- **The soak's ceiling check reads any run of 8 to 40 hex digits as the commit a ceiling was
+  measured at, so a run id alone passes as one** (no invariant: the soak's own record; found by
+  SPEC-109's plan on 2026-11-29, and not fixed with it). `ceiling_findings` in
+  `tests/test_soak_known.py` requires each entry of `tests/soak_ceilings.py` to name "the commit
+  it was measured at" by matching `\b[0-9a-f]{8,40}\b` in the entry's comment. A GitHub Actions
+  run id is 11 decimal digits, and every decimal digit is a hex digit, so a comment citing only
+  run ids, such as `run 45975518690`, passes the check with no commit at all. That matters
+  because the commit is what lets a later reader re-measure a ceiling: a ceiling anchored to
+  nothing reads as derived while no one can repeat its measurement, and a measurement-branch sha
+  that is never merged is as unreachable. Both comments in the file today do cite a real commit,
+  so nothing is wrong yet; the check just cannot tell. **Closed by** a commit pattern the check
+  can tell from a run id, for instance one that requires at least one letter `a` to `f`, or a
+  short sha resolved with `git cat-file -e` against the repository, with a row in the check's
+  corpus whose comment cites only a run id and must be refused.
 
 - **Seventeen tests assert a falsy `flush()` over a drain nothing holds back, the race the
   fast-return test had** (invariant 2, the announced loss; no spec; found on 2026-11-27 by the

@@ -42,6 +42,8 @@ twice the slowest return seen under load, and half the 2.0 s closer grace, the s
 the cells must see. Above 1.0 s that self-wait passes unseen; below it, load reddens honest calls.
 A CI leg whose worst margin over passing cells exceeds `MARGIN_REDERIVE` stops the merge, and the
 remedy is a spec revision that re-derives the value, never an edit of the constant to quiet one run.
+SPEC-109 left it at 1.0 s everywhere: the nightly soak's `OVERRUN_LIMIT` is a second number, read
+only after the bound has failed a soak item, and is never read in place of `EPSILON`.
 
 **Rejected:** pinning at a class or a signature prefix, which hides a second defect; a non-strict
 `xfail` or a skip, which outlives the fix; and a hand list of withheld cells, which outlives its
@@ -51,6 +53,13 @@ pin.
 before the differing verdict has reached the owner.
 
 ## History
+
+### 2026-11-29
+
+- **Refined** by SPEC-109: `EPSILON` is unchanged at 1.0 s in every check of the model test.
+  The soak's `OVERRUN_LIMIT` (0.5 s, `tests/soak_verdict.py`) is not `EPSILON`: it is read
+  only after the bound has failed a soak item, to decide whether that failure is the known
+  starved-call shape, and it changes only by revising SPEC-109 too.
 
 ### 2026-11-15
 

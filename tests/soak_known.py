@@ -2,9 +2,11 @@
 
 This is a **clearing file** (FR-006): a pull request that files a failed scheduled night of the
 model soak changes this file and ``docs/architecture.md`` and nothing else. So it holds only the
-data such a pull request must write: the ``KNOWN`` rows, each with its predicate, and
-``FILED_NIGHTS``. What matches a run against the rows lives in ``tests/soak_verdict.py`` and the
-ceilings in ``tests/soak_ceilings.py``, neither of which a clearing pull request may touch.
+data such a pull request must write: the ``KNOWN`` rows, each sink-kind row with its predicate
+and the overrun row with none (SPEC-109), and ``FILED_NIGHTS``. What matches a run against the
+rows lives in ``tests/soak_verdict.py`` and the ceilings in ``tests/soak_ceilings.py``, neither of
+which a clearing pull request may touch. Each row's name is its own: ``tests/test_soak_known.py``
+holds the names unique, because a name keys its ceiling.
 
 A row names the bold lead of one bullet under ``### Open`` in ``docs/architecture.md`` §12, and a
 default-suite test fails once that item leaves ``### Open``, so the spec that resolves an item
@@ -65,14 +67,19 @@ class Known:
     Attributes:
       name: A short name, printed in the run's summary and recorded as ``soak_known``.
       item: The bold lead of a bullet under ``### Open`` in ``docs/architecture.md`` §12.
-      kind: The signature kind it explains: ``"repeat"`` or ``"late-write"``.
-      predicate: Whether one sink's events and close record have this shape.
+      kind: What it explains: a sink signature kind, ``"repeat"`` or ``"late-write"``, or
+        ``"overrun"``, a small overrun of the gating bound, which ``soak_verdict.explain_overrun``
+        alone reads (SPEC-109).
+      predicate: Whether one sink's events and close record have this shape; ``None`` for the
+        overrun kind, whose whole test lives in ``tests/soak_verdict.py``.
     """
 
     name: str
     item: str
     kind: str
-    predicate: Callable[[Sequence[SinkEvent], Closes], bool] = field(compare=False)
+    predicate: Callable[[Sequence[SinkEvent], Closes], bool] | None = field(
+        default=None, compare=False
+    )
 
 
 def orphan_late_write(events: Sequence[SinkEvent], closes: Closes) -> bool:
@@ -143,7 +150,13 @@ ORPHAN_LATE_WRITE = Known(
     orphan_late_write,
 )
 
-KNOWN: tuple[Known, ...] = (ORPHAN_LATE_WRITE,)
+STARVED_INSTANT_CALL = Known(
+    "starved-instant-call",
+    "Two timing tests fail `test (py3.12)` on a loaded 4-CPU runner",
+    "overrun",
+)
+
+KNOWN: tuple[Known, ...] = (ORPHAN_LATE_WRITE, STARVED_INSTANT_CALL)
 """Every known shape. A row whose item has left ``### Open`` fails the default suite."""
 
 FILED_NIGHTS: dict[str, str] = {

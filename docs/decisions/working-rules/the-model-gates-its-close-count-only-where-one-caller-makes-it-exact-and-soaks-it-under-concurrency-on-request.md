@@ -1,11 +1,13 @@
 ---
 type: Decision
 title: "The model gates its close count only where one caller makes it exact, and soaks it under concurrency every night"
-description: "the model test gates a sink's close count (no close at the previous close's write count, no write after the last close returned) only in its sequential half, where one caller makes it exact; under four callers it is a soak that `model-soak.yml` runs every night on `main` and on a pull request that changes it, and a scheduled night's failed or timed-out attempt stops the PR queue until that night's own filing is on `main`, nothing else stopping or clearing it; the soak excuses a repeat close only for a writer's arm, or a log that entered after the first take and wrote before the second, between the takes; a red item of a known shape is known while its §12 item is open and it is under its ceiling; a bad model switch stops the session. (SPEC-086, SPEC-099)"
+description: "the model test gates a sink's close count (no close at the previous close's write count, no write after the last close returned) only in its sequential half, where one caller makes it exact; under four callers it is a soak `model-soak.yml` runs nightly on `main` and on a pull request changing it, and a failed or timed-out scheduled night stops the PR queue until its own filing is on `main`, nothing else stopping or clearing it; the soak excuses a repeat close only for a writer's arm, or a log that entered after the first take and wrote before the second, between the takes; a red item of a known shape, a small no-timeout overrun among them, is known while its §12 item is open and under its ceiling; a bad model switch stops the session. (SPEC-086, SPEC-099, SPEC-109)"
 ---
 
 `tests/test_invariants_model.py` holds every call it makes to its own timeout plus `EPSILON` in
-both halves, and that bound gates everywhere. The close count is different. In the sequential half
+both halves, and that bound gates everywhere; since SPEC-109 the soak reads a small overrun of a
+call given no timeout as a known shape, after the bound has failed its item, and nothing else
+about the bound changes. The close count is different. In the sequential half
 it is asserted after every step, as `check_repeat`, and after every `shutdown` and exit step, as
 `check_late_write`, with a write counted at the first statement of the delivery method the library
 calls. The concurrent gating runs assert neither rule. Under `LOG_FOUNDRY_MODEL_SOAK=1` the same
@@ -55,14 +57,33 @@ that made it, read from the caller's frame, so a red night is filed from a recor
 armed and who took.
 
 **A known shape is reported as known (SPEC-099).** `tests/soak_known.py` holds a row per soak shape
-that an open item of `docs/architecture.md` §12 records, each with its predicate; a red soak item
+that an open item of `docs/architecture.md` §12 records, a sink-kind row with its predicate and an
+overrun row with none; a red soak item
 whose every finding on every sink has a row ends as a non-strict expected failure naming that item.
 A row whose item leaves `### Open` fails the default suite, so the spec that closes an item removes
 its row. No row may ever explain Shape A's record, which a regression of the swap item SPEC-097
 closed and the open `fenced` item both produce, so either stays red. Each row has a nightly ceiling
 in `tests/soak_ceilings.py`, outside the clearing files, set so a rate that doubles stays under it
 and one that triples passes it; a row a clearing pull request has just filed reads 3 until a
-reviewed pull request measures it.
+reviewed pull request measures it. That holds because a ceiling is looked up by the row's name
+and every name is unique, which `test_every_known_name_is_unique` holds outside the clearing
+files (SPEC-109's first diff review: without it, a clearing-file edit could plant an overrun row
+under the orphan row's name and carry the overrun under that row's 800). The bound a clearing
+pull request still has is 3 for any row it adds. It cannot add a second overrun row, which
+`test_known_holds_at_most_one_overrun_row` refuses (SPEC-109's second diff review), so all it
+can change about the overrun is the one row's lead.
+
+**A small overrun of a call given no timeout is a known shape too (SPEC-109).** The bound is
+the gating `try` block's last assertion, so when it fails a soak item every other gating
+assertion has passed. It then raises `_OverBound`, carrying the same message and every
+over-bound call, and the soak item reads it as the known shape `starved-instant-call` only
+when every over-bound call was given no timeout and returned within `EPSILON +
+OVERRUN_LIMIT`, 1.5 s, and the close count is clean or wholly known. That test lives in
+`tests/soak_verdict.py`, outside the clearing files, and the row in `tests/soak_known.py`
+carries no predicate; its ceiling is 2 items a night. A call with a budget is never excused,
+and neither is any other gating assertion. Andrew decided it on 2026-11-27: an isolated
+starved call should no longer stop the PR queue, and many still should. The gating job and
+the wiring items keep the bound strictly and can still flake under load, by his choice.
 
 **Why a writer's arm, and the earliest take.** A rule that excused any arm between the takes would
 excuse #339 itself, whose second close follows a sink change's arm. At `31dda162` that weaker rule
@@ -87,12 +108,27 @@ dispatch cleared or dodged (SPEC-099's execution-frame review).
 
 **Do NOT build:** a concurrent close count in the gating set; a soak rule that excuses a
 non-writer's arm, or any write between the takes; a known row without an open item; a known row
-that explains Shape A's record; a ceiling in a clearing file; a gating assertion excused as known;
+that explains Shape A's record; a ceiling in a clearing file; a gating assertion other than SPEC-109's small overrun excused as
+known; an overrun of a call with a timeout excused at all;
 a window drawn from the clock; a queue that reads the soak from `main`'s head, clears a night by a
 time, a re-run or a later green night, or lets a dispatch's or a pull request's run block it; or a model switch that
 falls back on a value it cannot parse.
 
 ## History
+
+### 2026-11-29
+
+- **Reversed in part** by SPEC-109, on Andrew's decision of 2026-11-27. ~~A gating assertion
+  excused as known~~ was on the *Do NOT build* list without exception; now a small overrun of
+  calls given no timeout, each at most 0.5 s past the bound, is the known shape
+  `starved-instant-call` under a ceiling of 2, and every other gating assertion still fails
+  the soak item. An overrun row carries no predicate. `EPSILON` is unchanged. Fence and body
+  rewritten in place; the title is unchanged.
+- **Refined** in SPEC-109's first diff review: every `KNOWN` row's name is unique, held outside
+  the clearing files, because a ceiling is looked up by name; the clearing exposure is stated as
+  the 3 it is. After the second diff review `KNOWN` holds one overrun row at most, and a soak
+  item that fails on the bound carries a note naming every over-bound call and what
+  disqualified it.
 
 ### 2026-11-25
 

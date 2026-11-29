@@ -31,6 +31,7 @@ import soak_verdict
 from log_foundry import _lifecycle
 from model_oracles import (
     Arm,
+    Call,
     Close,
     Closes,
     Note,
@@ -234,7 +235,11 @@ def test_a_run_is_known_only_when_every_finding_is(
 
 
 def test_a_row_of_another_kind_is_never_honoured() -> None:
-    """FR-002: a planted row claiming ``untaken`` explains nothing; only repeat and late-write do."""
+    """FR-002: a planted row claiming ``untaken`` explains nothing; of a sink's, only two kinds do.
+
+    Of a sink's signatures only ``repeat`` and ``late-write`` rows explain anything. An overrun
+    row (SPEC-109) explains no sink signature either; ``explain_overrun`` reads it alone.
+    """
     planted = Known("explains-untaken", "A fixture lead", "untaken", lambda _events, _closes: True)
     untaken = [(_UNTAKEN, Closes(1, (1,), (1,)))]
     assert soak_verdict.signatures_of(*untaken[0]) == ["CloseBroken:untaken@1"]
@@ -246,6 +251,261 @@ def test_a_reason_names_each_shape_once() -> None:
     row = FIXTURE_ROW
     text = soak_verdict.reason([row, row])
     assert text == f"known soak finding: {row.name} (§12: {row.item})", text
+
+
+FIXTURE_ROW_ANY = Known(
+    "fixture-any-late-write", "A fixture lead", "late-write", lambda _e, _c: True
+)
+"""A late-write row whose predicate holds for every sink: an overrun must still not read it."""
+
+
+def duplicate_names(rows: Sequence[Known]) -> list[str]:
+    """Returns one finding for each row that reuses an earlier row's name, naming both rows.
+
+    A row's name is the key everything outside the clearing file reads it by: ``ceiling_of``
+    looks the ceiling up by name, the report keys its count and its row by name, and a known
+    item records the names in ``soak_known``. A clearing file could otherwise plant a row of any
+    kind under a measured row's name and ahead of it, and that row would read the measured row's
+    ceiling: an overrun row named ``orphan-write-after-close`` would carry the overrun under a
+    ceiling of 800. Held here, outside the clearing files, so a clearing pull request cannot
+    widen it.
+
+    Args:
+      rows: The ``KNOWN`` rows, in order.
+
+    Returns:
+      The findings, empty when every name is distinct.
+
+    Raises:
+      None.
+    """
+    first: dict[str, int] = {}
+    found: list[str] = []
+    for index, row in enumerate(rows):
+        if row.name in first:
+            found.append(
+                f"row {index} ({row.kind}) reuses the name {row.name!r} of row {first[row.name]}: "
+                "a name keys its ceiling and its report line, so one row would read the other's"
+            )
+        else:
+            first[row.name] = index
+    return found
+
+
+def test_every_known_name_is_unique() -> None:
+    """SPEC-109 review: no two live ``KNOWN`` rows share a name, so none borrows another's ceiling.
+
+    Every row a clearing pull request adds carries a name of its own, so a filing passes this.
+    """
+    assert duplicate_names(soak_known.KNOWN) == []
+
+
+@pytest.mark.parametrize(
+    ("rows", "says"),
+    [
+        (
+            (Known(FIXTURE_ROW.name, FIXTURE_ROW.item, "overrun"), FIXTURE_ROW),
+            "row 1 (late-write) reuses the name 'fixture-late-write' of row 0: a name keys",
+        ),
+        ((FIXTURE_ROW, Known("fixture-overrun", "A fixture lead", "overrun")), ""),
+    ],
+    ids=["a-duplicate-planted-first", "distinct-names"],
+)
+def test_the_name_check_can_actually_fail(rows: tuple[Known, ...], says: str) -> None:
+    """SPEC-109 review: a planted duplicate is named with its reason; distinct names are silent.
+
+    The duplicate is an overrun row planted first under the late-write row's name, the shape a
+    clearing-file edit could plant ahead of a measured row.
+    """
+    found = duplicate_names(rows)
+    if says:
+        assert len(found) == 1 and found[0].startswith(says), found
+    else:
+        assert found == [], found
+
+
+def extra_overrun_rows(rows: Sequence[Known]) -> list[str]:
+    """Returns one finding for each overrun row after the first, naming both rows and their leads.
+
+    ``explain_overrun`` reads only the first row of kind ``overrun``, so a second, placed ahead
+    of the measured one by a clearing-file edit, would take every overrun under its own lead and
+    the unmeasured ceiling of 3, one above the measured 2. Held here, outside the clearing files,
+    so the most a clearing pull request can change about the overrun is the one row's lead.
+
+    Args:
+      rows: The ``KNOWN`` rows, in order.
+
+    Returns:
+      The findings, empty when at most one row is of kind ``overrun``.
+
+    Raises:
+      None.
+    """
+    first: int | None = None
+    found: list[str] = []
+    for index, row in enumerate(rows):
+        if row.kind != soak_verdict.OVERRUN:
+            continue
+        if first is not None:
+            found.append(
+                f"row {index} ({row.name}, under {row.item!r}) is a second overrun row after "
+                f"row {first} ({rows[first].name}, under {rows[first].item!r}): only one may "
+                "read the overrun"
+            )
+        else:
+            first = index
+    return found
+
+
+def test_known_holds_at_most_one_overrun_row() -> None:
+    """SPEC-109 second review: the live table has one overrun row at most, so none can displace it.
+
+    A clearing pull request files a sink-kind row, never a second overrun row, so a filing passes.
+    """
+    assert extra_overrun_rows(soak_known.KNOWN) == []
+
+
+@pytest.mark.parametrize(
+    ("rows", "says"),
+    [
+        (
+            (
+                Known("fixture-overrun", "A fixture lead", "overrun"),
+                FIXTURE_ROW,
+                Known("fixture-second-overrun", "Another fixture lead", "overrun"),
+            ),
+            "row 2 (fixture-second-overrun, under 'Another fixture lead') is a second overrun row",
+        ),
+        ((FIXTURE_ROW, Known("fixture-overrun", "A fixture lead", "overrun")), ""),
+    ],
+    ids=["two-overrun-rows", "one-overrun-row"],
+)
+def test_the_overrun_row_count_check_can_actually_fail(rows: tuple[Known, ...], says: str) -> None:
+    """SPEC-109 second review: a second overrun row is named with its reason; one row is silent."""
+    found = extra_overrun_rows(rows)
+    if says:
+        assert len(found) == 1 and found[0].startswith(says), found
+        assert "only one may read the overrun" in found[0], found
+    else:
+        assert found == [], found
+
+
+LIVE_OVERRUN = "starved-instant-call"
+"""The live overrun row :func:`test_the_overrun_row_is_live` holds (SPEC-109 FR-002)."""
+
+
+def test_the_overrun_row_is_live() -> None:
+    """SPEC-109 FR-002: the live overrun row is of its kind, carries no predicate, names open §12.
+
+    Live content: looked up by name at test time, so the change that ends the excuse removes this
+    test with the row, and the change that closes the timing item moves the row's lead.
+    """
+    row = _live_row(LIVE_OVERRUN)
+    assert row.kind == soak_verdict.OVERRUN == "overrun", row
+    assert row.predicate is None, row
+    assert " ".join(row.item.split()) in open_item_leads(), row.item
+
+
+def test_the_overrun_test_lives_outside_the_clearing_file() -> None:
+    """SPEC-109 FR-002: the clearing file holds no overrun constant or function; the verdict does.
+
+    Read from ``tests/soak_known.py``'s AST, never from its live rows: no top-level assignment of
+    a number, no top-level name naming an overrun or a limit, and no top-level function naming
+    an overrun or a starved call. The instrument finds what an author would name for the
+    overrun; it cannot read intent, and a predicate a clearing pull request adds for a sink row
+    is not its business. The budget, the size and the limit are in ``tests/soak_verdict.py``.
+    """
+    tree = ast.parse((_ROOT / "tests" / "soak_known.py").read_text(encoding="utf-8"))
+    found: list[str] = []
+    for node in tree.body:
+        if isinstance(node, (ast.Assign, ast.AnnAssign)):
+            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+            names = [t.id for t in targets if isinstance(t, ast.Name)]
+            value = node.value
+            if isinstance(value, ast.Constant) and isinstance(value.value, (int, float)):
+                found.append(f"a numeric constant: {names}")
+            found.extend(f"an overrun name: {n}" for n in names if re.search("OVERRUN|LIMIT", n))
+        elif isinstance(node, ast.FunctionDef) and re.search("overrun|starved", node.name):
+            found.append(f"an overrun function: {node.name}")
+    assert found == [], found
+    assert soak_verdict.OVERRUN_LIMIT == 0.5
+    assert soak_verdict.OVERRUN == "overrun"
+
+
+OVERRUN_ROW = Known("fixture-overrun", "A fixture lead", "overrun")
+"""A fixed overrun row, so the reading's corpus does not depend on the live row."""
+
+
+def _took(name: str, budget: float, elapsed: float) -> Call:
+    """Returns a call that began at 0.0 and took ``elapsed`` seconds, exact at the 1.5 s edge.
+
+    Args:
+      name: The operation.
+      budget: Its timeout, 0.0 for none.
+      elapsed: How long it took.
+
+    Returns:
+      The call.
+
+    Raises:
+      None.
+    """
+    return Call(name, 0, budget, 0.0, elapsed)
+
+
+@pytest.mark.parametrize(
+    ("calls", "known", "expected"),
+    [
+        ((_took("info", 0.0, 1.2),), (OVERRUN_ROW,), OVERRUN_ROW),
+        ((_took("info", 0.0, 1.5),), (OVERRUN_ROW,), OVERRUN_ROW),
+        ((_took("info", 0.0, 1.501),), (OVERRUN_ROW,), None),
+        ((_took("flush", 0.2, 1.3),), (OVERRUN_ROW,), None),
+        ((), (OVERRUN_ROW,), None),
+        ((_took("info", 0.0, 1.2),), (), None),
+        ((_took("info", 0.0, 1.2),), (FIXTURE_ROW_ANY,), None),
+        ((_took("info", 0.0, 1.2), _took("info", 0.0, 1.6)), (OVERRUN_ROW,), None),
+    ],
+    ids=[
+        "budget-0-at-1.2s",
+        "budget-0-at-exactly-1.5s",
+        "budget-0-at-1.501s",
+        "budget-0.2-at-1.3s",
+        "no-calls",
+        "no-overrun-row",
+        "late-write-only-table",
+        "two-calls-one-outside",
+    ],
+)
+def test_an_overrun_is_explained_only_by_its_test(
+    calls: tuple[Call, ...], known: tuple[Known, ...], expected: Known | None
+) -> None:
+    """SPEC-109 FR-002: only every call of no timeout within 1.5 s reads as the overrun row.
+
+    Each row passes its table explicitly, never the default. The 0.2 s budget is 0.1 s past its
+    bound and under 1.5 s, so only the budget test refuses it. A table with only a late-write
+    row whose predicate holds for everything explains nothing: the row is found by its kind, and
+    its predicate is never read. Compared by identity, since ``Known`` compares without its
+    predicate.
+    """
+    got = soak_verdict.explain_overrun(calls, known)
+    assert got is expected, (got, expected)
+
+
+def test_a_sink_signature_never_reads_an_overrun_row() -> None:
+    """SPEC-109 FR-002: a sink's late write is never explained by an overrun row, nor its predicate.
+
+    The overrun row's predicate is ``None``, which raises ``TypeError`` if called, so returning
+    ``[]`` without raising is the proof that it was never called.
+    """
+    assert (
+        soak_verdict.explain(["CloseBroken:late-write@1"], ORPHAN_LATE, LATE, (OVERRUN_ROW,)) == []
+    )
+
+
+def test_a_sink_row_with_no_predicate_explains_nothing() -> None:
+    """SPEC-109 FR-002: a late-write row with no predicate explains nothing, and does not raise."""
+    row = Known("x", "A fixture lead", "late-write")
+    assert soak_verdict.explain(["CloseBroken:late-write@1"], ORPHAN_LATE, LATE, (row,)) == []
 
 
 def _swap_predicate(events: Sequence[SinkEvent], closes: Closes) -> bool:

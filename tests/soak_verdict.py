@@ -5,29 +5,60 @@ whether a run's findings are all known lives here, outside the clearing files, s
 request cannot widen what reads as known through this machinery (FR-002). The findings are
 judged by the soak's own two rules, ``model_oracles.check_unowed_repeat`` and
 ``check_late_write``, so the soak item and this reading can never disagree about what was found.
+
+SPEC-109 adds a second reading, of the gating bound and nothing else: :func:`explain_overrun`
+reads a soak item's calls over their bound as the known overrun shape when every one of them was
+given no timeout and returned within ``EPSILON + OVERRUN_LIMIT``. The budget, the size and the
+quantifier live here, so a clearing pull request can change only the item an overrun row names,
+never what reads as an overrun. Every other gating assertion is never read as known.
 """
 
 from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from model_oracles import CloseBroken, check_late_write, check_unowed_repeat
+from model_oracles import EPSILON, CloseBroken, check_late_write, check_unowed_repeat
 from soak_known import KNOWN, Known
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
-    from model_oracles import Closes, SinkEvent
+    from model_oracles import Call, Closes, SinkEvent
 
 KNOWN_PREFIX = "known soak finding:"
 """How a known soak item's reason starts; the nightly report's floor reads it."""
 
 KINDS = ("repeat", "late-write")
-"""The signature kinds a row may explain. Any other row, ``untaken`` above all, is never honoured.
+"""The sink signature kinds a row may explain; no other row explains a sink, ``untaken`` above all.
 
 ``untaken`` is a close with no take to discharge, a wiring failure of the soak itself, and a row
 in the clearing file claiming to explain it would excuse a broken record; the kinds are held here,
-outside the clearing file, so a clearing pull request cannot widen them.
+outside the clearing file, so a clearing pull request cannot widen them. A row of the
+:data:`OVERRUN` kind explains no sink signature either: it is read by :func:`explain_overrun`
+alone, over the calls a soak item found over their bound (SPEC-109).
+"""
+
+OVERRUN = "overrun"
+"""The kind of a row that explains a small overrun of the gating bound (SPEC-109 FR-002).
+
+It is read only by :func:`explain_overrun` and never by :func:`explain`, and it is not in
+:data:`KINDS`, so an overrun row explains no sink signature.
+"""
+
+OVERRUN_LIMIT = 0.5
+"""Seconds past the bound, ``EPSILON``, that a call given no timeout may run and still read known.
+
+SPEC-109 FR-001. ``EPSILON`` itself is unchanged in every check of the model test, and this is
+not ``EPSILON``: it is read only after the bound has already failed a soak item, to decide whether
+that failure is the known starved-call shape. It changes only by revising SPEC-109.
+
+The derivation. On the real ``ubuntu-latest`` runner unburned, the one overrun ever measured went
+0.029 s past the bound (night 45975518690). Under artificial load beyond any real night, two
+dispatches put calls at most 0.439 s and 0.880 s past it. The shortest stall the library can add
+to a call given no timeout is the 2.0 s closer grace, which lands at least 1.0 s past the bound;
+so no limit under 1.0 s excuses it, and 0.5 s keeps a gap of 0.5 s below it. On a runner that
+starves harder, an item between 0.5 s and about 0.9 s past the bound fails outright, and so does
+the night, which is what a surge of starved calls is meant to do.
 """
 
 
@@ -66,7 +97,8 @@ def explain(
 
     A signature is explained by the first row of its kind whose predicate holds for the sink. Only
     rows of a kind in :data:`KINDS` are read, so ``untaken`` is never explained, whatever row a
-    clearing pull request plants.
+    clearing pull request plants, and an overrun row is never read here. A sink-kind row with no
+    predicate explains nothing, rather than raising ``TypeError`` on the call (SPEC-109 FR-002).
 
     Args:
       signatures: The sink's ``CloseBroken:<kind>@<count>`` signatures.
@@ -87,7 +119,10 @@ def explain(
             (
                 row
                 for row in known
-                if row.kind in KINDS and row.kind == kind and row.predicate(events, closes)
+                if row.kind in KINDS
+                and row.kind == kind
+                and row.predicate is not None
+                and row.predicate(events, closes)
             ),
             None,
         )
@@ -143,3 +178,36 @@ def reason(known: Sequence[Known]) -> str:
         if shape not in unique:
             unique.append(shape)
     return f"{KNOWN_PREFIX} " + "; ".join(f"{k.name} (§12: {k.item})" for k in unique)
+
+
+def explain_overrun(over_bound: Sequence[Call], known: Sequence[Known] = KNOWN) -> Known | None:
+    """Returns the first overrun row when every over-bound call is a small overrun of no timeout.
+
+    SPEC-109 FR-002. ``over_bound`` is every call a soak item found over its bound, in ledger
+    order. The shape holds only when there is at least one, and every one was given no timeout
+    (budget ``0.0``, which ``check_call`` raises as ``Stalled``) and returned within
+    ``EPSILON + OVERRUN_LIMIT`` of entering, inclusive. Elapsed time is the call's own time here:
+    the soak records no sink intervals, since a passive recorder waits on nothing. A call with a
+    budget fails at any size, because no measured starvation put one more than 0.3 s past its
+    budget. The row is found by its kind alone and its predicate is never read, so nothing a
+    clearing pull request writes can change what reads as an overrun.
+
+    Args:
+      over_bound: The calls over their bound, in ledger order.
+      known: The rows to read against; the live ``KNOWN`` unless a test passes another.
+
+    Returns:
+      The first row of kind :data:`OVERRUN`, or ``None`` when the shape does not hold or no such
+      row exists.
+
+    Raises:
+      None.
+    """
+    if not over_bound:
+        return None
+    if not all(
+        call.budget == 0.0 and call.ended - call.began <= EPSILON + OVERRUN_LIMIT
+        for call in over_bound
+    ):
+        return None
+    return next((row for row in known if row.kind == OVERRUN), None)
