@@ -355,8 +355,16 @@ The arm the keyed withhold drops is one no writer needs: the worker it retargets
 four kinds of order.
 
 - **Writers after the close.** An orphan log made after the close arms on its owed miss. A traced
-  call made after the close writes through the orphan path or the process's one worker, and is
-  owed its close.
+  call is a writer after the close only on the no-worker withheld order: a no-worker change that a
+  stop's take marked arms nothing, and no worker exists yet. A traced call made after the change
+  returns then builds the process's first worker, which arms its sink at its build, so it is owed
+  its close.
+
+  The worker case cannot arise. The keyed withhold drops an arm on the worker branch only when the
+  marking take saw the worker retired. After a `shutdown()`, the process's one worker stays
+  retired and is never rebuilt. A traced call made then writes nothing, and the library counts its
+  event lost and announces "logged after shutdown(), which is terminal". That was measured by the
+  plan.
 - **The late worker.** A worker built after a no-worker stop's first take, retargeted to S1 by a
   change that take marked, writes S1. These are the reviewer's `probe_sequential.py` and
   `probe_built_after_first_take.py`. The take saw no worker, so the arm stays and S1 is closed after
@@ -396,8 +404,10 @@ against another tree*, under Implementation Phases, says.
 - [ ] After a withheld change's `configure()` returns, a level call made outside any span writes
       S1, `_lifecycle.owes_close(S1)` is then true, and after the exit drain S1's last close entered
       after that write (invariants 2 and 5).
-- [ ] After a withheld change's `configure()` returns, a traced call writes S1, and after a
-      `shutdown()` and the exit drain S1's last close entered after that write (invariants 2 and 5).
+- [ ] On the no-worker withheld order, with no worker built yet, a no-worker change's
+      `configure()` returns with S1 not armed. A traced call then builds the process's first worker
+      on S1, `_lifecycle.owes_close(S1)` is true once it is built, and after a `shutdown()` and the
+      exit drain S1's last close entered after that worker's write (invariants 2 and 5).
 - [ ] Forced tests derived from `probe_sequential.py` and `probe_built_after_first_take.py` end with
       S1's last close entered after the late worker's write to it and S1 not owed after the exit
       drain's take. Each is watched red once against the universal-withhold tree, where S1 is
@@ -406,9 +416,12 @@ against another tree*, under Implementation Phases, says.
       Each ends with no close of a sink overlapping a write of it, and no two closes of one sink at
       once. Each is watched red once against the universal-withhold tree, where a close overlaps a
       worker write (invariants 5 and 6).
-- [ ] A forced test from `p_fork.py`, the order above, run in a forked child that reports through a
-      handler registered before the library's, ends with S1's last close in the child entered after
-      W's write and S1 not owed. The child's take must have seen W unretired, and `withheld_saw` must
+- [ ] A forced test from `p_fork.py`, the order above, ends with S1's last close in the child
+      entered after W's write and S1 not owed. The test runs a fresh interpreter on
+      `tests/_spec108_fork_child.py`, with `PYTHONPATH` passed so the child runs the same tree. That
+      script forks, lets the child exit normally so its exit drain runs, and reports through a
+      handler registered before the library's. `run_in_child` is not used, since it leaves through
+      `os._exit` and no exit drain would run. The child's take must have seen W unretired, and `withheld_saw` must
       be `None`; these premises are asserted after the close record. It passes on `src/` at
       `6430b618`, and is watched red once against the existence-key tree, where S1 is written after
       its last close and never closed again (invariants 2, 5 and 12).
@@ -706,6 +719,7 @@ for sink in joins:
 ```
 src/log_foundry/_lifecycle.py                    # FR-001: the key, the two conditions, the docstrings
 tests/test_shutdown_mid_swap.py                  # FR-001, FR-002: forced tests, controls, cede tests, guard tests, renamed first-window test
+tests/_spec108_fork_child.py                     # FR-002: new; the fork test's child script, run in a fresh interpreter
 tests/test_worker_predicate_roster.py            # FR-001: the replaced and added rows
 tests/test_model_oracles.py                      # FR-003: FENCED and SHAPE_A's docstrings
 tests/test_soak_known.py, tests/soak_known.py    # FR-003
@@ -919,3 +933,8 @@ changes.
   no-worker one. The cede cost no longer overclaims the member's close. A never-closed member
   beneath a non-forwarding wrapper is filed as a new §12 item. Two runner sightings, a fork test and
   two probes are added.
+- **2026-11-29, corrected from the plan's measurements.** FR-002's traced-call writer is restated
+  for the no-worker withheld order, where the call builds the process's first worker. After a
+  `shutdown()` the worker stays retired and a traced call writes nothing, so the worker case cannot
+  arise. The fork test runs a fresh interpreter on `tests/_spec108_fork_child.py`, because
+  `run_in_child` leaves through `os._exit` and no exit drain would run.
