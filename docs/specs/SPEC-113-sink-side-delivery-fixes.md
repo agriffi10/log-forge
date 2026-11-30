@@ -289,8 +289,11 @@ gone, so `_state_may_have_landed` reads only a raise at the commit stage.
 - [ ] A legacy-default `sqlite3` connection the caller left inside an open transaction is written
       through `with self._conn`, as today, and its insert succeeds (invariant 6).
 - [ ] The conformance pins `autocommit-postgres` and `autocommit-sqlite` are removed from
-      `tests/conformance_pins.py`, with `_FINDING_15` and the PINS docstring's count. The gate
-      shows both rows green.
+      `tests/conformance_pins.py`, with `_FINDING_15` and the PINS docstring's count. Neither row
+      reads `duplicate` any more: `PostgresSink[autocommit]-autocommit` is green, and
+      `SQLiteSink[autocommit]-autocommit` reads `lost-but-held`, the verdict every `SQLiteSink`
+      row with a raising driver reads, so it joins the departure `sqlite-failed-before-raise`
+      (invariant 2's *`SQLiteSink` adds to `failed` before it raises*, which stays).
       `test_a_check_removed_from_judge_frees_the_row_it_holds`'s `duplicate` case is re-pointed
       at `CallbackSink-taken-then-raised`, a shipped row whose departure
       (*callable-raises-after-keeping*) still reads `duplicate`. The register's totals in

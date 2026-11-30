@@ -37,6 +37,29 @@ reused ``id`` is safe because the dictionary removes only an entry whose weak re
 """
 
 
+def _in_transaction(connection: object) -> bool:
+    """Whether to write through ``with connection``: any ``in_transaction`` but an exact ``False``.
+
+    Only an ``in_transaction`` that is exactly ``False`` answers ``False``, sending the insert
+    through ``BEGIN`` and ``COMMIT`` (SPEC-113 FR-003). A missing attribute, a read that raises or
+    any other value answers ``True``, keeping 1.x's ``with connection`` path, so a caller's proxy
+    that offers no ``in_transaction`` is written as it always was.
+
+    Args:
+      connection: The connection the insert uses.
+
+    Returns:
+      False only for an ``in_transaction`` that is exactly ``False``.
+
+    Raises:
+      None.
+    """
+    try:
+        return getattr(connection, "in_transaction", True) is not False
+    except Exception:
+        return True
+
+
 def _resolve_incref() -> Any:
     """Finds ``Py_IncRef`` and ``py_object`` once, in the parent, or ``None`` where it cannot.
 
@@ -201,7 +224,9 @@ class SQLiteSink:
           table: The target table, validated as a plain SQL identifier.
           connection: A connection to borrow, such as an in-memory one for tests. A borrowed
             connection is committed but never closed by this sink, while one the sink opens
-            itself is owned and closed on :meth:`close`.
+            itself is owned and closed on :meth:`close`. Any transaction mode is written
+            all-or-nothing, ``isolation_level=None`` and ``autocommit=True`` included (SPEC-113
+            FR-003).
           create_table: Whether the sink owns its schema. Pass ``False`` when the caller
             provisions the table via migrations; the sink then runs no DDL and a missing or
             incompatible table surfaces as a normal ``sqlite3`` error at insert time.
@@ -292,8 +317,8 @@ class SQLiteSink:
     def emit(self, batch: list[dict[str, object]]) -> None:
         """Inserts every event in one transaction (FR-003).
 
-        ``with connection`` opens a transaction and commits on success or rolls back on error,
-        so the whole batch lands atomically. The lock holds that transaction to one thread
+        :meth:`_insert` opens a transaction in every connection mode and commits on success or
+        rolls back on error, so the whole batch lands atomically (SPEC-113 FR-003). The lock holds that transaction to one thread
         (SPEC-028 FR-002). Row-building is deliberately *outside* it: those lines touch nothing
         shared, so serializing the ``json.dumps`` of a whole batch would lengthen the critical
         section for no gain.
@@ -395,6 +420,19 @@ class SQLiteSink:
     ) -> None:
         """Runs the insert transaction, with the emit lock already held.
 
+        **One transaction whatever mode the connection is in** (SPEC-113 FR-003, Andrew's ruling
+        Q7). A connection already in a transaction (Python 3.12's ``autocommit=False``, or one
+        the caller left open) is written through ``with self._conn``, which commits on success
+        and rolls back on error, as 1.x did. A connection outside one (the legacy default,
+        ``isolation_level=None`` or ``autocommit=True``) gets ``BEGIN``, the insert and the SQL
+        ``COMMIT``; on a raise the SQL ``ROLLBACK`` runs when a transaction is open, a failure of
+        it absorbed with the line ``absorbed a failure while SQLiteSink.rollback (<Type>)``, and
+        the original error propagates. ``with conn`` and ``conn.rollback()`` are not used there,
+        because both do nothing under ``autocommit=True`` and ``isolation_level=None``, which is
+        how those modes wrote part of a batch and then wrote it again on the worker's retry;
+        ``BEGIN`` is not used on the first path, because it raises inside an open transaction.
+        :func:`_in_transaction` reads the mode.
+
         Args:
           rows: The prepared row tuples.
           columns: The comma-separated column list.
@@ -406,10 +444,22 @@ class SQLiteSink:
         Raises:
           sqlite3.Error: If the insert fails.
         """
-        with self._conn:
-            self._conn.executemany(
-                f'INSERT INTO "{self._table}" ({columns}) VALUES ({placeholders})', rows
-            )
+        sql = f'INSERT INTO "{self._table}" ({columns}) VALUES ({placeholders})'
+        if _in_transaction(self._conn):
+            with self._conn:
+                self._conn.executemany(sql, rows)
+            return
+        self._conn.execute("BEGIN")
+        try:
+            self._conn.executemany(sql, rows)
+            self._conn.execute("COMMIT")
+        except BaseException:
+            if _in_transaction(self._conn):
+                try:
+                    self._conn.execute("ROLLBACK")
+                except sqlite3.Error as err:
+                    _diag.absorbed("SQLiteSink.rollback", err)
+            raise
 
     def close(self) -> None:
         """Commits pending work and closes only a connection the sink owns (FR-003).

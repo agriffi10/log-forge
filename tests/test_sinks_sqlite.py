@@ -203,3 +203,142 @@ def test_a_lone_surrogate_in_the_span_name_no_longer_costs_the_batch() -> None:
     finally:
         lf.shutdown()
         connection.close()
+
+
+# --- SPEC-113 FR-003: every connection mode writes a batch all-or-nothing ---------------------
+
+
+_MODES: dict[str, dict[str, object]] = {
+    "legacy": {},
+    "isolation-none": {"isolation_level": None},
+    "autocommit-true": {"autocommit": True},
+    "autocommit-false": {"autocommit": False},
+}
+"""The four ways a caller can open the connection it hands the sink (Python 3.12+)."""
+
+
+def _checked(mode: str) -> sqlite3.Connection:
+    """A connection in ``mode`` holding a caller-provisioned table that refuses ``function='bad'``."""
+    connection = sqlite3.connect(":memory:", check_same_thread=False, **_MODES[mode])  # type: ignore[call-overload]
+    connection.execute(
+        "CREATE TABLE log_events (id INTEGER PRIMARY KEY AUTOINCREMENT, "
+        "log_id TEXT, trace_id TEXT, span_id TEXT, timestamp TEXT, level TEXT, "
+        "function TEXT CHECK (function IS NULL OR function <> 'bad'), event TEXT NOT NULL)"
+    )
+    connection.commit()
+    return connection
+
+
+def _through_the_worker(sink: SQLiteSink, batch: list[dict[str, object]]) -> bool:
+    """One batch through a real worker, four attempts; whether ``flush()`` was truthy."""
+    from log_foundry.worker import Worker
+
+    worker = Worker(sink, batch_size=len(batch), max_retries=3)
+    try:
+        worker.submit(batch)
+        delivered = bool(worker.flush(timeout=30.0))
+    finally:
+        worker.stop()
+    return delivered
+
+
+def _refused_run(mode: str) -> tuple[int, object, bool]:
+    """27 events, one refused by the table's ``CHECK``: the rows left, ``losses()``, ``flush()``."""
+    connection = _checked(mode)
+    try:
+        sink = SQLiteSink("log_events", connection=connection, create_table=False)
+        batch = [make_event(log_id=f"l{i}", function="bad" if i == 13 else "fn") for i in range(27)]
+        delivered = _through_the_worker(sink, batch)
+        if connection.in_transaction and mode != "autocommit-false":
+            raise AssertionError(f"{mode} left a transaction open")
+        (rows,) = connection.execute("SELECT count(*) FROM log_events").fetchone()
+        return rows, sink.losses(), delivered
+    finally:
+        connection.close()
+
+
+@pytest.mark.parametrize("mode", sorted(_MODES))
+def test_every_connection_mode_writes_nothing_when_a_check_refuses_a_row(
+    mode: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """SPEC-113 FR-003 AC5 (Q7): one refused row costs the batch in every mode, as in the default.
+
+    Before, ``isolation_level=None`` and ``autocommit=True`` committed each row as it went, so the
+    rows before the refused one landed on every one of the worker's four attempts: 72 rows, 18
+    events four times each, with the same ``failed`` as the default.
+    """
+    capsys.readouterr()
+    legacy = _refused_run("legacy")
+    legacy_err = capsys.readouterr().err.splitlines()
+    rows, losses, delivered = _refused_run(mode)
+    assert rows == 0
+    assert legacy[0] == 0
+    assert (rows, losses, delivered) == legacy
+    assert capsys.readouterr().err.splitlines() == legacy_err
+
+
+@pytest.mark.parametrize("mode", sorted(_MODES))
+def test_every_connection_mode_commits_a_clean_batch(mode: str) -> None:
+    """SPEC-113 FR-003 AC5: every row lands, and only ``autocommit=False`` stays in a transaction."""
+    connection = _checked(mode)
+    try:
+        sink = SQLiteSink("log_events", connection=connection, create_table=False)
+        sink.emit([make_event(log_id=f"l{i}") for i in range(5)])
+        assert connection.in_transaction is (mode == "autocommit-false")
+        (rows,) = connection.execute("SELECT count(*) FROM log_events").fetchone()
+        assert rows == 5
+    finally:
+        connection.close()
+
+
+def test_a_transaction_the_caller_left_open_is_written_through_with_connection() -> None:
+    """SPEC-113 FR-003 AC6: an open transaction takes ``with connection``, as before.
+
+    ``BEGIN`` inside it would raise "cannot start a transaction within a transaction".
+    """
+    connection = _checked("legacy")
+    try:
+        connection.execute("BEGIN")
+        assert connection.in_transaction
+        sink = SQLiteSink("log_events", connection=connection, create_table=False)
+        sink.emit([make_event(log_id="open")])
+        assert not connection.in_transaction, "``with connection`` committed it"
+        assert connection.execute("SELECT log_id FROM log_events").fetchall() == [("open",)]
+    finally:
+        connection.close()
+
+
+def test_a_failed_rollback_is_absorbed_and_the_insert_error_propagates(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """SPEC-113 FR-003: a ``ROLLBACK`` that raises is announced; the caller sees the insert's error."""
+
+    class Proxy:
+        def __init__(self, real: sqlite3.Connection) -> None:
+            self.real = real
+
+        @property
+        def in_transaction(self) -> bool:
+            return self.real.in_transaction
+
+        def execute(self, sql: str, params: object = ()) -> object:
+            if sql == "ROLLBACK":
+                raise sqlite3.OperationalError("disk I/O error")
+            return self.real.execute(sql, params)  # type: ignore[arg-type]
+
+        def executemany(self, sql: str, rows: object) -> object:
+            raise sqlite3.IntegrityError("CHECK constraint failed")
+
+    connection = _checked("isolation-none")
+    try:
+        sink = SQLiteSink("log_events", connection=connection, create_table=False)
+        sink._conn = Proxy(connection)
+        with pytest.raises(Exception) as info:
+            sink.emit([make_event()])
+        raised = info.value.__cause__ if info.value.__cause__ is not None else info.value
+        assert type(raised) is sqlite3.IntegrityError, "the insert's error, not the rollback's"
+        err = capsys.readouterr().err
+        assert "log-foundry: absorbed a failure while SQLiteSink.rollback (OperationalError)" in err
+        assert "lost 1 event(s); SQLiteSink, IntegrityError" in err
+    finally:
+        connection.close()

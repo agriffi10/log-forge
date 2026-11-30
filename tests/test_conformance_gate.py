@@ -841,7 +841,7 @@ def test_judge_per_batch(backend: cb.Backend, report: cb.Report, verdict: tuple[
     ("removed", "row_id", "verdict"),
     [
         ("silent-loss", "SyslogSink[udp]-peer-closed", ()),
-        ("duplicate", "PostgresSink[autocommit]-autocommit", ()),
+        ("duplicate", "CallbackSink-taken-then-raised", ()),
         ("lost-but-held", "PostgresSink[borrowed]-reply-lost", ()),
         ("resent-when-knowable", "ClickHouseSink-refused-once", ()),
     ],
@@ -856,7 +856,9 @@ def test_a_check_removed_from_judge_frees_the_row_it_holds(
     row reads it any more; it stays held by
     ``test_fate_of_misreading_rejected_is_caught_by_the_delivery_comparison`` and by ``judge``'s
     standing fixtures. ``silent-loss``'s row moved from the TCP ``SyslogSink``, which SPEC-093
-    turned green, to the UDP one, a departure that still reads it.
+    turned green, to the UDP one, a departure that still reads it. ``duplicate``'s row moved
+    from ``PostgresSink[autocommit]``, which SPEC-113 FR-003 turned green, to ``CallbackSink``'s
+    ``taken-then-raised``, the departure *callable-raises-after-keeping*, which still reads it.
     """
     held = cb.run_row(_row(row_id)).verdict
     assert removed in held, held
@@ -1113,16 +1115,19 @@ def test_the_register_holds_the_totals_of_fr_004() -> None:
     and three items, 14 departures over 34 rows, and 228 that must pass. SPEC-100 FR-006 then adds
     ``SNSSink[fifo]``'s seven rows, no pin and no departure: two of them join
     ``aws-client-retries``, as ``SQSSink[fifo]``'s do, and five must pass, which makes 275 rows,
-    36 departure rows and 233 that must pass.
+    36 departure rows and 233 that must pass. SPEC-113 FR-003 removes the two autocommit pins,
+    one row each: ``PostgresSink[autocommit]``'s now passes, and ``SQLiteSink[autocommit]``'s reads
+    the ``sqlite-failed-before-raise`` departure, so 2 pins over 4 rows and two items, 37
+    departure rows, and 234 that must pass.
     """
-    assert len(cp.PINS) == 4
+    assert len(cp.PINS) == 2
     assert len(cp.DEPARTURES) == 14
     pinned = [row for pin in cp.PINS for row in pin.rows]
     departing = [row for d in cp.DEPARTURES for row in d.rows]
-    assert len(pinned) == 6
-    assert len(departing) == 36
-    assert len(cc.rows()) - len(pinned) - len(departing) == 233
-    assert len({pin.item for pin in cp.PINS}) == 3
+    assert len(pinned) == 4
+    assert len(departing) == 37
+    assert len(cc.rows()) - len(pinned) - len(departing) == 234
+    assert len({pin.item for pin in cp.PINS}) == 2
 
 
 def test_each_sns_fifo_row_reads_as_its_sqs_fifo_row() -> None:
@@ -1379,7 +1384,7 @@ def test_every_pinned_row_and_only_those_carry_the_strict_mark() -> None:
         assert mark.kwargs["strict"] is True, row.id
         assert mark.kwargs["raises"] is PinnedVerdict, row.id
         marked += 1
-    assert marked == 6
+    assert marked == 4
 
 
 @pytest.mark.parametrize(

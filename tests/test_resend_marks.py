@@ -12,6 +12,7 @@ marking case or an ``EXEMPT`` entry with its reason. Serves invariants 2 and 7.
 
 from __future__ import annotations
 
+import contextlib
 import http.client
 import threading
 import urllib.error
@@ -32,7 +33,7 @@ from test_public_surface import _sink_classes_with_emit
 
 if TYPE_CHECKING:
     import types
-    from collections.abc import Callable
+    from collections.abc import Callable, Iterator
     from pathlib import Path
 
 
@@ -407,6 +408,7 @@ class _PG:
         self.closed = False
         self.broken = False
         self.commits = 0
+        self.transactions = 0
 
     def step(self, where: str) -> None:
         if where == self.stage and self.error is not None:
@@ -420,6 +422,13 @@ class _PG:
     def commit(self) -> None:
         self.commits += 1
         self.step("commit")
+
+    @contextlib.contextmanager
+    def transaction(self) -> Iterator[None]:
+        """psycopg's block: its clean exit is the ``COMMIT``, the stage ``transaction-exit``."""
+        self.transactions += 1
+        yield
+        self.step("transaction-exit")
 
     def rollback(self) -> None:
         pass
@@ -442,8 +451,11 @@ def _pg_error(module: types.ModuleType, sqlstate: str | None) -> BaseException:
         ("commit", "57P01", False, 2),
         ("commit", None, False, 2),
         ("commit", "40001", False, 0),
-        ("executemany", "08006", True, 2),
+        ("executemany", "08006", True, 0),
         ("executemany", "40001", True, 0),
+        ("transaction-exit", "08006", True, 2),
+        ("transaction-exit", "57P01", True, 2),
+        ("transaction-exit", "40001", True, 0),
     ],
 )
 def test_postgres_marks_by_where_and_sqlstate(
@@ -453,13 +465,23 @@ def test_postgres_marks_by_where_and_sqlstate(
     resent: int,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """AC1 and AC5: only a raise at ``commit()``, or under autocommit, in 08, 57, XX or none."""
+    """AC1 and AC5: only a raise at the commit stage, in 08, 57, XX or none.
+
+    SPEC-113 FR-003: an autocommit connection runs the round inside one ``transaction()`` block,
+    whose exit is its ``COMMIT``, so a statement raise there is rolled back and counts nothing in
+    ``resent``, as on any other connection; only the block's exit is the commit stage. A
+    connection not in autocommit never opens the block.
+    """
     psycopg = standins.install(monkeypatch, standins.PSYCOPG)
     connection = _PG(stage, _pg_error(psycopg, sqlstate), autocommit=autocommit)
     sink = PostgresSink("t", connection=connection, max_retries=1)
     delivery = run_once(sink, n=2)
     assert delivery.attempts == 2 and not delivery.failed
     assert delivery.resent == resent
+    if autocommit:
+        assert connection.commits == 0 and connection.transactions == 2
+    else:
+        assert connection.transactions == 0 and connection.commits >= 1
 
 
 def test_postgres_reads_a_hostile_sqlstate_as_may_have_landed_and_never_raises(

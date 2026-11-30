@@ -260,3 +260,37 @@ def test_a_permanent_refusal_is_one_attempt_against_a_real_server(
     with psycopg.connect(dsn(endpoint)) as conn, conn.cursor() as cur:
         cur.execute(f"SELECT count(*) FROM {table}")
         assert cur.fetchone()[0] == 1
+
+
+@pytest.mark.parametrize("autocommit", [False, True], ids=["transaction", "autocommit"])
+def test_a_check_refusing_chunk_two_writes_nothing_on_either_connection(
+    services_are_up: dict[str, Endpoint], table: str, autocommit: bool
+) -> None:
+    """SPEC-113 FR-003 AC4 (Q7): an autocommit connection ends as a transaction's does.
+
+    The table's ``CHECK`` refuses event 15, in chunk 2 of 3 at ``chunk_size=10``: a final error.
+    A non-autocommit connection rolls the round back, 0 rows. Before SPEC-113 an autocommit one
+    kept chunk 1, 10 rows, with the same ``failed``; now the round runs inside one
+    ``transaction()`` block and leaves 0 rows too.
+    """
+    endpoint = services_are_up["postgres"]
+    with psycopg.connect(dsn(endpoint)) as conn, conn.cursor() as cur:
+        cur.execute(
+            f"CREATE TABLE {table} (id BIGSERIAL PRIMARY KEY, timestamp TEXT, level TEXT, "
+            "trace_id TEXT, span_id TEXT, function TEXT CHECK (function <> 'refused'), "
+            "service TEXT, event JSONB NOT NULL)"
+        )
+        conn.commit()
+    borrowed = psycopg.connect(dsn(endpoint), autocommit=autocommit)
+    try:
+        sink = PostgresSink(table, connection=borrowed, chunk_size=10, max_retries=1)
+        batch = [{**event(n), "function": "refused" if n == 15 else "handler"} for n in range(25)]
+        with pytest.raises(SinkDeliveryError):
+            sink.emit(batch)
+        assert sink.losses().failed == 25
+        assert borrowed.autocommit is autocommit
+    finally:
+        borrowed.close()
+    with psycopg.connect(dsn(endpoint)) as conn, conn.cursor() as cur:
+        cur.execute(f"SELECT count(*) FROM {table}")
+        assert cur.fetchone()[0] == 0
