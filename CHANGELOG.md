@@ -19,6 +19,17 @@ required whenever that version's notes link this file at `blob/<tag>/…`, since
 against the tagged tree. Nothing gates this file against the tags, so it goes stale by being
 forgotten rather than by failing.
 
+## 1.3.1 — 2026-11-30
+
+**A sink `configure()` installs during a `shutdown()` is closed once; nothing added, removed or
+renamed.** A patch release under the `1.x` freeze. A `configure(sink=…)` that a `shutdown()` on
+another thread overtook could have its sink closed twice, one close after the other, and in two
+narrow cases a sink held by the one it installed was left unclosed; both are fixed. No signature,
+default or diagnostic line changes. Two other orders of that race can still close a sink
+twice, and a sink held by a wrapper of your own whose `close()` leaves it alone can still be left
+unclosed; the notes' *Known gaps* describes both.
+[**Full release notes**](https://github.com/agriffi10/log-forge/blob/v1.3.1/docs/release-notes/v1.3.1.md).
+
 ## 1.3.0 — 2026-11-29
 
 **Sinks count what their destination did not confirm, and the file and stream sinks no longer
