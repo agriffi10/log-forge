@@ -2,7 +2,7 @@
 type: Spec
 id: SPEC-111
 title: "Caller-Facing Prose and Diagnostics That Say What Did Not Happen"
-description: "Closes five open items in architecture.md §12 where a docstring, a stderr line, a delivery doc or a source comment that a caller or maintainer reads is false: the stop-signal docstrings SPEC-098 left, shutdown()'s not-decided line where shutdown() already closed the changed sink, SQSSink's missing FIFO attributes, seven unstruck 'owed until CI' lines, and unanchored suite timings."
+description: "Closes five open items in architecture.md §12 where a docstring, a stderr line, a delivery doc or a source comment that a caller or maintainer reads is false: the stop-signal docstrings SPEC-098 left, shutdown()'s not-decided line where shutdown() already took the changed sink for closing, SQSSink's missing FIFO attributes, seven unstruck 'owed until CI' lines, and unanchored suite timings."
 spec_status: In Progress
 depends_on: [SPEC-098, SPEC-100, SPEC-108]
 ---
@@ -31,8 +31,8 @@ release notes, because the change alters a diagnostic a caller can see.
 **Item 2's decision: reword, do not suppress.** Andrew ruled on 2026-11-30, after the spec review.
 Consider a change that a stop's take withheld after seeing the worker already retired, whose
 installed sink is no longer owed when the line is written. The line for it changes to say that
-`shutdown()` closed that sink before the change took effect, and that a sink the change keeps from
-the one it replaces may still be left open. The first draft suppressed the line entirely. The
+`shutdown()` took that sink for closing before the change took effect, and that a sink the change
+keeps from the one it replaces may still be left open. The first draft suppressed the line entirely. The
 review showed two orders where that hid a true line (FR-002, *Why not suppress*).
 
 ## Scope
@@ -159,7 +159,7 @@ either.
 - [ ] This FR serves no invariant: it rewrites docstrings, and the stop-signal behaviour they
       describe (SPEC-098) is unchanged.
 
-### FR-002: A withheld change whose sink this shutdown closed gets a true line, not today's
+### FR-002: A withheld change whose sink a shutdown took for closing gets a true line, not today's
 
 #### Description:
 
@@ -210,10 +210,17 @@ the announce, because the change has not decided.
 
 **The two lines.** The new line, word for word:
 
-> shutdown() could not wait for a sink change in flight to take effect and closed the sink it
-> installs; a sink it keeps from the one it replaces may be left open until the process exits
+> shutdown() could not wait for a sink change in flight to take effect; it took the sink that
+> change installs for closing, and a sink the change keeps from the one it replaces may be left
+> open until the process exits
 
 Today's line is unchanged, byte for byte.
+
+The new line says "took … for closing", not "closed", because the close may not have finished when
+the line is written. `_announce_unsettled` runs before `_state._closes.wait_graced`, a close the take
+chose as `GRACED` is detached onto a closer thread, and another stop's close may still be running.
+So `shutdown()` can return with that close unfinished. The two lines share their first clause, up to
+"take effect", so a test tells them apart only by its full text.
 
 **Which swap gets which line.** `_announce_unsettled` returns at once when `op.unsettled` is empty,
 before taking any lock. Otherwise it reads under `_state._lock` and sorts each unsettled swap by
@@ -221,7 +228,7 @@ one condition:
 
 ```python
 installing = swap.installing  # read once
-closed = (
+taken = (
     swap.withheld
     and swap.withheld_saw is not None
     and installing is not None
@@ -230,8 +237,8 @@ closed = (
 ```
 
 A swap meeting the condition was withheld by a take that saw its worker retired, and its installed
-sink is out of the owed record now: this call, or another stop, took it and closed it or has its
-close in flight. Every other swap keeps today's line. That covers a swap that is not withheld, one
+sink is out of the owed record now: this call, or another stop, took it for closing, and the close
+has finished or is in flight. Every other swap keeps today's line. That covers a swap that is not withheld, one
 whose `withheld_saw` is `None`, one whose `installing` is still owed (put back, or armed again), and
 one whose `installing` is `None` because the change has already ended.
 
@@ -271,9 +278,11 @@ equivalent too. The term stays because the condition must not depend on that acc
   section, a stretch with no caller code, which SPEC-108's tests force with `_ParkAtSwapEntry`.
 - *Today's line, for a swap whose `installing` is `None`.* The change decided after the call's last
   take, armed nothing, and ended before the announce.
-- *The new line, for a sink another stop's take is passing over.* Between that take and its put-back
-  the sink reads as not owed. An announce in that window says the sink was closed, and the put-back
-  then returns it to the record. This needs two concurrent stops.
+- *The new line, where another stop took the sink.* The line says "it took", meaning this call,
+  but the condition cannot tell this call's take from another stop's. Worse, if that other stop's
+  take is passing the sink over, the sink reads as not owed until its put-back. An announce in that
+  window says the sink was taken for closing, and the put-back then returns it to the record. Both
+  cases need two concurrent stops.
 
 **The prose.**
 
@@ -302,6 +311,25 @@ so `op.unsettled` is empty, the early return fires, and no row's count moves. No
 whose wait gave up on a swap. That path, and only that path, gains one acquisition. Without the
 early return, all four rows that run `shutdown()` or the exit drain go red (measured by the
 review).
+
+**Two rosters move with the lock read.** These are technical consequences of FR-002, not separate
+requirements.
+
+- `tests/test_runtime_holder.py`'s `LOCK_SITES_AT_BASE` lists every lock section in
+  `_lifecycle.py` by function and lock. It gains `("_announce_unsettled", "_state._lock"): 1`,
+  because the read is a new `_state._lock` section.
+- `tests/test_worker_predicate_roster.py` walks every condition that mentions a worker sentinel and
+  requires each to be classified. Its `held` sentinel matches inside `withheld`, so the new
+  condition in `_announce_unsettled` must be filed there with its classification.
+
+**The prefix constant.** `tests/test_shutdown_mid_swap.py`'s `NOT_DECIDED` is the two lines'
+shared first clause. Two assertions use it positively, so they would pass on the new line too:
+`assert NOT_DECIDED in err` in
+`test_a_shutdown_whose_wait_runs_out_still_closes_the_displaced_sink_once`, and
+`assert NOT_DECIDED in result.stderr` in
+`test_the_exit_closes_a_sink_the_swap_installed_after_a_shutdown_ran_out`. Both must assert today's
+full line instead. The `NOT_DECIDED not in …` assertions stay as they are, because an absent prefix
+already means neither line was written.
 
 **Which test guards which part.**
 
@@ -347,6 +375,12 @@ review).
       (invariant 11).
 - [ ] Today's line's text is byte-identical to `dfda73c4`'s. Both lines are written through
       `_diag.pending`, and `tests/test_diag.py` passes (invariant 11).
+- [ ] No test asserts either line by the shared prefix alone. The two positive `NOT_DECIDED`
+      assertions above assert today's full line, and every test that asserts one line asserts it
+      by its full text (invariant 11).
+- [ ] `tests/test_runtime_holder.py` and `tests/test_worker_predicate_roster.py` pass, with the
+      `_announce_unsettled` lock site and the new condition each recorded as above
+      (invariant 11).
 - [ ] `_announce_unsettled` returns before any lock when `op.unsettled` is empty. Its reads of
       `withheld`, `withheld_saw`, `installing` and `owes` sit inside one `with _state._lock:`, and
       both `_diag.pending` calls come after that block. `test_lock_counts_are_pinned` passes with
@@ -373,8 +407,8 @@ step in `docs/spec-delivery/RELEASES.md`).
 #### Acceptance Criteria:
 
 - [ ] `docs/release-notes/v1.3.2.md` exists. Under `## Fixed`, an entry citing SPEC-111 covers the
-      case where a `shutdown()` gives up waiting for a `configure()` and has already closed the sink
-      that `configure()` installs, after stopping the worker that `configure()` hands it to. The
+      case where a `shutdown()` gives up waiting for a `configure()` and has already taken the sink
+      that `configure()` installs for closing, after stopping the worker that `configure()` hands it to. The
       entry says that `shutdown()` now prints FR-002's new line, quoted in full, instead of the old
       one. It also says that the old line is still printed, unchanged, in every other case.
 - [ ] The same entry says that it closes 1.3.1's *Known gaps* entry "`shutdown()` can still say a
@@ -574,17 +608,17 @@ _NOT_DECIDED = (
     "shutdown() could not wait for a sink change in flight to take effect; the sink it "
     "installs may be left open until the process exits"
 )  # today's text, unchanged
-_CLOSED_FIRST = (
-    "shutdown() could not wait for a sink change in flight to take effect and closed the sink "
-    "it installs; a sink it keeps from the one it replaces may be left open until the process "
-    "exits"
+_TAKEN_FIRST = (
+    "shutdown() could not wait for a sink change in flight to take effect; it took the sink that "
+    "change installs for closing, and a sink the change keeps from the one it replaces may be "
+    "left open until the process exits"
 )
 
 
 def _announce_unsettled(op: _Operation) -> None:
     if not op.unsettled:
         return
-    kept = closed = False
+    kept = taken = False
     with _state._lock:
         for swap in op.unsettled:
             installing = swap.installing
@@ -594,13 +628,13 @@ def _announce_unsettled(op: _Operation) -> None:
                 and installing is not None
                 and not _state._closes.owes(installing)
             ):
-                closed = True
+                taken = True
             else:
                 kept = True
     if kept:
         _diag.pending(_NOT_DECIDED)
-    if closed:
-        _diag.pending(_CLOSED_FIRST)
+    if taken:
+        _diag.pending(_TAKEN_FIRST)
 ```
 
 The two strings may stay inline at their calls rather than in module constants. The texts are
@@ -616,7 +650,9 @@ No configuration key, environment variable or setting is added.
 src/log_foundry/sinks/logstash.py, filtering.py, multi.py, transform.py, sentry.py   # FR-001
 src/log_foundry/_fork.py                                                            # FR-001
 src/log_foundry/_lifecycle.py                    # FR-002: _announce_unsettled and the docstrings naming the line
-tests/test_shutdown_mid_swap.py                  # FR-002: the §12-order test, the put-back twin, the not-withheld twin, the unit tests
+tests/test_shutdown_mid_swap.py                  # FR-002: the §12-order test, the put-back twin, the not-withheld twin, the unit tests, the two full-line assertions
+tests/test_runtime_holder.py                     # FR-002: LOCK_SITES_AT_BASE gains _announce_unsettled's _state._lock section
+tests/test_worker_predicate_roster.py            # FR-002: files the new condition, which its `held` sentinel matches inside `withheld`
 docs/decisions/pipeline/a-shutdown-waits-for-a-swap-in-flight-to-decide-and-a-swap-releases-only-what-the-record-owes.md  # FR-002
 docs/release-notes/v1.3.2.md                     # FR-003: new
 src/log_foundry/sinks/sqs.py                     # FR-004
@@ -668,3 +704,11 @@ docs/architecture.md                             # completion: five items to Res
     conditions in the tree, because bare xdist logs name no test.
   - **Smaller fixes.** The `unsettled` attribute is added to FR-002's sweep, FR-001's count is made
     case-insensitive, and the 1.3.1 release state is no longer stated.
+- **2026-11-30, revised in planning.**
+  - **The new line's wording.** It now says `shutdown()` "took the sink that change installs for
+    closing", not that it closed it. The announce runs before `wait_graced`, and the close may be
+    detached or still running under another stop.
+  - **The two rosters.** `tests/test_runtime_holder.py` and `tests/test_worker_predicate_roster.py`
+    are added to the files that change.
+  - **The prefix constant.** The two positive `NOT_DECIDED` assertions must now assert today's full
+    line.
