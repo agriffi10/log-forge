@@ -125,7 +125,10 @@ and `GooglePubSubSink`, and on `SocketTransport` for `SyslogSink` and socket-mod
 (SPEC-069). Since SPEC-094 `KafkaSink` and `GooglePubSubSink` are on the delivery engine: a refused
 hand-off beside one that worked is `DROPPED` and counted in `rejected`, now an assignable property
 over `dropped_events`, only when the run settles, and a round in which every hand-off was refused
-is `RETRYABLE`, resent by the engine rather than raised to the worker. On the delivery engine the commit is the run's (SPEC-073): the HTTP family's drop
+is `RETRYABLE`, resent by the engine rather than raised to the worker. A full client queue is not
+such a refusal since SPEC-113: Kafka's `BufferError` and Pub/Sub's `FlowControlLimitError` are
+`RETRYABLE` in every round and resent after the backoff, counted nowhere if a later round lands
+them and once in `failed` if none does. On the delivery engine the commit is the run's (SPEC-073): the HTTP family's drop
 sites — `HTTPSink._items`, `_drop_refused` and a chunk whose request could not be built — register
 on the engine's **run context** as `SETTLED`, committed by `_engine._commit` only when the run
 settles, so a run that fails counts none of them and its catcher owns the batch. A counter some
@@ -565,14 +568,19 @@ it; on the same batch and inner behaviour the two forward the same events and en
 `losses().dropped` and catcher term (`failed`, the upper bound, is reached by different counts).
 `MultiSink` is not a twin of anything here: it offers no `deliver` and calls each child's `emit`.
 
-**A known difference, not a twin: a full client queue** (SPEC-094). `KafkaSink` and
+~~**A known difference, not a twin: a full client queue** (SPEC-094). `KafkaSink` and
 `GooglePubSubSink` are on the same engine and wait for their reports under the same rule, but their
 clients report a full queue differently. librdkafka refuses the `produce()` call, which `KafkaSink`
 keeps reading as 1.x did: `DROPPED`, counted in `rejected`, beside a hand-off that worked, and resent
 when nothing was handed over. google-cloud-pubsub returns a future carrying `FlowControlLimitError`,
 which `GooglePubSubSink` reads as `REJECTED` in the round, so a batch of nothing else fails. Whether
 a full queue should be retried is open in `architecture.md` §12 (*Whether a full client queue is
-retried*).
+retried*).~~ — superseded by SPEC-113 FR-001, on Andrew's ruling Q6: the two sinks are twins here
+now. Kafka's `BufferError` and Pub/Sub's `FlowControlLimitError`, on a future or raised by
+`publish()`, are each `RETRYABLE` in every round and resent after the backoff, uncounted in
+`resent`, and one still refused when the rounds run out is counted once in `failed`
+(`docs/decisions/sink-delivery/`, *A delivery report is `REJECTED` only when no attempt could have
+written the event*).
 
 *Observable:* a probe run against one twin and its sibling produces the same ledger.
 *Guarded:* `tests/test_worker_predicate_roster.py` derives the guard sites from the AST rather
@@ -650,8 +658,8 @@ given one event whose id callable raises and one oversized event returns with bo
 (SPEC-016 for SQS, SPEC-070 FR-003 for SNS). Nothing in such a batch is helped by a retry, which is
 the test this page's rule turns on. So a `_bulk` server answering every POST with a `2xx` the sink
 cannot adjudicate — a body it cannot read or that is not an object, since SPEC-093 an object
-carrying neither `errors` nor `items`, or a truthy `errors` with a
-short `items` array — leaves `flush()` truthy and `failed_batches` at zero, with the loss in
+carrying neither `errors` nor `items`, since SPEC-113 one whose `items` is empty for a chunk
+that sent events, or a truthy `errors` with a short `items` array — leaves `flush()` truthy and `failed_batches` at zero, with the loss in
 `health().sink`: the events may have landed, so a retry could duplicate them. A Honeycomb batch
 `200` the sink cannot adjudicate — a body it cannot read, not an array of objects, the wrong length,
 or an entry whose `status` is not an integer — leaves the same three signs. An HTTP `2xx` is a
@@ -827,7 +835,7 @@ is unchanged, so it is not marked, and nothing is counted (SPEC-069 follow-up fi
 lone surrogate, which only a direct `emit` can bring, is not repaired: `PostgresSink`, and
 `SQLiteSink` when it sits in a projected column, drop that event alone, counted and announced, and
 `PostgresSink` does the same for a non-finite float, which JSONB refuses and assembly and
-`TransformSink` replace with their marker. **`ClickHouseSink` neither repairs nor drops alone, so
+`TransformSink` replace with their marker. ~~**`ClickHouseSink` neither repairs nor drops alone, so
 there one bad event still costs its whole insert chunk:** with the column types `create_table`
 provisions — `Nullable(String)`, and `Nullable(Float64)` for `duration_ms` — a projected value that
 is neither a `str` nor `None` in a string column (`AttributeError`; measured for `dict`, `list`, `int`, `float`
@@ -840,7 +848,12 @@ rewrites a projected key with a wrong type (it replaces a lone surrogate, so tha
 event in four lost all four. The fix is deferred until
 after 1.3.1: Andrew's choice of 2026-11-13 deferred it past 1.2.0, and neither 1.3.0 nor 1.3.1
 ships it.
-Nothing guards this yet.
+Nothing guards this yet.~~ — superseded by SPEC-113 FR-007: `ClickHouseSink` binds a `Nullable(String)` column's
+value that is not a `str` or `None` as its JSON text and drops a string that does not encode as
+UTF-8 alone, counted and announced, and binds `duration_ms` as a `float` from a `float` or an
+`int` and as `None` from anything else; the event is unchanged, so nothing is marked or counted.
+`tests/column_corpus.py` guards it, one bad event per kind through every column-projecting sink,
+against real ClickHouse and PostgreSQL and in-process SQLite.
 The three config stamps `service`, `version` and `env` are copied from
 the config without a ceiling — `configure()` refuses one that is not a `str` or cannot encode
 (invariant 13), but an over-long one is stamped unbounded (SPEC-055, Out of Scope). A boundary

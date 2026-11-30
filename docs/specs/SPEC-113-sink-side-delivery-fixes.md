@@ -3,7 +3,7 @@ type: Spec
 id: SPEC-113
 title: "Sink-Side Delivery Fixes from the Section 12 Triage"
 description: "Closes seven open items in architecture.md §12 where a shipped sink loses, holds, duplicates or miscounts events: a full client queue is resent, a FIFO group waits only behind a message that will be resent, an autocommit database connection writes all-or-nothing, an empty per-record reply is unadjudicated, a RabbitMQ channel that never opened is not a resend, KinesisSink takes a record limit up to 10 MiB, and one bad ClickHouse column value costs only itself."
-spec_status: In Progress
+spec_status: Completed
 depends_on: []
 arc: section-12-triage
 arc_order: 2
@@ -340,9 +340,12 @@ entries to `_unadjudicated` when events were sent. This check runs before the `e
       is success, `{"errors": true, "items": []}` is unadjudicated as before, and a short array is
       read as today (Out of Scope). `adjudicate_positional([], [], failed_count=ABSENT,
       empty=True)` leaves nothing unadjudicated (invariant 2).
-- [ ] The pins `"empty-items"` in `tests/test_sinks_elasticsearch.py` and
-      `("ElasticsearchSink", "ok")` in `tests/test_http_rounds.py` move to the unadjudicated
-      reading. `test_no_errors_flag_skips_item_parsing`, which sends `{"errors": False, "items":
+- [ ] The `"empty-items"` row of `tests/test_sinks_elasticsearch.py`'s success-unverified table
+      leaves it for a test of the unadjudicated reading, and the table gains a `short-items` row
+      pinning the short array as it reads today. In `tests/test_http_rounds.py`,
+      `("ElasticsearchSink", "ok")` keeps its success reading with a body that names every event,
+      and the empty-`items` body moves to a new `("ElasticsearchSink", "empty-items")` row read
+      as unadjudicated. `test_no_errors_flag_skips_item_parsing`, which sends `{"errors": False, "items":
       []}` today, is changed to a non-empty `items`, so it still tests what its name says
       (invariant 2).
 - [ ] The sites listed under *Sites of FR-004* say what this FR built. Decision A's
@@ -883,3 +886,10 @@ docs/invariants.md, docs/architecture.md, README.md, docs/release-notes/v1.3.2.m
   reads only an exact `False` `in_transaction` as outside a transaction. The sites lists gained
   `test_conformance_gate.py:150` and `:1118-1126`, moved FR-006's encode site to `LIMIT_GAINED`,
   and re-pointed the `duplicate` gate case at `CallbackSink-taken-then-raised`.
+- **2026-11-30, corrected at completion to what the build shipped.** FR-004's pin criterion named
+  `("ElasticsearchSink", "ok")` as moving to the unadjudicated reading. The build kept that key's
+  success reading with a body that names every event and moved the empty-`items` body to its own
+  `"empty-items"` row, so no key claims a reading it does not have; the criterion now says so. The
+  `SQLiteSink[autocommit]` row, which the build found still reads `lost-but-held` and moved into
+  the `sqlite-failed-before-raise` departure, was corrected in FR-003's criterion by the Phase 2
+  commit, `b91cf42c`: the register holds 37 departure rows and 234 that must pass.

@@ -726,6 +726,13 @@ futures its rounds left unconfirmed, kept for `close()` to wait on, *corrected 2
   (SPEC-094):* that holds for a hand-off the client refused by raising; a full Pub/Sub client queue
   instead sets `FlowControlLimitError` on the message's future, which `GooglePubSubSink` counts in
   `failed` as a definitive refusal (§12, *Whether a full client queue is retried*).
+
+  > **Superseded by SPEC-113 FR-001.** A full client queue is no longer absorbed by either sink:
+  > Kafka's `BufferError` and Pub/Sub's `FlowControlLimitError` are `RETRYABLE` in every round and
+  > resent after the engine's backoff, counted once in `failed` only if no round lands them, so a
+  > full queue is not in `dropped`. What the sink's `dropped` still holds from the client is a
+  > hand-off refused for any other reason. The decision: `docs/decisions/sink-delivery/` (*A
+  > delivery report is `REJECTED` only when no attempt could have written the event*).
 - **A forked child repairs itself, in a fixed order, and only the child** (SPEC-039). `fork`
   copies the memory and leaves the threads behind, so a child inherits a worker whose drain
   thread does not exist and locks held by threads that do not exist — measured, the child's
@@ -1070,17 +1077,7 @@ itself stays here until a spec resolves it or a change moves it to §13.
 
 ### Open
 
-- **One value `ClickHouseSink`'s typed columns refuse costs its whole insert chunk** (invariant 8;
-  no spec — deferred past 1.2.0 by Andrew, 2026-11-13). A non-`str`, non-`None` value or a lone
-  surrogate in a `Nullable(String)` column, or a `str`, `list` or `dict` in `duration_ms`'s
-  `Nullable(Float64)`, fails the chunk's one `insert`; every event in it is counted in `failed`
-  and announced. Only a direct `emit`, or a `TransformSink` rewriting a projected key, brings one.
-  The measurement and the kinds: the *Out* sentence of
-  `docs/decisions/event-assembly/a-destinations-refusal-is-repaired-at-the-sink-and-marked-as-assembly-marks.md`.
-  **Closed by** a `column_value`-style rule in `ClickHouseSink._row` that binds or drops the one
-  value as the SQLite and PostgreSQL sinks do, plus a hostile-value corpus that runs one bad event
-  through every column-projecting sink against the real services, since the same defect has now
-  been found in three sinks.
+- ~~**One value `ClickHouseSink`'s typed columns refuse costs its whole insert chunk**~~ → **closed by SPEC-113**; struck and moved under *Resolved*.
 
 - ~~**A sink can be released while it is still live inside the graph that replaced it.**~~ →
   **closed by SPEC-087**; struck and moved under *Resolved*, with two corrections to its
@@ -1262,8 +1259,10 @@ itself stays here until a spec resolves it or a change moves it to §13.
   object carrying neither `errors` nor `items`, `{}` or an error document such as
   `{"error": {"type": "auth"}, "status": 500}`, is counted on `dropped_unadjudicated` since SPEC-093
   and never resent (*A batch reply that names no event adjudicates none of it*,
-  `docs/decisions/sink-delivery/`). What stays is an object with `items` and `errors` absent or
-  false: the sink does not check that it is `_bulk`-shaped, so a server answering every POST with
+  `docs/decisions/sink-delivery/`). *Narrowed 2026-11-30 by SPEC-113 (ruling Q14):* an `items`
+  that is a list with no entries, for a chunk that sent events, is counted the same way whatever
+  `errors` says, so `{"items": []}` and `{"errors": false, "items": []}` have left this item. What
+  stays is an object with a non-empty `items` and `errors` absent or false: the sink does not check that it is `_bulk`-shaped, so a server answering every POST with
   `{"items": [{"index": {"error": "x"}}, {"index": {"error": "x"}}]}` leaves `flush()` truthy,
   `failed_batches` at zero, `health().sink` at `failed=0` and stderr empty (reproduced at
   `6399298`). Undecodable and non-object bodies, and objects with neither key, are counted; this
@@ -1430,21 +1429,7 @@ itself stays here until a spec resolves it or a change moves it to §13.
   Forced, the review's `sliver.py` closes the sink after the write on `0e96628a` (closes at
   `[2, 3]`) and leaves it written after its last close on the branch, 3 of 3 each.
 
-- **`KinesisSink`'s limits predate Kinesis's 10 MiB records** (found while authoring SPEC-096,
-  2026-11-16, from the live AWS pages and not measured against a stream; invariant 2's
-  `dropped_oversized`). The class caps a record at 1 MiB and a `PutRecords` request at 5 MiB
-  (`sinks/kinesis.py:65-66`). `PutRecords` now reads "Each record in the request can be as large as
-  10 MiB, up to a limit of 10 MiB for the entire request, including partition keys", and a stream's
-  record limit is its own setting, `MaxRecordSizeInKiB`, "between 1024 and 10240 KiB"
-  (`UpdateMaxRecordSize`), with "The default maximum record size for existing, and newly created
-  streams is set to 1 MiB" (*Handle large records*). So the 1 MiB record cap is still right for a
-  stream left at its default, but every record above it is dropped and counted for a stream raised
-  past it, and the 5 MiB request cap costs extra calls and loses nothing. `FirehoseSink`'s 1,000 KiB
-  and 4 MiB caps (`sinks/firehose.py:65-66`) were read the same day and still match its
-  `PutRecordBatch` page, which says "These limits cannot be changed". **Closed by** a spec that gives
-  `KinesisSink` a record limit argument as SPEC-096 gives the SQS and SNS sinks a message limit,
-  defaulting to 1 MiB, with the request cap raised to 10 MiB or kept with its reason, and the record
-  limit held at or below the request cap so that no record that passes the one can fail the other.
+- ~~**`KinesisSink`'s limits predate Kinesis's 10 MiB records**~~ → **closed by SPEC-113**; struck and moved under *Resolved*.
 
 **Filed from the 2026-11-14 audit.** Every item from here to *Resolved* was filed from
 `docs/audits/2026-11-14-post-1.2.0-audit.md`, whose findings table gives each its number: the
@@ -2119,28 +2104,8 @@ an item leaves this list when a spec closes it, not because the arc names it.
 - ~~**An AWS batch reply that names no failure is read as full delivery**~~ → **closed by SPEC-093**; struck and moved under *Resolved*.
 - ~~**`SentrySink`'s SDK backend counts an event the SDK discarded as sent**~~ → **closed by SPEC-093**; struck and moved under *Resolved*.
 - ~~**`KafkaSink` and `GooglePubSubSink` give their verdict when the client queues a message, not when the broker answers**~~ → **closed by SPEC-094**; struck and moved under *Resolved*.
-- **Whether a full client queue is retried** (2026-11-14 audit, finding 12's remaining clause;
-  invariants 2 and 6). `KafkaSink` keeps 1.x's reading of a `produce()` that raises, a full local
-  queue's `BufferError` among them: in a round where another message was produced, the refused one is
-  `DROPPED`, counted in `rejected` and named when the run settles, and never retried; in a round
-  where nothing was produced, the engine resends it. `docs/audits/2026-11-14-probes/sinks/probe_misc.py`,
-  case 4, at `a44aa37c`: with the client's queue full after 10 of 25, 10 landed and the other 15
-  were counted `dropped` with 15 lines and never retried, although a full queue is the transient
-  case. A full Pub/Sub queue is not that case: the client returns a future carrying
-  `FlowControlLimitError`, which `GooglePubSubSink` reads as `REJECTED` in its round (SPEC-094), so
-  a batch of nothing else fails and the worker counts it. The two sinks therefore read a full client
-  queue differently, because their clients report it differently, which invariant 6 records.
-  **Closed by** a decision on whether a full client queue is retried, applied to both sinks.
-- **An injected autocommit connection breaks the database sinks' all-or-nothing write** (2026-11-14
-  audit, finding 15; invariants 2 and 7). `PostgresSink` commits once after every chunk of a batch
-  (`sinks/postgres.py:457-468`) and `SQLiteSink` relies on `with self._conn`
-  (`sinks/sqlite.py:409-412`); neither checks or documents autocommit on a connection it is handed.
-  `docs/audits/2026-11-14-probes/sinks/probe_misc.py`, cases 2 and 7: on PostgreSQL, chunk 2 of 3
-  failing once left 35 rows for 25 events with nothing counted; on SQLite, one row refused by the
-  caller's `CHECK` left 17 distinct rows written four times each over four attempts while `failed`
-  read 100. An unlikely configuration. **Closed by** refusing a connection in autocommit mode where
-  it is handed over (invariant 13), or by a recorded exception that says the sinks do not support
-  one.
+- ~~**Whether a full client queue is retried**~~ → **closed by SPEC-113**; struck and moved under *Resolved*.
+- ~~**An injected autocommit connection breaks the database sinks' all-or-nothing write**~~ → **closed by SPEC-113**; struck and moved under *Resolved*.
 - ~~**`RabbitMQSink` publishes without confirms, so an unroutable message or one written to a dead socket reads as accepted**~~ → **closed by SPEC-093**; struck and moved under *Resolved*.
 - **The one generative test cannot find the lifecycle defects it is cited as guarding** (2026-11-14
   audit, finding 21; it breaks no invariant, and invariants 1, 2, 5, 6 and 12 name it under
@@ -2196,17 +2161,28 @@ an item leaves this list when a spec closes it, not because the arc names it.
   and then striking the line with that run; or by recording here that no such run will be made.
 - ~~**Three comments give a suite time that CI may no longer show**~~ → **closed by SPEC-111**; struck and moved under *Resolved*.
 - ~~**Tagging the pending release `v1.3.0` without renaming its notes file silently ships generated notes**~~ → **closed by the 1.3.0 release preparation** (no spec); struck and moved under *Resolved*.
-- **Reply shapes beside decision A's still read as full delivery** (found by SPEC-093's second diff
-  review, 2026-11-22; unfixed under the audit scope freeze). SPEC-093 FR-003 made a reply that
-  names no event adjudicate none of it, and kept "every other combination" as before. Two of those
-  name no event either. A Kinesis or Firehose reply of `{"Records": []}` with no failed count, for
-  a chunk that is not empty, reads every record `ACCEPTED`: `absent` is only `raw is None`, so the
-  empty array falls through to `_batch.py:226-227`, where an absent count with nothing coded is
-  delivered (measured: three records, all `ACCEPTED`, nothing counted). A `_bulk` `2xx` of
-  `{"items": []}` passes `elasticsearch.py:193`'s neither-key test and reads all `ACCEPTED` at
-  `:195`. Both are what only a proxy, an emulator or a broken stand-in returns, as decision A's
-  shapes are. **Closed by** a spec that extends decision A's reading to an empty per-record array
-  for a non-empty chunk, on both readers, with Andrew's answer on whether it is in scope.
+- ~~**Reply shapes beside decision A's still read as full delivery**~~ → **closed by SPEC-113**; struck and moved under *Resolved*.
+- **A short per-record array, or `items` of one empty entry, still reads as full delivery** (found
+  while SPEC-113 was authored, re-measuring the item above; measured at `b52cd38e`; invariants 2
+  and 7). Ruling Q14 extended decision A to an empty per-record array, and SPEC-113 built only
+  that. A reply whose array is shorter than the chunk but not empty is outside its wording, and
+  still reads every record `ACCEPTED`. On the positional reader, a Kinesis reply of
+  `{"FailedRecordCount": 0, "Records": [{}]}` for three records, the Firehose reply of the same
+  shape, or either with the count absent, is delivered: with a `0` or absent count and nothing
+  coded, `_batch._adjudicate_counted` delivers the chunk without comparing the array's length to
+  it. On the `_bulk` reader, `{"items": [{}]}` for three events, with no truthy `errors`, passes
+  the `errors` test and reads all `ACCEPTED`, as any object with a non-empty `items` and no truthy
+  `errors` does. Measured with three events each: `accepted=3`, nothing counted. Both readings are
+  pinned as they read today, by
+  `tests/test_reply_names_no_event.py::test_a_short_array_with_a_zero_count_reads_as_today` and by
+  the `short-items` row of `tests/test_sinks_elasticsearch.py`'s
+  `test_an_object_without_truthy_errors_is_read_as_success_unverified`, so the spec that takes this
+  sees those tests move. As with decision A's shapes, only a proxy, an emulator or a broken
+  stand-in returns one. **Closed by** a ruling on whether an array shorter than its chunk, beside
+  a `0` or absent count or no truthy `errors`, adjudicates none of the chunk, applied to both
+  readers. The `_bulk` half belongs with the open `ElasticsearchSink` item on `items` with no
+  truthy `errors`, since routing a non-empty `items` to unadjudicated for want of `errors` is what
+  that item leaves to the Astra `_bulk` profile.
 
 - **`DEFAULT_CLOSER_GRACE` does not bound the live sink's close** (found by SPEC-094's execution
   review, 2026-11-22; present before it, unfixed under the audit scope freeze; invariant 3).
@@ -2220,19 +2196,7 @@ an item leaves this list when a spec closes it, not because the arc names it.
   budget, at the cost of a close that may outlive `shutdown()` on a thread, or corrects
   invariant 3's sentence to name only the swapped-out close, with Andrew's answer on which.
 
-- **A `RabbitMQSink` publish whose channel never opened is counted as a resend that may have
-  landed** (found by SPEC-093/094's rebase review, 2026-11-22; present on `295ba803`, SPEC-095;
-  unfixed under the audit scope freeze; invariants 2 and 7). `_publish` reads a raise from getting
-  the channel (`sinks/rabbitmq.py:504-512` at `cfa42af1`) with `reached=self._may_have_landed(err)`,
-  as SPEC-095's single guard read every raise, so a `StreamLostError` from `connection.channel()`
-  or `confirm_delivery()` marks the event as possibly landed although nothing was published, and
-  its resend is counted in `resent` with a line. The TCP twin never marks a frame whose connection
-  did not open (`SocketTransport._send_one`'s `sending` flag). Measured on a borrowed connection
-  whose first `channel()` raises `StreamLostError`: one publish in all, and
-  `SinkLosses(dropped=0, failed=0, resent=1)` with one resend line, with `confirm` off and on.
-  `resent` is an upper bound by SPEC-095's own record, so this over-counts and loses nothing.
-  **Closed by** reading a raise from getting the channel as not landed (`reached=False`), held by
-  a test whose channel open raises.
+- ~~**A `RabbitMQSink` publish whose channel never opened is counted as a resend that may have landed**~~ → **closed by SPEC-113**; struck and moved under *Resolved*.
 - **The overlap SPEC-101's FR-002 removes returns in the swap's unlocked graph-read window**
   (found by SPEC-101's build; invariant 5; measured at `60afdb03`; unfixed under the audit scope
   freeze). FR-002 orders a member after a caller's wrapper that one take takes with it. The swap's
@@ -2299,20 +2263,7 @@ an item leaves this list when a spec closes it, not because the arc names it.
   check that half of the convention. **Closed by** adding each to its class's `Attributes:`, worded
   as the entries already there are.
 
-- **A FIFO group waits behind a message that will never be resent** (invariant 2; found by
-  SPEC-100's second diff review, 2026-11-24; present on `5d0e7f68` for `SQSSink`, before SPEC-100;
-  not fixed, because the fix is a reading change to a settled decision). `_fifo.block` blocks a
-  group whenever a sent entry is `not ACCEPTED and count < limit`, which includes an entry
-  refused as final (`REJECTED`, a sender fault) and one left unadjudicated (`UNKNOWN`), neither of
-  which is ever resent. The group's later messages then wait behind a message that will not come
-  again: under `run_delivery(decline=...)`, events 10 and 11 of a twelve-event group whose first
-  entry was a sender fault are counted `failed` with `0 attempt(s), held behind an earlier message
-  of its FIFO group`, and without a decline they cost an extra backoff round
-  (`p7_hold_final.py`, the review's probe). Identical on `SQSSink` and `SNSSink`, which share
-  `block`, and consistent with the hold decision's literal wording ("neither landed nor used its
-  sends"). **Closed by** the orchestrator's call to block only on a `RETRYABLE` fate, written into
-  *A sink round resends only what failed, and an SQS FIFO group keeps its order*, with a test of
-  the decline case on both sinks.
+- ~~**A FIFO group waits behind a message that will never be resent**~~ → **closed by SPEC-113**; struck and moved under *Resolved*.
 
 - **Two timing tests fail `test (py3.12)` on a loaded 4-CPU runner** (invariants 3 and 2, as below;
   found by SPEC-100's session on 2026-11-24, watching `main` after Dependabot PR #419, whose diff
@@ -2787,6 +2738,169 @@ an item leaves this list when a spec closes it, not because the arc names it.
   calls share those three, so the line number disambiguates nothing.
 
 ### Resolved
+
+- ~~**One value `ClickHouseSink`'s typed columns refuse costs its whole insert chunk**~~ (invariant 8;
+  no spec — deferred past 1.2.0 by Andrew, 2026-11-13). A non-`str`, non-`None` value or a lone
+  surrogate in a `Nullable(String)` column, or a `str`, `list` or `dict` in `duration_ms`'s
+  `Nullable(Float64)`, fails the chunk's one `insert`; every event in it is counted in `failed`
+  and announced. Only a direct `emit`, or a `TransformSink` rewriting a projected key, brings one.
+  The measurement and the kinds: the *Out* sentence of
+  `docs/decisions/event-assembly/a-destinations-refusal-is-repaired-at-the-sink-and-marked-as-assembly-marks.md`.
+  **Closed by** a `column_value`-style rule in `ClickHouseSink._row` that binds or drops the one
+  value as the SQLite and PostgreSQL sinks do, plus a hostile-value corpus that runs one bad event
+  through every column-projecting sink against the real services, since the same defect has now
+  been found in three sinks.
+  → **closed by SPEC-113** (2026-11-30): FR-007 binds each projected value by its column's type,
+  through two helpers in `sinks/_encode.py` that `ClickHouseSink._row` reads by `_COLUMN_TYPES`
+  after building the event column. A `Nullable(String)` column takes `text_column_value`: `None`
+  as `None`, a `str` as an exact `str`, anything else as its JSON text, and a string that does not
+  encode as UTF-8 raises, so the encode step drops that event alone, counted and announced.
+  `duration_ms` takes `float_column_value`: a `float` as itself, NaN and the infinities included,
+  an `int` as its `float` or `None` on overflow, and anything else as `None`, a numeric `str` too.
+  The event column keeps the original value, so nothing is marked or counted. The hostile-value
+  corpus is `tests/column_corpus.py`: thirteen kinds, each one bad event between two good ones
+  through a direct `emit`, over every module under `sinks/` that binds `_COLUMNS`, a roster
+  derived by AST and held against a floor of `clickhouse`, `postgres` and `sqlite`. It runs
+  against real ClickHouse and PostgreSQL in `tests/integration/` and in process for SQLite, and
+  asked no change of the two SQL sinks. Invariant 8's exception is struck, and the event-assembly
+  decision *A destination's refusal is repaired at the sink* states the rule.
+
+- ~~**`KinesisSink`'s limits predate Kinesis's 10 MiB records**~~ (found while authoring SPEC-096,
+  2026-11-16, from the live AWS pages and not measured against a stream; invariant 2's
+  `dropped_oversized`). The class caps a record at 1 MiB and a `PutRecords` request at 5 MiB
+  (`sinks/kinesis.py:65-66`). `PutRecords` now reads "Each record in the request can be as large as
+  10 MiB, up to a limit of 10 MiB for the entire request, including partition keys", and a stream's
+  record limit is its own setting, `MaxRecordSizeInKiB`, "between 1024 and 10240 KiB"
+  (`UpdateMaxRecordSize`), with "The default maximum record size for existing, and newly created
+  streams is set to 1 MiB" (*Handle large records*). So the 1 MiB record cap is still right for a
+  stream left at its default, but every record above it is dropped and counted for a stream raised
+  past it, and the 5 MiB request cap costs extra calls and loses nothing. `FirehoseSink`'s 1,000 KiB
+  and 4 MiB caps (`sinks/firehose.py:65-66`) were read the same day and still match its
+  `PutRecordBatch` page, which says "These limits cannot be changed". **Closed by** a spec that gives
+  `KinesisSink` a record limit argument as SPEC-096 gives the SQS and SNS sinks a message limit,
+  defaulting to 1 MiB, with the request cap raised to 10 MiB or kept with its reason, and the record
+  limit held at or below the request cap so that no record that passes the one can fail the other.
+  → **closed by SPEC-113** (2026-11-30): FR-006 gives `KinesisSink` `max_record_bytes`,
+  keyword-only after `max_retries`, judged through `exact_int` and refused outside 1,048,576 to
+  10,485,760 before any client is built. Each run reads its record limit (the argument, else
+  `MAX_RECORD_BYTES`, capped at 10 MiB) and its request budget (the larger of `MAX_REQUEST_BYTES`
+  and the record limit, capped at 10 MiB) once, so every record the limit admits fits one request.
+  The request cap was **kept with its reason**: the default budget stays 5 MiB because the 10 MiB
+  request figure is unmeasured, and a service still refusing a larger request would fail whole
+  chunks for every default caller, so only a caller who raised the record limit past 5 MiB takes
+  that risk. The oversize line names the run's limit. `FirehoseSink` is unchanged. The decision
+  is *A destination limit the caller can configure is a constructor argument* in
+  `docs/decisions/sink-delivery/`.
+
+- ~~**Whether a full client queue is retried**~~ (2026-11-14 audit, finding 12's remaining clause;
+  invariants 2 and 6). `KafkaSink` keeps 1.x's reading of a `produce()` that raises, a full local
+  queue's `BufferError` among them: in a round where another message was produced, the refused one is
+  `DROPPED`, counted in `rejected` and named when the run settles, and never retried; in a round
+  where nothing was produced, the engine resends it. `docs/audits/2026-11-14-probes/sinks/probe_misc.py`,
+  case 4, at `a44aa37c`: with the client's queue full after 10 of 25, 10 landed and the other 15
+  were counted `dropped` with 15 lines and never retried, although a full queue is the transient
+  case. A full Pub/Sub queue is not that case: the client returns a future carrying
+  `FlowControlLimitError`, which `GooglePubSubSink` reads as `REJECTED` in its round (SPEC-094), so
+  a batch of nothing else fails and the worker counts it. The two sinks therefore read a full client
+  queue differently, because their clients report it differently, which invariant 6 records.
+  **Closed by** a decision on whether a full client queue is retried, applied to both sinks.
+  → **closed by SPEC-113** (2026-11-30), on Andrew's ruling Q6 of that day, that a full client
+  queue is transient: FR-001 reads Kafka's `BufferError` and Pub/Sub's `FlowControlLimitError`,
+  on a future or raised by `publish()`, as `RETRYABLE` in every round, so the engine resends a
+  refused message after its backoff. The resend counts nothing in `resent`, since the client never
+  sent the message, and one still refused when the rounds run out is counted once in `failed`
+  with one line. Any other Kafka `produce()` raise and any other Pub/Sub error keep their reading.
+  The two sinks now read a full queue alike, so invariant 6's known difference is struck. The
+  cost, stated in the decision: a Kafka message resent after a full queue lands after later
+  messages of its key that its first round produced. Decision: `docs/decisions/sink-delivery/`
+  (*A delivery report is `REJECTED` only when no attempt could have written the event*).
+
+- ~~**An injected autocommit connection breaks the database sinks' all-or-nothing write**~~ (2026-11-14
+  audit, finding 15; invariants 2 and 7). `PostgresSink` commits once after every chunk of a batch
+  (`sinks/postgres.py:457-468`) and `SQLiteSink` relies on `with self._conn`
+  (`sinks/sqlite.py:409-412`); neither checks or documents autocommit on a connection it is handed.
+  `docs/audits/2026-11-14-probes/sinks/probe_misc.py`, cases 2 and 7: on PostgreSQL, chunk 2 of 3
+  failing once left 35 rows for 25 events with nothing counted; on SQLite, one row refused by the
+  caller's `CHECK` left 17 distinct rows written four times each over four attempts while `failed`
+  read 100. An unlikely configuration. **Closed by** refusing a connection in autocommit mode where
+  it is handed over (invariant 13), or by a recorded exception that says the sinks do not support
+  one.
+  → **closed by SPEC-113** (2026-11-30), by Andrew's ruling Q7 of that day, which **superseded the
+  item's own Closed by**: the item asked to refuse an autocommit connection where it is handed
+  over, or to record an exception, and Q7 instead makes each write all-or-nothing on one, with the
+  caller changing nothing. FR-003: an autocommit `PostgresSink` connection runs a round's chunks
+  inside one `transaction()` block, whose exit is the `COMMIT`, and calls `_rollback()` after it
+  as the other path does; for each of six failures of chunk 2 of 3 it now ends with the rows,
+  `losses()` and lines of a non-autocommit connection, where it left 35 rows for 25 events.
+  `SQLiteSink` runs `BEGIN`, the insert and `COMMIT` itself when `in_transaction` is exactly
+  `False`, since `with conn` and `rollback()` do nothing under `isolation_level=None` and
+  `autocommit=True`, and absorbs a failed `ROLLBACK` with a line; all four connection modes write
+  0 rows for a batch the caller's `CHECK` refuses. The conformance pins `autocommit-postgres` and
+  `autocommit-sqlite` are gone: `PostgresSink[autocommit]` reads green, and
+  `SQLiteSink[autocommit]` reads `lost-but-held` and joins the `sqlite-failed-before-raise`
+  departure, invariant 2's *`SQLiteSink` adds to `failed` before it raises*. Decision:
+  `docs/decisions/sink-delivery/` (*A resend after a send that may have landed is counted*).
+
+- ~~**Reply shapes beside decision A's still read as full delivery**~~ (found by SPEC-093's second diff
+  review, 2026-11-22; unfixed under the audit scope freeze). SPEC-093 FR-003 made a reply that
+  names no event adjudicate none of it, and kept "every other combination" as before. Two of those
+  name no event either. A Kinesis or Firehose reply of `{"Records": []}` with no failed count, for
+  a chunk that is not empty, reads every record `ACCEPTED`: `absent` is only `raw is None`, so the
+  empty array falls through to `_batch.py:226-227`, where an absent count with nothing coded is
+  delivered (measured: three records, all `ACCEPTED`, nothing counted). A `_bulk` `2xx` of
+  `{"items": []}` passes `elasticsearch.py:193`'s neither-key test and reads all `ACCEPTED` at
+  `:195`. Both are what only a proxy, an emulator or a broken stand-in returns, as decision A's
+  shapes are. **Closed by** a spec that extends decision A's reading to an empty per-record array
+  for a non-empty chunk, on both readers, with Andrew's answer on whether it is in scope.
+  → **closed by SPEC-113** (2026-11-30), on Andrew's ruling Q14 of that day, which extends
+  decision A to an empty per-record array: FR-004 gives `adjudicate_positional` an `empty`
+  keyword, passed by `settle_positional`, so a Kinesis or Firehose chunk answered with an empty
+  array is unadjudicated whatever count stands beside it, and `ElasticsearchSink._outcomes` sends
+  an empty `items` to `_unadjudicated` before the `errors` test. Each is counted on
+  `dropped_unadjudicated` with one line and never resent. A short array is outside Q14 and reads
+  as before; it is the open item *A short per-record array, or `items` of one empty entry, still
+  reads as full delivery*. Decision: *A batch reply that names no event adjudicates none of it*.
+
+- ~~**A `RabbitMQSink` publish whose channel never opened is counted as a resend that may have
+  landed**~~ (found by SPEC-093/094's rebase review, 2026-11-22; present on `295ba803`, SPEC-095;
+  unfixed under the audit scope freeze; invariants 2 and 7). `_publish` reads a raise from getting
+  the channel (`sinks/rabbitmq.py:504-512` at `cfa42af1`) with `reached=self._may_have_landed(err)`,
+  as SPEC-095's single guard read every raise, so a `StreamLostError` from `connection.channel()`
+  or `confirm_delivery()` marks the event as possibly landed although nothing was published, and
+  its resend is counted in `resent` with a line. The TCP twin never marks a frame whose connection
+  did not open (`SocketTransport._send_one`'s `sending` flag). Measured on a borrowed connection
+  whose first `channel()` raises `StreamLostError`: one publish in all, and
+  `SinkLosses(dropped=0, failed=0, resent=1)` with one resend line, with `confirm` off and on.
+  `resent` is an upper bound by SPEC-095's own record, so this over-counts and loses nothing.
+  **Closed by** reading a raise from getting the channel as not landed (`reached=False`), held by
+  a test whose channel open raises.
+  → **closed by SPEC-113** (2026-11-30): FR-005 reads any raise from `_active_channel()`, which
+  covers connecting, `connection.channel()` and `confirm_delivery()`, as `reached=False`, so the
+  event's resend counts nothing in `resent` and writes no line; a raise from `basic_publish` is
+  read by class as before. Tests whose first `channel()` or first `confirm_delivery()` raises
+  `StreamLostError` hold it, with `confirm` off and on. The resend decision's `RabbitMQSink` row
+  puts the channel in its *Not marked* column.
+
+- ~~**A FIFO group waits behind a message that will never be resent**~~ (invariant 2; found by
+  SPEC-100's second diff review, 2026-11-24; present on `5d0e7f68` for `SQSSink`, before SPEC-100;
+  not fixed, because the fix is a reading change to a settled decision). `_fifo.block` blocks a
+  group whenever a sent entry is `not ACCEPTED and count < limit`, which includes an entry
+  refused as final (`REJECTED`, a sender fault) and one left unadjudicated (`UNKNOWN`), neither of
+  which is ever resent. The group's later messages then wait behind a message that will not come
+  again: under `run_delivery(decline=...)`, events 10 and 11 of a twelve-event group whose first
+  entry was a sender fault are counted `failed` with `0 attempt(s), held behind an earlier message
+  of its FIFO group`, and without a decline they cost an extra backoff round
+  (`p7_hold_final.py`, the review's probe). Identical on `SQSSink` and `SNSSink`, which share
+  `block`, and consistent with the hold decision's literal wording ("neither landed nor used its
+  sends"). **Closed by** the orchestrator's call to block only on a `RETRYABLE` fate, written into
+  *A sink round resends only what failed, and an SQS FIFO group keeps its order*, with a test of
+  the decline case on both sinks.
+  → **closed by SPEC-113** (2026-11-30), on Andrew's ruling Q8 of that day, the call this item
+  left to the orchestrator: FR-002 makes `_fifo.block` block a group only behind a sent entry whose
+  fate is `RETRYABLE` with sends left. With a sender fault or an unreadable reply on the first
+  call of a twelve-event group, both calls now go out in round one, only the final entries are
+  counted, and no `held behind` line is written, on `SQSSink` and `SNSSink` alike, with or
+  without a decline. Both FIFO decisions are rewritten.
 
 - ~~**Five sink modules' docstrings still describe a sink's stop signal as the worker's own event**~~
   (SPEC-098's build; invariant 10's text, not its behaviour). `logstash.py`, `filtering.py`,
@@ -3448,8 +3562,9 @@ an item leaves this list when a spec closes it, not because the arc names it.
   `failed_batches=0` and `failed=25` with 25 lines, counted after the verdict; after, at
   `a44aa37c`, `flush()=True`, `failed_batches=0`, `failed=25` and one line, counted by the round
   (`docs/audits/2026-11-14-probes/sinks/spec093_094_build_results.txt`). The `verdict-before-refusal` and `verdict-before-indefinite-report` pins are gone. Its
-  remaining clause, whether a full client queue is retried, is the open item *Whether a full
-  client queue is retried*. Decision: `docs/decisions/sink-delivery/` (*A client-buffered sink's
+  remaining clause, whether a full client queue is retried, ~~is the open item *Whether a full
+  client queue is retried*~~ was closed by SPEC-113 on Andrew's ruling Q6; its entry is under
+  *Resolved*, *Whether a full client queue is retried*. Decision: `docs/decisions/sink-delivery/` (*A client-buffered sink's
   round waits for its delivery reports, and a truthy `flush()` means every event was acknowledged or
   counted*).
 
