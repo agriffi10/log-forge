@@ -372,20 +372,22 @@ are safe: the calls run one after the other, whichever runs second wins both `ge
 delivery, and the wait for the first comes out of the second's own swap budget. A span finishing
 on another thread mid-swap may still land on either sink. Every sink you pass here that receives
 events is closed, by the `configure()` that replaces it, by `shutdown()` or at exit, however many
-swaps are outstanding and whatever races the call (SPEC-045), with two exceptions described
-elsewhere: a `shutdown()` or exit drain that runs out of time while the drain thread is still
-inside the sink leaves it open (*When the worker flushes*), and it is closed only if a later
-`shutdown()`, sink change or the exit finds that thread ended; and a forked child does not close
-a sink it inherited (*Forking*, under *Sinks*). A third is described nowhere else: a sink
-passed here and logged to from an `atexit` handler that runs after the library's own exit
-drain is not closed. A sink can be closed more than once: after it takes events again
-following a close, as when it is logged to after `shutdown()`; after it is passed to
-`configure()` again, whether or not it takes another event; and, in a narrow race between
-`shutdown()` and `configure(sink=…)`, a second time with nothing written between. The
-protocol's idempotent `close()` absorbs each of these. A sink that never receives an event may
-be left unclosed, so if you built one that holds something open, close it yourself. The
-guarantee is about closes, not about buffers — an event still in flight when a `configure()`
-lands can arrive at a sink whose close has already run, and nothing owes that sink another.
+swaps are outstanding and whatever races the call (SPEC-045), with three exceptions described
+elsewhere: a `shutdown()` or exit drain that runs out of time while the drain thread is still inside
+the sink leaves it open (*When the worker flushes*), and it is closed only if a later `shutdown()`,
+sink change or the exit finds that thread ended; a forked child does not close a sink it inherited
+(*Forking*, under *Sinks*); and a sink held by a wrapper of your own whose `close()` leaves it alone
+is left unclosed where the library first delivers to it after a `configure()` installing that
+wrapper has read what it holds (*Leave the member's close out of your wrapper's `close()`*, under
+*Sinks*). A fourth is described nowhere else: a sink passed here and logged to from an `atexit`
+handler that runs after the library's own exit drain is not closed. A sink can be closed more than
+once: after it takes events again following a close, as when it is logged to after `shutdown()`;
+after it is passed to `configure()` again, whether or not it takes another event; and, in a narrow
+race between `shutdown()` and `configure(sink=…)`, a second time with nothing written between. The
+protocol's idempotent `close()` absorbs each of these. A sink that never receives an event may be
+left unclosed, so if you built one that holds something open, close it yourself. The guarantee is
+about closes, not about buffers — an event still in flight when a `configure()` lands can arrive at
+a sink whose close has already run, and nothing owes that sink another.
 
 ### `@trace`
 
@@ -1373,8 +1375,8 @@ both delivery paths:
   cannot spare a member the new sink still holds.
 - **Leave the member's close out of your wrapper's `close()`.** The library closes a member it has
   delivered to directly after each close of your wrapper that the library makes, except a member
-  first recorded after a `configure()` installing your wrapper has read what it holds, which is
-  left unclosed (a known gap). A member it never delivered to directly is yours to close.
+  it first delivers to directly after a `configure()` installing your wrapper has read what it
+  holds, which is left unclosed (a known gap in 1.3.1's release notes). A member it never delivered to directly is yours to close.
 
 When the library closes a wrapper that closes its member itself, the member gets a second
 `close()` from the library, after the wrapper's own, wherever the library has delivered to that
