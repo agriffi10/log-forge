@@ -150,7 +150,7 @@ record under `_state._lock` at the announce. A swap that a take withheld (`withh
 marking take saw the worker already retired (`withheld_saw` set), and whose installed sink the
 record no longer owes, gets "…; it took the sink that change installs for closing; a sink the
 change keeps from the one it replaces may be left open until exit". Every other swap gets the
-1.3.1 line, "…; the sink it installs may be left open until the process exits". Today's line is
+1.3.1 line, "…; the sink it installs may be left open until the process exits". That line is
 written first, each at most once, and an empty list returns before the lock. The new line says
 "took … for closing" rather than "closed", because the announce runs before the graced wait and
 a detached close may outlive it.

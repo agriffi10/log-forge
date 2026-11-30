@@ -1711,19 +1711,7 @@ an item leaves this list when a spec closes it, not because the arc names it.
 - ~~**`shutdown()` called from a signal handler deadlocks for good when the signal interrupts a library lock section**~~ → **closed by SPEC-097**; struck and moved under *Resolved*.
 - ~~**`shutdown()` called from a sink's own `close()` waits out the closer grace on that same close**~~ → **closed by SPEC-097**; struck and moved under *Resolved*.
 - ~~**One stable stop signal per sink changes a documented public protocol, and with the one-owner command path it deletes mechanisms that settled decisions fence; neither is specified yet**~~ → **closed by SPEC-098** for the stable signal; struck and moved under *Resolved*.
-- **Five sink modules' docstrings still describe a sink's stop signal as the worker's own event**
-  (SPEC-098's build; invariant 10's text, not its behaviour). `logstash.py`, `filtering.py`,
-  `multi.py`, `transform.py` and `sentry.py` say in their forwarding docstrings and `Args:` that
-  the signal is the worker's own shutdown event; since SPEC-098 it is the wrapper's own event, which
-  every stop sets. The sites are `logstash.py:109,368`, `filtering.py:73,381`, `multi.py:169,195`,
-  `transform.py:165,497` and `sentry.py:338,361`. SPEC-098 rewrote the helpers' docstrings
-  (`sinks/_wrapper.py`, `sinks/_retry.py`, `sinks/base.py`) and left these five alone because two
-  sessions of the sinks lane were editing those modules (scope freeze, plan ruling on §2.6). Two
-  more sites outside the files SPEC-098 touches say the same of the fork repair:
-  `_fork.py:632-633` (`_fresh_primitive`) and `_fork.py:793-794` (`_Repair`), which say a sink's
-  `log_foundry_stop_signal` *is* the worker's `_stop`; since SPEC-098 it is the sink's own event,
-  kept in the walk's memo by the stop-signal seed. **Closed by** a one-line rewrite of each, in
-  the sinks lane or after it.
+- ~~**Five sink modules' docstrings still describe a sink's stop signal as the worker's own event**~~ → **closed by SPEC-111**; struck and moved under *Resolved*.
 - **A reinstall's clear can cut the interruption of a close still running from an expired stop**
   (SPEC-098's plan review, Minor 3; invariant 3; reasoned from the code, not measured). SPEC-044
   FR-003 refused to replace a signal while a close of the sink was in flight, so the close kept the
@@ -1939,19 +1927,24 @@ an item leaves this list when a spec closes it, not because the arc names it.
   its close, K is closed after its last write. **Closed by**, not designed: a member armed after
   the swap's read recorded as written beneath the holder it is ceded into, so the after-holder close
   reaches it.
-- **`shutdown()`'s not-decided line says the sink a change installs may be left open where that
-  change, withheld, armed nothing and the sink is already closed** (found by SPEC-108's second diff
-  review; invariant 11; on `main` before SPEC-108 too). `_announce_unsettled` writes "shutdown()
-  could not wait for a sink change in flight to take effect; the sink it installs may be left open
-  until the process exits" for any change the call gave up waiting on that had not decided by its
-  last take. Where that take took the installed sink and saw the worker the change retargets
-  retired, SPEC-108's keyed withhold arms nothing and the sink is already closed, so the line says
-  what did not happen. The review saw the line by running
-  `test_a_retarget_answering_fenced_after_an_expired_wait_closes_the_sink_once` with `-s`. It is
-  printed on SPEC-108's branch, where B is closed once, and on `0e96628a`, where B is closed twice.
-  **Closed by** a line that reads `_Operation.withheld_saw` at the last take and is suppressed or
-  reworded there. That changes a caller-visible diagnostic, so it is a spec of its own, not
-  SPEC-108's.
+- ~~**`shutdown()`'s not-decided line says the sink a change installs may be left open where that change, withheld, armed nothing and the sink is already closed**~~ → **closed by SPEC-111**; struck and moved under *Resolved*.
+- **`shutdown()`'s two not-decided lines can each still overstate, in orders reasoned from the
+  code** (found while SPEC-111 was specified; invariant 11; reasoned from the code, not measured).
+  SPEC-111 gave a withheld swap whose take saw the worker retired, and whose installed sink the
+  record no longer owes, a line saying the stop took that sink for closing, and kept the old line,
+  that the sink may be left open, for every other swap. Three orders remain. The old line, for a
+  withheld swap whose `withheld_saw` is `None`: the take saw no worker, or saw it unretired, and
+  if the change's first section then reads no live worker it arms nothing unless it cedes, so the
+  sink stays closed; that needs the stop's grace to expire while the change sits between
+  `open_command_swap` and `_swap_sink`'s first section, which SPEC-108's tests force with
+  `_ParkAtSwapEntry`. The old line, for a swap whose `installing` is `None`: the change decided
+  after the call's last take, armed nothing, and ended before the announce. The new line, where
+  another stop took the sink: "it took" names this call, but the condition cannot tell this
+  call's take from another stop's, and during that stop's pass-over the sink reads as not owed
+  until its put-back, so an announce in that window says a sink was taken that is then returned to
+  the record. Both of the last need two concurrent stops. **Closed by** a measurement of each
+  order, and, where one reproduces, a condition that reads what decided it: the change's own
+  outcome once it has ended, and the take that marked it rather than the owed record alone.
 - **A signal handler that interrupts `_FactorySink`'s claim read inside `yielding()` and calls
   `shutdown()` still deadlocks** (SPEC-097's build; invariants 1 and 3; read from the code, not
   reproduced). `flush()`, `shutdown()` and a sink-changing `configure()` wrap their wait in
@@ -2167,25 +2160,18 @@ an item leaves this list when a spec closes it, not because the arc names it.
   session's plan for the arc's CI track and not his decision: that coverage is unmeasured was stated
   to him as an observation. A required status check and free-threaded builds were named by the audit
   and not decided.
-- **Four delivery docs still carry an "Owed until the PR's CI is green" line that nobody struck**
-  (2026-11-14 audit, raised by the history frame and unverified; no invariant).
-  `docs/spec-delivery/SPEC-067-total-inbound-trace-context.md:73`,
-  `SPEC-069-encoding-and-driver-errors.md:71`, `SPEC-070-retry-classification.md:69` and
-  `SPEC-080-trace-intake-by-real-type.md:57` each name acceptance criteria that could not settle
-  before their push. Neither the frame nor the audit checked whether any of them settled on the
-  green run, so each line is either a stale sentence or a criterion nobody ever confirmed, and which
-  it is has not been established. **Closed by** reading the CI and Integration runs of the pull
-  request that landed each spec (#294, #307, #308 and #299 in that order), and for each line
-  striking it with the run that settled it, or filing here what did not settle.
-- **Three comments give a suite time that CI may no longer show** (2026-11-14 audit, raised by the
-  verification frame and unverified here; no invariant). `.github/workflows/ci.yml:131` says the
-  pytest step fell to about 49 s, `:108` reasons from that figure, and `pyproject.toml`'s comments
-  give 34.8 s at 1,899 tests (`:137`, `:208-211`). The frame read 141 to 143 s for that step on both
-  legs of one run at `a0f44b5f`, through `gh`, and nobody repeated the reading. Those numbers are
-  the stated reasoning for the worker count, so a stale one misleads whoever tunes it next. **Closed
-  by** the arc's CI track timing the step when it edits those files, which is what verifying it
-  takes, and then anchoring each number to a commit or deleting it, as
-  `docs/process/completion-ritual.md` asks of a volatile number.
+- ~~**Four delivery docs still carry an "Owed until the PR's CI is green" line that nobody struck**~~ → **closed by SPEC-111**; struck and moved under *Resolved*.
+- **SPEC-092's owed conformance run never ran on the PR's head commit** (SPEC-111's build, FR-005;
+  no invariant: it concerns the delivery record). `docs/spec-delivery/SPEC-092-sink-conformance-corpus.md`
+  owes the corpus's verdicts in `integration.yml`'s unit-suite step with every extra, by
+  `workflow_dispatch` on the PR's branch, and `CI / test` on 3.12 and 3.13. On PR #411's head
+  commit, `b47154d2`, `CI / test` run 44389922256 concluded success, but no `integration.yml` run of
+  any event exists; the one `workflow_dispatch` run, 44387432616, ran on `3e3836b8`, the PR's first
+  commit, and so does not settle a criterion of the tree that landed. The line stays unstruck with a
+  pointer here. **Closed by** an `integration.yml` run whose unit-suite step carries every extra on
+  a commit whose corpus is SPEC-092's, read for its conclusion and the corpus's skip conditions,
+  and then striking the line with that run; or by recording here that no such run will be made.
+- ~~**Three comments give a suite time that CI may no longer show**~~ → **closed by SPEC-111**; struck and moved under *Resolved*.
 - ~~**Tagging the pending release `v1.3.0` without renaming its notes file silently ships generated notes**~~ → **closed by the 1.3.0 release preparation** (no spec); struck and moved under *Resolved*.
 - **Reply shapes beside decision A's still read as full delivery** (found by SPEC-093's second diff
   review, 2026-11-22; unfixed under the audit scope freeze). SPEC-093 FR-003 made a reply that
@@ -2280,15 +2266,15 @@ an item leaves this list when a spec closes it, not because the arc names it.
   path swaps the `register` and `_active_keep()` lines; and both refused and no-thread branches
   put back `take_ordered(sink)` in an `except BaseException`.
 
-- **`SQSSink`'s class docstring lists none of its three FIFO attributes** (found by SPEC-100's
-  completion ritual, 2026-11-24; present on `5d0e7f68`, before SPEC-100; unfixed under the audit
-  scope freeze; it serves no invariant, since the rule is CLAUDE.md's docstring convention). `SQSSink.__init__` stores `fifo`, `message_group_id` and
-  `message_deduplication_id` as public attributes, and the class docstring's `Attributes:` names
-  `MAX_BYTES`, `max_message_bytes`, `log_foundry_counters`, `dropped_oversized` and
-  `dropped_unadjudicated` only, while `SNSSink`'s, written by SPEC-100, lists the three. CLAUDE.md
-  asks a class for `Attributes:` naming its public attributes, and `docstring-lint.py` does not
-  check that half. **Closed by** adding the three to `SQSSink`'s `Attributes:`, worded as
-  `SNSSink`'s are, with "queue" for "topic".
+- ~~**`SQSSink`'s class docstring lists none of its three FIFO attributes**~~ → **closed by SPEC-111**; struck and moved under *Resolved*.
+
+- **`SQSSink` and `SNSSink` list none of their other public attributes** (found while SPEC-111 was
+  specified; it serves no invariant, since the rule is CLAUDE.md's docstring convention). Neither class's
+  `Attributes:` names `max_retries`, `client` or `log_foundry_stop_signal`, and `SQSSink`'s omits
+  `queue_url` and `SNSSink`'s `topic_arn`, though each `__init__` stores them as public attributes.
+  SPEC-111 FR-004 added only the three FIFO attributes its item named. `docstring-lint.py` does not
+  check that half of the convention. **Closed by** adding each to its class's `Attributes:`, worded
+  as the entries already there are.
 
 - **A FIFO group waits behind a message that will never be resent** (invariant 2; found by
   SPEC-100's second diff review, 2026-11-24; present on `5d0e7f68` for `SQSSink`, before SPEC-100;
@@ -2778,6 +2764,109 @@ an item leaves this list when a spec closes it, not because the arc names it.
   calls share those three, so the line number disambiguates nothing.
 
 ### Resolved
+
+- ~~**Five sink modules' docstrings still describe a sink's stop signal as the worker's own event**~~
+  (SPEC-098's build; invariant 10's text, not its behaviour). `logstash.py`, `filtering.py`,
+  `multi.py`, `transform.py` and `sentry.py` say in their forwarding docstrings and `Args:` that
+  the signal is the worker's own shutdown event; since SPEC-098 it is the wrapper's own event, which
+  every stop sets. The sites are `logstash.py:109,368`, `filtering.py:73,381`, `multi.py:169,195`,
+  `transform.py:165,497` and `sentry.py:338,361`. SPEC-098 rewrote the helpers' docstrings
+  (`sinks/_wrapper.py`, `sinks/_retry.py`, `sinks/base.py`) and left these five alone because two
+  sessions of the sinks lane were editing those modules (scope freeze, plan ruling on §2.6). Two
+  more sites outside the files SPEC-098 touches say the same of the fork repair:
+  `_fork.py:632-633` (`_fresh_primitive`) and `_fork.py:793-794` (`_Repair`), which say a sink's
+  `log_foundry_stop_signal` *is* the worker's `_stop`; since SPEC-098 it is the sink's own event,
+  kept in the walk's memo by the stop-signal seed. **Closed by** a one-line rewrite of each, in
+  the sinks lane or after it.
+  → **closed by SPEC-111** (2026-11-30): FR-001 rewrote every docstring in `src/` that called a
+  sink's stop signal the worker's event, twelve sites at `dfda73c4` by a whitespace-normalised
+  phrase sweep and none after it: the `Attributes:` line, the forwarding docstring and the
+  `signal:` argument of `LogstashSink`, `FilteringSink` and `TransformSink`, the
+  `log_foundry_stop_signal` property and the `signal:` argument of `MultiSink` and `SentrySink`,
+  and `_fork.py`'s `_fresh_primitive` and `_Repair`. Each now names the sink's or the wrapper's
+  own event, which every stop sets and a reinstall clears, and the two `_fork.py` docstrings say
+  why the memo is load-bearing without the false identity. A wider `ast` population, every
+  docstring naming both a stop signal and the worker, was read in full; the delivery doc says what
+  was left and why.
+
+- ~~**`shutdown()`'s not-decided line says the sink a change installs may be left open where that
+  change, withheld, armed nothing and the sink is already closed**~~ (found by SPEC-108's second diff
+  review; invariant 11; on `main` before SPEC-108 too). `_announce_unsettled` writes "shutdown()
+  could not wait for a sink change in flight to take effect; the sink it installs may be left open
+  until the process exits" for any change the call gave up waiting on that had not decided by its
+  last take. Where that take took the installed sink and saw the worker the change retargets
+  retired, SPEC-108's keyed withhold arms nothing and the sink is already closed, so the line says
+  what did not happen. The review saw the line by running
+  `test_a_retarget_answering_fenced_after_an_expired_wait_closes_the_sink_once` with `-s`. It is
+  printed on SPEC-108's branch, where B is closed once, and on `0e96628a`, where B is closed twice.
+  **Closed by** a line that reads `_Operation.withheld_saw` at the last take and is suppressed or
+  reworded there. That changes a caller-visible diagnostic, so it is a spec of its own, not
+  SPEC-108's.
+  → **closed by SPEC-111** (2026-11-30), by rewording rather than suppressing, on Andrew's ruling
+  of that day. `_announce_unsettled` now reads each unsettled swap under `_state._lock`, after an
+  early return when there is none, and a swap that a take withheld, whose marking take saw the
+  worker retired and whose installed sink the record no longer owes gets a second line: "shutdown()
+  could not wait for a sink change in flight to take effect; it took the sink that change installs
+  for closing; a sink the change keeps from the one it replaces may be left open until exit", 197
+  characters, within `_diag._MAX_DETAIL`. Every other swap keeps the old line byte for byte; one
+  call writes at most one of each, old first. It says "took … for closing" because the announce
+  runs before the graced wait, so the close may still be running. Suppression was rejected because
+  its spec review reproduced a true line it hid: a take marks the change before it passes the sink
+  over, so a put-back sink is still owed. The narrower orders in which either line can still
+  overstate are the open item *`shutdown()`'s two not-decided lines can each still overstate, in
+  orders reasoned from the code*. The pipeline decision states both lines, and
+  `docs/release-notes/v1.3.2.md` records the change.
+
+- ~~**Four delivery docs still carry an "Owed until the PR's CI is green" line that nobody struck**~~
+  (2026-11-14 audit, raised by the history frame and unverified; no invariant).
+  `docs/spec-delivery/SPEC-067-total-inbound-trace-context.md:73`,
+  `SPEC-069-encoding-and-driver-errors.md:71`, `SPEC-070-retry-classification.md:69` and
+  `SPEC-080-trace-intake-by-real-type.md:57` each name acceptance criteria that could not settle
+  before their push. Neither the frame nor the audit checked whether any of them settled on the
+  green run, so each line is either a stale sentence or a criterion nobody ever confirmed, and which
+  it is has not been established. **Closed by** reading the CI and Integration runs of the pull
+  request that landed each spec (#294, #307, #308 and #299 in that order), and for each line
+  striking it with the run that settled it, or filing here what did not settle.
+  → **closed by SPEC-111** (2026-11-30): FR-005 read every "Owed until the PR's CI" line in
+  `docs/spec-delivery/`, these four and three more (SPEC-092, SPEC-093 and SPEC-095), against
+  the runs on each landing PR's head commit and the skip conditions in that commit's tree. Six
+  are struck, each with its run id and head SHA: SPEC-067, SPEC-069, SPEC-070, SPEC-080, SPEC-093
+  and SPEC-095. SPEC-092's could not settle, because no `integration.yml` run exists on its PR's
+  head commit, and it is filed as the open item *SPEC-092's owed conformance run never ran on the
+  PR's head commit*.
+
+- ~~**Three comments give a suite time that CI may no longer show**~~ (2026-11-14 audit, raised by the
+  verification frame and unverified here; no invariant). `.github/workflows/ci.yml:131` says the
+  pytest step fell to about 49 s, `:108` reasons from that figure, and `pyproject.toml`'s comments
+  give 34.8 s at 1,899 tests (`:137`, `:208-211`). The frame read 141 to 143 s for that step on both
+  legs of one run at `a0f44b5f`, through `gh`, and nobody repeated the reading. Those numbers are
+  the stated reasoning for the worker count, so a stale one misleads whoever tunes it next. **Closed
+  by** the arc's CI track timing the step when it edits those files, which is what verifying it
+  takes, and then anchoring each number to a commit or deleting it, as
+  `docs/process/completion-ritual.md` asks of a volatile number.
+  → **closed by SPEC-111** (2026-11-30), by anchoring or deleting each figure rather than by
+  timing the step again: an anchor a reader can re-measure from is what
+  `docs/process/completion-ritual.md` asks of a volatile number, and it replaces this item's
+  original close. FR-006 anchored every measured time in the comments of `.github/workflows/ci.yml`
+  and `pyproject.toml` to `e565e221`, to `76db0f17` (PR #190) or to run 33558952018 (PR #187's
+  CI), each to the record that states the figure, and deleted the two that none states: "~155 s a
+  leg" and the derived "98 s". The `e565e22` anchor that stood beside "34.8 s at `-n 12 --dist
+  worksteal`" was wrong for that half of the pair; the pair is now "133.4 s -> 34.8 s" at
+  `76db0f17`, and the worker-count table names that commit. Only comment lines changed.
+
+- ~~**`SQSSink`'s class docstring lists none of its three FIFO attributes**~~ (found by SPEC-100's
+  completion ritual, 2026-11-24; present on `5d0e7f68`, before SPEC-100; unfixed under the audit
+  scope freeze; it serves no invariant, since the rule is CLAUDE.md's docstring convention). `SQSSink.__init__` stores `fifo`, `message_group_id` and
+  `message_deduplication_id` as public attributes, and the class docstring's `Attributes:` names
+  `MAX_BYTES`, `max_message_bytes`, `log_foundry_counters`, `dropped_oversized` and
+  `dropped_unadjudicated` only, while `SNSSink`'s, written by SPEC-100, lists the three. CLAUDE.md
+  asks a class for `Attributes:` naming its public attributes, and `docstring-lint.py` does not
+  check that half. **Closed by** adding the three to `SQSSink`'s `Attributes:`, worded as
+  `SNSSink`'s are, with "queue" for "topic".
+  → **closed by SPEC-111** (2026-11-30): FR-004 added the three to `SQSSink`'s `Attributes:`,
+  worded as `SNSSink`'s with "queue" for "topic", after `max_message_bytes` and before
+  `log_foundry_counters`. The other public attributes neither class lists are the open item
+  *`SQSSink` and `SNSSink` list none of their other public attributes*.
 
 - ~~**The soak records nothing when the library puts a taken sink back, so a take that closed nothing
   reads as one that closed**~~ (SPEC-099; invariant 5; found on 2026-11-29 by the first diff review
