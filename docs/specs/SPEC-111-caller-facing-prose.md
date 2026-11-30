@@ -2,7 +2,7 @@
 type: Spec
 id: SPEC-111
 title: "Caller-Facing Prose and Diagnostics That Say What Did Not Happen"
-description: "Closes five open items in architecture.md §12 where a docstring, a stderr line, a delivery doc or a source comment that a caller or maintainer reads is false: the stop-signal docstrings SPEC-098 left, shutdown()'s not-decided line for a change that armed nothing, SQSSink's missing FIFO attributes, seven unstruck 'owed until CI' lines, and unanchored suite timings."
+description: "Closes five open items in architecture.md §12 where a docstring, a stderr line, a delivery doc or a source comment that a caller or maintainer reads is false: the stop-signal docstrings SPEC-098 left, shutdown()'s not-decided line where shutdown() already closed the changed sink, SQSSink's missing FIFO attributes, seven unstruck 'owed until CI' lines, and unanchored suite timings."
 spec_status: Draft
 depends_on: [SPEC-098, SPEC-100, SPEC-108]
 ---
@@ -13,8 +13,8 @@ Five open items in `docs/architecture.md` §12 (`### Open`) each record a senten
 and that is false. One is a line the library writes to stderr during `shutdown()`. The other four
 are prose: docstrings a caller reads through `help()` or a maintainer reads in the source, delivery
 docs a later session reads as history, and comments that justify the test suite's worker count.
-None of them changes what the library does, except the stderr line, which stops being written in
-the one case where it describes something that did not happen.
+None of them changes what the library does, except the stderr line. In the one case where that line
+describes something that did not happen, a different and true line is written in its place.
 
 The five items, by their bold headlines in §12:
 
@@ -28,12 +28,12 @@ The five items, by their bold headlines in §12:
 Andrew approved one spec for all five. Each FR closes one item. Item 2 has a second FR for its
 release notes, because the change alters a diagnostic a caller can see.
 
-**Item 2's decision, already made.** For a sink change that a stop's take withheld after seeing the
-worker already retired, the line is suppressed, not reworded. The `_announce_unsettled` docstring
-already gives the precedent: a change that decided in time for a take, whose sink this call closed,
-gets no line. A withheld change whose take saw its worker retired ends the same way. A take closed
-the sink, and the change arms nothing (SPEC-108 FR-001), so there is nothing true left to say about
-it.
+**Item 2's decision: reword, do not suppress.** Andrew ruled on 2026-11-30, after the spec review.
+Consider a change that a stop's take withheld after seeing the worker already retired, whose
+installed sink is no longer owed when the line is written. The line for it changes to say that
+`shutdown()` closed that sink before the change took effect, and that a sink the change keeps from
+the one it replaces may still be left open. The first draft suppressed the line entirely. The
+review showed two orders where that hid a true line (FR-002, *Why not suppress*).
 
 ## Scope
 
@@ -41,11 +41,12 @@ it.
 
 - FR-001: every docstring in `src/` that says a sink's stop signal is the worker's event is
   rewritten to say what is true since SPEC-098 (item 1).
-- FR-002: `_announce_unsettled` stops writing its line for an unsettled change that is withheld and
-  whose marking take saw a retired worker. The docstrings and the pipeline decision say so, and
-  tests prove the line is absent there and still written elsewhere (item 2).
-- FR-003: a pending release-notes file for the next tag says the line is no longer written in that
-  case, and that 1.3.1's known gap is closed (item 2).
+- FR-002: for an unsettled change that is withheld, whose marking take saw a retired worker, and
+  whose installed sink is not owed at the announce, `_announce_unsettled` writes a reworded line
+  instead of today's. The docstrings and the pipeline decision say so. Tests prove that the reworded
+  line is written there, and that today's line is still written in every other state (item 2).
+- FR-003: a pending release-notes file for the next tag describes the reworded line and says that
+  1.3.1's known gap is closed (item 2).
 - FR-004: `SQSSink`'s `Attributes:` gains `fifo`, `message_group_id` and
   `message_deduplication_id` (item 3).
 - FR-005: the seven "Owed until the PR's CI" lines in `docs/spec-delivery/` are each struck with the
@@ -65,16 +66,18 @@ it.
   FR-005 or the completion files a new item.
 - **A finding outside these five goes into §12 unfixed.** The build files it as a new open item and
   does not fix it, even when the fix is one line.
-- **`docs/release-notes/v1.3.1.md` is not edited.** 1.3.1 is tagged at `dfda73c4` and waiting for
-  PyPI approval. Its *Known gaps* entry "`shutdown()` can still say a sink may be left open when it
-  was closed once" describes 1.3.1 correctly and stays as it is. The closure is recorded in the
-  pending file of FR-003.
+- **`docs/release-notes/v1.3.1.md` is not edited.** 1.3.1 is tagged at `dfda73c4`. Its *Known
+  gaps* entry "`shutdown()` can still say a sink may be left open when it was closed once"
+  describes 1.3.1 correctly and stays as it is. The closure is recorded in the pending file of
+  FR-003.
 - **`CHANGELOG.md`.** Its 1.3.1 section describes 1.3.1 and stays. The next release's section is
   written when that release is prepared, not by this spec.
-- **Rewording the not-decided line.** Its text stays byte-identical wherever it is still written.
-- **A withheld change whose marking take did not see a retired worker.** In that case the line is
-  still written, as FR-002 explains, and the one sub-case where the line is then not needed is filed
-  in §12 at completion.
+- **Changing today's line.** Wherever it is still written, its text stays byte-identical. Only the
+  state FR-002 names gets the reworded line.
+- **The states that keep today's line.** These are a swap that is not withheld, one whose
+  `withheld_saw` is `None`, one whose `installing` is still owed, and one whose `installing` is
+  `None`. FR-002 records the two narrow orders in which today's line can still overstate (*What
+  each line can still overstate*), and they are filed in §12 at completion.
 - **`SQSSink`'s and `SNSSink`'s other public attributes.** Neither class lists `max_retries`,
   `client`, `log_foundry_stop_signal`, or `queue_url` (for SQS) and `topic_arn` (for SNS) under
   `Attributes:`. FR-004 adds only the three FIFO attributes item 3 names. The rest is an outside
@@ -116,8 +119,9 @@ line numbers are stale:
 
 Phrase matching can miss a site worded differently. So the build also reads a second, wider
 population: every docstring in `src/` that mentions both a stop signal and the worker. An `ast`
-walk over every module, class and function docstring, matching `stop[_ ]signal` and `worker`,
-finds 45 at `dfda73c4`. Two phrase-adjacent sites read at authoring and judged true are
+walk over every module, class and function docstring, matching `stop[_ ]signal` and `worker`
+case-insensitively, finds 46 at `dfda73c4`. The same match case-sensitive finds 45. The build reads
+the case-insensitive population. Two phrase-adjacent sites read at authoring and judged true are
 `_lifecycle.py:1621` (`refresh_stop_signal`, the worker's own event) and `_lifecycle.py:6328`
 (`_take_declines`, the worker's unset `_stop`). Two other sites were judged not to state the claim:
 `sinks/syslog.py:69` ("The shutdown event", which does not name the worker) and `worker.py:1529`
@@ -155,124 +159,210 @@ either.
 - [ ] This FR serves no invariant: it rewrites docstrings, and the stop-signal behaviour they
       describe (SPEC-098) is unchanged.
 
-### FR-002: The not-decided line is not written for a withheld change whose take saw its worker retired
+### FR-002: A withheld change whose sink this shutdown closed gets a true line, not today's
 
 #### Description:
 
-`_announce_unsettled` (`src/log_foundry/_lifecycle.py`, near line 5487 at `dfda73c4`) writes
-"shutdown() could not wait for a sink change in flight to take effect; the sink it installs may be
-left open until the process exits" through `_diag.pending`. It writes it for any swap still in
-`op.unsettled` after the call's last take. `_close_owed`'s take section marks a swap whose
-`installing` sink it took: it sets `withheld = True` and sets `withheld_saw` to the worker it read,
-if that worker had already retired, and to `None` otherwise. Each marking take overwrites
-`withheld_saw`. Both fields are written under `_state._lock`. The change's decision in `_swap_sink`
-then arms nothing on the worker branch when `op.withheld and (outcome.verdict == "declined" or
-op.withheld_saw is worker)`, unless `joins` holds, and on the no-worker branch when `op.withheld`,
-unless `joining` holds. Where the change arms nothing, a take has already closed the installed
-sink. The line then says what did not happen, and invariant 11 calls that a defect.
+**Today's line, and where it is false.** `_announce_unsettled` (`src/log_foundry/_lifecycle.py`,
+near line 5487 at `dfda73c4`) writes
 
-**The condition.** `_announce_unsettled` reads, under `_state._lock`, the swaps in `op.unsettled`
-that are *not* `swap.withheld and swap.withheld_saw is not None`. It writes the line, once, after
-releasing the lock, if at least one such swap remains. When every unsettled swap is withheld with a
-retired worker seen, it writes nothing. Where any other swap remains, it still writes the one line
-with the same text.
+> shutdown() could not wait for a sink change in flight to take effect; the sink it installs may be
+> left open until the process exits
+
+through `_diag.pending`, for any swap still in `op.unsettled` after the call's last take.
+
+`_close_owed`'s take section marks each swap whose `installing` sink it took:
+
+- it sets `withheld = True`;
+- it sets `withheld_saw` to the worker that section read, if that worker had already retired, and
+  to `None` otherwise;
+- a later marking take overwrites `withheld_saw`;
+- both fields are written under `_state._lock`.
+
+The change's decision in `_swap_sink` then arms nothing:
+
+- on the worker branch, when
+  `op.withheld and (outcome.verdict == "declined" or op.withheld_saw is worker)`, unless `joins`
+  holds;
+- on the no-worker branch, when `op.withheld`, unless `joining` holds.
+
+In the order §12 names, the take closed the installed sink and the change arms nothing, so "may be
+left open" says what did not happen. Invariant 11 calls that a defect.
+
+**Why not suppress (the first draft's design, refuted by the spec review).** The mark is set inside
+the take's critical section, before the pass-over. So a change can be marked with a retired worker
+seen while its `installing` sink is passed over and put back by the `finally`, still owed and never
+closed. The review reproduced this:
+
+- W wraps K, and the drain is blocked in `W.emit`;
+- `configure(sink=K)` is parked;
+- `shutdown(timeout=0.5)` runs with `DEFAULT_CLOSER_GRACE` at 0.3;
+- an orphan log arms K before the take;
+- K is taken, marked, passed over (it lies beneath W, which the take left in the record) and put
+  back.
+
+At the announce it read `withheld=True`, `withheld_saw` the worker, K owed and K closed 0 times.
+Suppression silenced a true line in 3 of 3 runs. Second, in the order of
+`test_a_withheld_change_whose_take_saw_the_worker_retired_arms_when_it_cedes`, the premises hold
+and yet the change cedes K, a member of the installed R, and arms R after `shutdown()` returns. K
+is then left for a later `shutdown()` or the exit. Whether a change will cede cannot be known at
+the announce, because the change has not decided.
+
+**The two lines.** The new line, word for word:
+
+> shutdown() could not wait for a sink change in flight to take effect and closed the sink it
+> installs; a sink it keeps from the one it replaces may be left open until the process exits
+
+Today's line is unchanged, byte for byte.
+
+**Which swap gets which line.** `_announce_unsettled` returns at once when `op.unsettled` is empty,
+before taking any lock. Otherwise it reads under `_state._lock` and sorts each unsettled swap by
+one condition:
+
+```python
+installing = swap.installing  # read once
+closed = (
+    swap.withheld
+    and swap.withheld_saw is not None
+    and installing is not None
+    and not _state._closes.owes(installing)
+)
+```
+
+A swap meeting the condition was withheld by a take that saw its worker retired, and its installed
+sink is out of the owed record now: this call, or another stop, took it and closed it or has its
+close in flight. Every other swap keeps today's line. That covers a swap that is not withheld, one
+whose `withheld_saw` is `None`, one whose `installing` is still owed (put back, or armed again), and
+one whose `installing` is `None` because the change has already ended.
+
+After the lock is released, the function writes today's line once if any swap kept it, then the new
+line once if any swap met the condition. So one call writes at most two lines, at most one of each
+kind, always in that order.
 
 **Why `withheld_saw is not None` suffices, rather than matching the worker the change retargets.**
 
 - `withheld_saw` is only ever the process's one worker. `_get_worker` builds a worker only when
   `_state.worker_exists()` is `None`, and nothing clears `_state._worker` (SPEC-108's argument).
-  On the worker branch, `_swap_sink`'s `worker` is `_state.live_worker()` as read in its first
-  section, so a non-`None` `withheld_saw` is that same worker, and `op.withheld_saw is worker`
-  holds.
-- On the no-worker branch the change arms nothing on `withheld` alone, so the worker the take saw
-  makes no difference there.
-- `_Operation` records no retargeted worker, and an unsettled swap may not have read one yet, so a
-  matching test would need a new field and would hold nothing that `is not None` does not.
-- A forked child empties `_swaps_running` (`_clear_after_fork`), so a child's take marks only a
-  change started in the child.
+- On the worker branch, `_swap_sink`'s `worker` is `_state.live_worker()` as read in its first
+  section, so `op.withheld_saw is worker` holds.
+- On the no-worker branch, `withheld` alone withholds the arm.
+- `_Operation` records no retargeted worker.
 
-**Why the read is at the announce and not copied at the last take.** The two fields move only
-toward suppression after the call's last take. `withheld` is only ever set to `True`. Once a take
-in a process has recorded a retired worker, every later marking take in that process reads the
-same worker, still retired, because `retirements` only grows, so `withheld_saw` stays
-non-`None`. A mark that lands between this call's last take and its announce comes from another
-stop's take, which took the sink and closes it. Reading at the announce is therefore at least as
-accurate as reading at the last take.
+`withheld_saw` is set only beside `withheld = True`, so the `swap.withheld` term never changes the
+result. Removing it is an equivalent mutant, and the term stays for the reader. Likewise
+`owes(None)` reads `True` (`owed.get(id(None)) is None`), so dropping `installing is not None` is
+equivalent too. The term stays because the condition must not depend on that accident.
 
-**A cede does not bring the line back.** A withheld change whose deciding section cedes a kept sink
-still arms `installing` (SPEC-108's recorded cede cost). By then a take has closed that sink, and
-the arm leads to a second close in sequence, which is invariant 5's recorded exception, not
-something "may be left open" describes. The line stays suppressed.
+**Why the read is at the announce.**
 
-**What still writes the line.**
+- `withheld` only ever becomes `True`.
+- Once a take in a process records a retired worker, every later marking take reads the same
+  worker, still retired, so `withheld_saw` stays non-`None`.
+- `owes` can move in either direction after the last take: a put-back, a re-arm, or a cede's arm.
+  The line reports the sink's state, so it reads the record as it stands when the line is written.
 
-- A swap that is not withheld: its arm, if any, lands after the last take.
-- A swap that is withheld with `withheld_saw` `None`, where the marking take saw no worker or saw
-  the worker unretired. Such a change keeps its arm when it retargets a live worker (SPEC-108's
-  residual), so the line can be true. If its first section, run after the take, reads no live
-  worker, the change arms nothing unless it cedes, and the line was not needed. That sub-case is
-  reachable only while the stop's grace expires with the change between its publish
-  (`open_command_swap`, just before the config write) and `_swap_sink`'s first section. That stretch
-  contains no caller code, and SPEC-108's tests force it with `_ParkAtSwapEntry`. It was reasoned
-  from the code and not measured. The docstring records it beside the existing residual window, and
-  it is filed in §12 at completion.
+**What each line can still overstate.** These are reasoned from the code, not measured, and filed in
+§12 at completion.
 
-**The prose.** `_announce_unsettled`'s docstring loses the sentence saying the false line is still
-written and that §12 holds it open. It gains the condition and the residual sub-case above. Other
-docstrings state when the line is written: `_Operation`'s `unsettled` attribute,
-`_await_swap_decisions`, `_close_owed`'s *It records the call's last take* paragraph, and
-`_shutdown_worker`'s *Before it drains* paragraph. Each that states the condition is brought into
-line. The sweep that finds them is `grep -n "_announce_unsettled\|not-decided\|left open"
-src/log_foundry/_lifecycle.py`. The pipeline decision
-`docs/decisions/pipeline/a-shutdown-waits-for-a-swap-in-flight-to-decide-and-a-swap-releases-only-what-the-record-owes.md`
-says the line is written "only for a swap that had still not decided in that take's critical
-section". That is a refinement, so the file is rewritten in place with a dated History entry
-(`completion-ritual.md` step 5). Its fence does not mention the line and is unchanged.
+- *Today's line, for a withheld swap with `withheld_saw` `None`.* The take saw no worker, or saw it
+  unretired. If the change's first section runs after the take and reads no live worker, it arms
+  nothing unless it cedes, and the sink stays closed. That requires the stop's grace to expire while
+  the change sits between `open_command_swap` (just before the config write) and `_swap_sink`'s first
+  section, a stretch with no caller code, which SPEC-108's tests force with `_ParkAtSwapEntry`.
+- *Today's line, for a swap whose `installing` is `None`.* The change decided after the call's last
+  take, armed nothing, and ended before the announce.
+- *The new line, for a sink another stop's take is passing over.* Between that take and its put-back
+  the sink reads as not owed. An announce in that window says the sink was closed, and the put-back
+  then returns it to the record. This needs two concurrent stops.
 
-**The tests.** `test_a_retarget_answering_fenced_after_an_expired_wait_closes_the_sink_once`
-(`tests/test_shutdown_mid_swap.py`) reaches the order. Its `shutdown()` gives up waiting after the
-closer grace, and the take that closes B sees the worker retired. The §12 item reports that the line
-shows there when the test runs with `-s`. `test_a_shutdown_whose_wait_runs_out_still_closes_the_displaced_sink_once`
-in the same file already asserts `NOT_DECIDED in err` for an unsettled change that a take never
-marked.
+**The prose.**
+
+- `_announce_unsettled`'s docstring:
+  - loses the sentence saying the false line is still written and that §12 holds it open;
+  - gains the two lines, the condition, the order they are written in, the early return, and the
+    three overstatements above.
+- The other docstrings that state when the line is written are brought into line:
+  - `_Operation`'s `unsettled` attribute (`_lifecycle.py:212-213` at `dfda73c4`, "for the one line
+    that says so");
+  - `_await_swap_decisions`;
+  - `_close_owed`'s *It records the call's last take* paragraph;
+  - `_shutdown_worker`'s *Before it drains* paragraph.
+- The sweep that finds them is
+  `grep -n "_announce_unsettled\|not-decided\|left open\|unsettled" src/log_foundry/_lifecycle.py`.
+- The pipeline decision
+  `docs/decisions/pipeline/a-shutdown-waits-for-a-swap-in-flight-to-decide-and-a-swap-releases-only-what-the-record-owes.md`
+  says the `pending` line is written "only for a swap that had still not decided in that take's
+  critical section". It is rewritten in place to state both lines and the condition, with a dated
+  History entry (`completion-ritual.md` step 5). Its fence does not mention the line and is
+  unchanged.
+
+**The lock count.** `tests/test_runtime_state.py`'s `LOCK_COUNTS` rows (`:490-537` at `dfda73c4`)
+pin each call's `_state._lock` acquisitions. All thirteen rows run with no sink change in flight,
+so `op.unsettled` is empty, the early return fires, and no row's count moves. No row covers a stop
+whose wait gave up on a swap. That path, and only that path, gains one acquisition. Without the
+early return, all four rows that run `shutdown()` or the exit drain go red (measured by the
+review).
+
+**Which test guards which part.**
+
+| Test | Guards | Watched red against |
+|---|---|---|
+| the §12 order | the rewording | `src/` at `dfda73c4` |
+| the put-back twin | the `owes` term | the condition with `not owes(installing)` removed |
+| the not-withheld twin | the condition as a whole | a mutant writing the new line for every unsettled swap |
+| the `withheld_saw` `None` unit case | the `withheld_saw` term | the condition with that term removed |
 
 #### Acceptance Criteria:
 
-- [ ] A test in `tests/test_shutdown_mid_swap.py` drives the order of
+- [ ] **The §12 order.** A test in `tests/test_shutdown_mid_swap.py` drives the order of
       `test_a_retarget_answering_fenced_after_an_expired_wait_closes_the_sink_once` and captures
-      stderr. It asserts that `NOT_DECIDED` is absent from the captured text, and it asserts that
-      first. Only then does it assert its premises, recorded by wrapping `_announce_unsettled`:
-      `op.unsettled` held the change at the announce, the change is `withheld`, and its
-      `withheld_saw` is `_lifecycle._state.worker_exists()` (invariant 11).
-- [ ] That test is watched red once against `src/` at `dfda73c4`, failing on the line's presence,
-      not on a premise. The watch follows SPEC-108's *Watching a test red against another tree*
-      and confirms `log_foundry.__file__` (invariant 11).
-- [ ] `test_a_shutdown_whose_wait_runs_out_still_closes_the_displaced_sink_once` still asserts
-      `NOT_DECIDED in err`, and adds the premise that the unsettled change was not `withheld`
-      (invariant 11).
-- [ ] Unit tests call `_announce_unsettled` directly on a `STOP` `_Operation` whose `unsettled`
-      holds `SWAP` operations, and read the captured stderr. Withheld with `withheld_saw` set to a
-      worker: no line. Not withheld: one line. Withheld with `withheld_saw` `None`: one line. One
-      of each of the first two: exactly one line. An empty list: no line (invariant 11).
-- [ ] Replacing the condition with a bare `swap.withheld` reddens the `withheld_saw` `None` unit
-      case. Removing the condition reddens the forced test. Each mutant is reverted after it is
-      watched (invariant 11).
-- [ ] Where the line is written, its text is byte-identical to `dfda73c4`'s, and it is still
-      written through `_diag.pending`, so `tests/test_diag.py`'s roster passes unchanged
-      (invariant 11).
-- [ ] The read of `withheld` and `withheld_saw` sits inside `with _state._lock:`, and
-      `_diag.pending` is called after that block (invariant 11).
-- [ ] `_announce_unsettled`'s docstring carries no sentence saying the line is written falsely
-      or that §12 holds it open. Every docstring the sweep above finds agrees with the condition.
-      The pipeline decision file states the condition and gains a dated History entry
-      (invariant 11).
+      stderr. It asserts the new line's text present and today's line's text absent, before any
+      premise. Its premises are recorded by wrapping `_announce_unsettled`: `op.unsettled` held the
+      change, the change is `withheld`, its `withheld_saw` is `_lifecycle._state.worker_exists()`,
+      and B was not owed at the announce. It is watched red against `src/` at `dfda73c4`, failing
+      on the text rather than a premise, following SPEC-108's *Watching a test red against another
+      tree* and confirming `log_foundry.__file__` (invariant 11).
+- [ ] **The put-back twin.** A test drives the review's choreography above and asserts today's
+      line present and the new line absent, before its premises. The premises are: the change
+      unsettled at the announce and `withheld`, with `withheld_saw` the worker, K owed at the
+      announce, and K closed 0 times by the call. It is watched red against the condition with
+      `not _state._closes.owes(installing)` removed (invariant 11).
+- [ ] **The not-withheld twin.**
+      `test_a_shutdown_whose_wait_runs_out_still_closes_the_displaced_sink_once` still asserts
+      today's line, and adds that the new line is absent and that the unsettled change was not
+      `withheld`. It is watched red against a mutant that writes the new line for every unsettled
+      swap (invariant 11).
+- [ ] **The unit cases.** Unit tests call `_announce_unsettled` directly on a `STOP` `_Operation`
+      whose `unsettled` holds `SWAP` operations, and read the captured stderr line by line:
+      - withheld, with a worker seen and `installing` not owed: the new line only;
+      - withheld, with a worker seen and `installing` owed: today's line only;
+      - withheld, with `withheld_saw` `None` and `installing` not owed: today's line only;
+      - withheld, with a worker seen and `installing` `None`: today's line only;
+      - not withheld: today's line only;
+      - one swap of the first kind and one of the fifth: today's line, then the new line, each
+        exactly once;
+      - an empty list: no line.
 
-### FR-003: The next release's pending notes record the change to the line
+      The third case is watched red against the condition with `withheld_saw is not None` removed
+      (invariant 11).
+- [ ] Today's line's text is byte-identical to `dfda73c4`'s. Both lines are written through
+      `_diag.pending`, and `tests/test_diag.py` passes (invariant 11).
+- [ ] `_announce_unsettled` returns before any lock when `op.unsettled` is empty. Its reads of
+      `withheld`, `withheld_saw`, `installing` and `owes` sit inside one `with _state._lock:`, and
+      both `_diag.pending` calls come after that block. `test_lock_counts_are_pinned` passes with
+      every `LOCK_COUNTS` row unchanged (invariant 11).
+- [ ] `_announce_unsettled`'s docstring carries no sentence saying a line is written falsely or
+      that §12 holds it open. Every docstring the sweep finds, including `_Operation`'s `unsettled`
+      attribute, agrees with the two lines and the condition. The pipeline decision file states
+      them and gains a dated History entry (invariant 11).
+
+### FR-003: The next release's pending notes describe the reworded line
 
 #### Description:
 
-FR-002 changes when a diagnostic is written, so `completion-ritual.md` step 6 owes a note. 1.3.1
-is tagged at `dfda73c4`, and its notes describe the line as a known gap. Those notes are frozen.
+FR-002 changes a diagnostic string, so `completion-ritual.md` step 6 owes a note. 1.3.1 is tagged
+at `dfda73c4`, and its notes describe the old line as a known gap. Those notes are frozen.
+
 The next tag's notes start here, the way SPEC-108 started `docs/release-notes/v1.3.1.md` in
 `ca654edf`: a heading "The next log-foundry release — …", a lead saying it is a release under the
 `1.x` freeze whose number is decided when it is tagged, and a `## Fixed` entry. The file is named
@@ -282,13 +372,13 @@ step in `docs/spec-delivery/RELEASES.md`).
 
 #### Acceptance Criteria:
 
-- [ ] `docs/release-notes/v1.3.2.md` exists. Under `## Fixed`, an entry citing SPEC-111 says that
-      `shutdown()` no longer prints "the sink it installs may be left open until the process
-      exits" about a `configure()` whose sink a `shutdown()` already closed after stopping the
-      worker that `configure()` hands the sink to.
+- [ ] `docs/release-notes/v1.3.2.md` exists. Under `## Fixed`, an entry citing SPEC-111 covers the
+      case where a `shutdown()` gives up waiting for a `configure()` and has already closed the sink
+      that `configure()` installs, after stopping the worker that `configure()` hands it to. The
+      entry says that `shutdown()` now prints FR-002's new line, quoted in full, instead of the old
+      one. It also says that the old line is still printed, unchanged, in every other case.
 - [ ] The same entry says that it closes 1.3.1's *Known gaps* entry "`shutdown()` can still say a
-      sink may be left open when it was closed once", and that the line text is unchanged where it
-      is still printed.
+      sink may be left open when it was closed once".
 - [ ] `docs/release-notes/v1.3.1.md` is byte-identical to `dfda73c4`'s.
 - [ ] The file names no change other than SPEC-111's diagnostic change. FR-001 and FR-004 change
       docstrings only, and FR-005 and FR-006 change no shipped file, so step 6 owes them no note.
@@ -338,34 +428,67 @@ criterion nobody confirmed. Four are named by item 4. Three more turned up in a 
 | `SPEC-093-acknowledgement-fixes.md:73` | #416 (follow-up #417) | FR-004's integration criterion, in the PR's `integration.yml` run |
 | `SPEC-095-resends-after-a-lost-reply.md:83` | #414 | FR-003's last criterion, in `integration.yml` against MongoDB, and `CI / test` on 3.12 and 3.13 |
 
-The orchestrator's reading of the rollups: #294 and #299 show `CI / test (py3.12)` and
-`(py3.13)` succeeded, with no Integration run. #307 and #308 show both CI legs and
-`Integration / sinks against real services` succeeded. A green rollup does not show that a named
-test ran rather than skipped. A real-service test skips when its service is missing, and SPEC-092
-names a `workflow_dispatch` run, which does not appear in a PR's rollup. So each line is settled
-from the runs themselves: `gh pr view <n> --json headRefOid,statusCheckRollup`, `gh run list` for
-a dispatch on the PR's branch, and `gh run view <id> --log` where a named test or file must be
-shown to have passed. A run whose log can no longer be retrieved cannot show that a test ran.
+**What the rollups show, and why they are not enough.** #294 and #299 show
+`CI / test (py3.12)` and `(py3.13)` succeeded, with no Integration run. #307 and #308 show both CI
+legs and `Integration / sinks against real services` succeeded.
+
+A green rollup does not show that a named test ran rather than skipped, and the logs cannot show it
+either. CI's pytest is bare under xdist (`ci.yml`'s *Test (pytest)* step, and `integration.yml`'s
+*Run the unit suite in the extras environment* step), so its log names no passing or skipped test.
+PR #294's run 41891158367 prints `4357 passed, 30 skipped` and no per-test line. SPEC-092 also
+names a `workflow_dispatch` run, which does not appear in a PR's rollup.
+
+**The head commit.** For each line, the commit that counts is the head commit of the PR in the
+table, `headRefOid` from `gh pr view <n> --json headRefOid`. For SPEC-093 that is #416's head,
+because SPEC-093 landed in #416, and #417 is a separate follow-up PR. If #416's runs cannot settle
+the line, it is filed in §12, and the item names #417's runs as where a later settlement might be
+read.
+
+**What settles a line.**
+
+- **A unit-suite line** (a `CI / test` leg, or `integration.yml`'s unit-suite step) settles when
+  both of these hold:
+  - a run of the named job and leg on the PR's head commit concluded `success`;
+  - the named tests carry no `skip`, `skipif`, `importorskip` or `xfail` condition that can fire on
+    that leg, read in the tree at that head commit.
+- **An integration line** (`integration.yml`'s *Run the integration suite* step) settles when
+  both of the above hold, and in addition:
+  - the named test's file appears in that step's output, which runs with `-n 0` and so prints one
+    progress line per file;
+  - that line carries no `s` or `x`. If it does, the delivery doc shows, by the file's collection
+    order at the head commit, that none of those characters is the named test.
+- **SPEC-092's line** also needs a `workflow_dispatch` run of `integration.yml` on the PR's head
+  commit. `gh run list --workflow integration.yml --event workflow_dispatch --commit <sha>` finds
+  it.
+
+A line naming several criteria is struck only when every one of them settles. A line that cannot
+be settled this way, including one whose run or log is no longer retrievable, stays unstruck and is
+filed in §12.
 
 **The strike.** The line stays in place, struck, and gains one sentence, for example:
-`~~**Owed until the PR's CI is green:** …~~ Settled by run <id> (<workflow> / <job>) on <sha>, a
-commit of the PR: <the named test or file> passed in its log.` A line naming several criteria is struck
-only when every one settled. Otherwise it stays unstruck, gains a sentence naming what did not
-settle and the §12 item that records it, and that item is filed in §12's `### Open`.
+
+`~~**Owed until the PR's CI is green:** …~~ Settled by run <id> (<workflow> / <job>) on <sha>, the
+PR's head commit: concluded success, and <the named tests> carry no skip condition that fires there.`
+
+A line that is not struck instead gains a sentence naming what did not settle and the §12 item
+that records it, and that item is filed in §12's `### Open`.
 
 #### Acceptance Criteria:
 
-- [ ] Each of the seven lines is either struck with at least one run id and a commit SHA, or left
-      unstruck with a pointer to a new §12 open item. Nothing else in the seven docs changes.
-- [ ] Each run id cited ran on the head commit of the PR in the table (`headSha` from
-      `gh run view <id> --json headSha` equals a commit of that PR). Where the line names a test,
-      file or criterion, that run's log shows it passed, not skipped. The delivery doc records,
-      per line, the command output that showed it.
-- [ ] A line that the record cannot settle has a new §12 open item naming the line, the PR, and
-      what the record lacks. No line is struck on a rollup alone.
+- [ ] Each of the seven lines is either struck with at least one run id and the PR's head commit
+      SHA, or left unstruck with a pointer to a new §12 open item. Nothing else in the seven docs
+      changes.
+- [ ] Every run id cited has `headSha` (from `gh run view <id> --json headSha,conclusion`) equal to
+      the head commit of the PR in the table, and `conclusion` `success`. For SPEC-093 that PR is
+      #416.
+- [ ] For each struck line, the delivery doc records the skip-condition reading of each named
+      test at that head commit. For an integration line it also records the file's progress line
+      from the `-n 0` step. No line is struck on a rollup alone.
+- [ ] A line that cannot be settled has a new §12 open item naming the line, the PR, and what the
+      record lacks.
 - [ ] `grep -rn "Owed until the PR" docs/spec-delivery/` lists only lines that are struck or carry
-      a §12 pointer, and lists none beyond the seven unless the delivery doc records it as a new
-      find handled the same way.
+      a §12 pointer. It lists none beyond the seven, unless the delivery doc records a new find
+      handled the same way.
 - [ ] `sh scripts/docs-lint.sh` passes.
 - [ ] This FR serves no invariant: it reconciles historical delivery docs with the CI record.
 
@@ -442,28 +565,50 @@ self.withheld_saw: Worker | None     # the worker that take read, if retired, el
 
 ## API / Interface Contract
 
-No public surface changes. The private function FR-002 changes:
+No public surface changes. The private function FR-002 changes, in the shape the build owes
+(docstring omitted):
 
 ```python
 # src/log_foundry/_lifecycle.py
+_NOT_DECIDED = (
+    "shutdown() could not wait for a sink change in flight to take effect; the sink it "
+    "installs may be left open until the process exits"
+)  # today's text, unchanged
+_CLOSED_FIRST = (
+    "shutdown() could not wait for a sink change in flight to take effect and closed the sink "
+    "it installs; a sink it keeps from the one it replaces may be left open until the process "
+    "exits"
+)
+
+
 def _announce_unsettled(op: _Operation) -> None:
+    if not op.unsettled:
+        return
+    kept = closed = False
     with _state._lock:
-        left = [
-            swap
-            for swap in op.unsettled
-            if not (swap.withheld and swap.withheld_saw is not None)
-        ]
-    if left:
-        _diag.pending(
-            "shutdown() could not wait for a sink change in flight to take effect; the sink it "
-            "installs may be left open until the process exits"
-        )
+        for swap in op.unsettled:
+            installing = swap.installing
+            if (
+                swap.withheld
+                and swap.withheld_saw is not None
+                and installing is not None
+                and not _state._closes.owes(installing)
+            ):
+                closed = True
+            else:
+                kept = True
+    if kept:
+        _diag.pending(_NOT_DECIDED)
+    if closed:
+        _diag.pending(_CLOSED_FIRST)
 ```
+
+The two strings may stay inline at their calls rather than in module constants. The texts are
+what is fixed.
 
 ## Configuration / Environment
 
-No configuration key, environment variable or setting is added. `v1.3.1` is on the remote at
-`dfda73c4` (tag object `63ab2a6d`), so a change to `src/` merged after it does not reach 1.3.1.
+No configuration key, environment variable or setting is added.
 
 ## File & Folder Structure
 
@@ -471,7 +616,7 @@ No configuration key, environment variable or setting is added. `v1.3.1` is on t
 src/log_foundry/sinks/logstash.py, filtering.py, multi.py, transform.py, sentry.py   # FR-001
 src/log_foundry/_fork.py                                                            # FR-001
 src/log_foundry/_lifecycle.py                    # FR-002: _announce_unsettled and the docstrings naming the line
-tests/test_shutdown_mid_swap.py                  # FR-002: the forced test, the twin's premise, the unit tests
+tests/test_shutdown_mid_swap.py                  # FR-002: the §12-order test, the put-back twin, the not-withheld twin, the unit tests
 docs/decisions/pipeline/a-shutdown-waits-for-a-swap-in-flight-to-decide-and-a-swap-releases-only-what-the-record-owes.md  # FR-002
 docs/release-notes/v1.3.2.md                     # FR-003: new
 src/log_foundry/sinks/sqs.py                     # FR-004
@@ -484,9 +629,10 @@ docs/architecture.md                             # completion: five items to Res
 
 ### Phase 1: The not-decided line (FR-002, FR-003)
 
-- Write the forced test, the unit tests and the twin's premise. Watch the forced test red against
-  `src/` at `dfda73c4`.
-- Change `_announce_unsettled`. Watch the two mutants of FR-002 redden and revert them.
+- Write the §12-order test, the put-back twin, the not-withheld twin's additions and the unit
+  tests. Watch the §12-order test red against `src/` at `dfda73c4`.
+- Change `_announce_unsettled`. Watch each mutant in FR-002's table redden its test, then revert
+  it. Run `tests/test_runtime_state.py`.
 - Rewrite the docstrings the sweep finds and the pipeline decision, with its History entry.
 - Write `docs/release-notes/v1.3.2.md`.
 
@@ -498,12 +644,27 @@ docs/architecture.md                             # completion: five items to Res
 
 ### Phase 3: The record (FR-005, FR-006)
 
-- Read each PR's runs and logs, then strike each owed line or file it.
+- Read each PR's head-commit runs and the trees at those commits, then strike each owed line or
+  file it.
 - Classify each figure in the two comment sets, then anchor or delete it.
-- At completion, move the five items to `### Resolved`. File the new open items: FR-002's residual
-  sub-case, any owed line FR-005 could not settle, and the other public attributes of `SQSSink`
-  and `SNSSink`. Then regenerate the indexes.
+- At completion, move the five items to `### Resolved`, and file the new open items:
+  - FR-002's three overstatements;
+  - any owed line FR-005 could not settle;
+  - the other public attributes of `SQSSink` and `SNSSink`.
+
+  Then regenerate the indexes.
 
 ## Revision history
 
 - **2026-11-30, drafted.**
+- **2026-11-30, revised after the spec review.**
+  - **The blocker.** The draft suppressed the line for a withheld swap whose take saw a retired
+    worker. The review measured two orders where that hid a true line: a put-back of the installed
+    sink, and a cede. Andrew ruled "reword, do not suppress". FR-002 now writes a second, true line
+    when the installed sink is also not owed at the announce, and keeps today's line in every other
+    state. FR-003 follows it.
+  - **The lock count.** An early return keeps the `LOCK_COUNTS` rows unchanged.
+  - **FR-005's evidence.** The rule now settles on the head commit's run conclusion and the skip
+    conditions in the tree, because bare xdist logs name no test.
+  - **Smaller fixes.** The `unsettled` attribute is added to FR-002's sweep, FR-001's count is made
+    case-insensitive, and the 1.3.1 release state is no longer stated.
