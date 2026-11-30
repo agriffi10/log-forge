@@ -211,8 +211,13 @@ the announce, because the change has not decided.
 **The two lines.** The new line, word for word:
 
 > shutdown() could not wait for a sink change in flight to take effect; it took the sink that
-> change installs for closing, and a sink the change keeps from the one it replaces may be left
-> open until the process exits
+> change installs for closing; a sink the change keeps from the one it replaces may be left open
+> until exit
+
+It is 197 characters. `_diag.pending` cuts any detail over `_diag._MAX_DETAIL`, which is 200
+(`_diag.py:83`, pinned by `tests/test_diag.py:444`), and marks the cut with `…`. The line must
+therefore stay at or under that constant, or it is never written whole. A wording of 214
+characters was proposed in planning and was rejected for exactly that reason.
 
 Today's line is unchanged, byte for byte.
 
@@ -375,6 +380,10 @@ already means neither line was written.
       (invariant 11).
 - [ ] Today's line's text is byte-identical to `dfda73c4`'s. Both lines are written through
       `_diag.pending`, and `tests/test_diag.py` passes (invariant 11).
+- [ ] The new line is written whole. A test asserts
+      `len(<the new line's text>) <= _diag._MAX_DETAIL`, comparing against the constant and not a
+      literal, so a rewording past the cap fails there first. The §12-order test's full-text match
+      finds no `…` cut (invariant 11).
 - [ ] No test asserts either line by the shared prefix alone. The two positive `NOT_DECIDED`
       assertions above assert today's full line, and every test that asserts one line asserts it
       by its full text (invariant 11).
@@ -610,9 +619,9 @@ _NOT_DECIDED = (
 )  # today's text, unchanged
 _TAKEN_FIRST = (
     "shutdown() could not wait for a sink change in flight to take effect; it took the sink that "
-    "change installs for closing, and a sink the change keeps from the one it replaces may be "
-    "left open until the process exits"
-)
+    "change installs for closing; a sink the change keeps from the one it replaces may be left "
+    "open until exit"
+)  # 197 characters, within _diag._MAX_DETAIL
 
 
 def _announce_unsettled(op: _Operation) -> None:
@@ -712,3 +721,7 @@ docs/architecture.md                             # completion: five items to Res
     are added to the files that change.
   - **The prefix constant.** The two positive `NOT_DECIDED` assertions must now assert today's full
     line.
+- **2026-11-30, revised after the plan review.** The planning wording was 214 characters, over
+  `_diag._MAX_DETAIL` (200), so `_diag.pending` would cut it, and FR-002's word-for-word criterion
+  could never pass. The line now ends "…; a sink the change keeps from the one it replaces may be
+  left open until exit", 197 characters. A new criterion holds its length to the constant.
