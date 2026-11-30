@@ -1304,10 +1304,10 @@ Declare it as a plain `threading.Event | None` initialised to `None` and the lib
 sink an event of its own the first time it delivers to it; leave it out and you are simply never
 offered one. The event is set when a shutdown starts. It stays set for a delivery after it, so a
 sink the library reaches after `shutdown()` with no `configure()` between backs off not at all,
-though every attempt is still made; it is cleared when `configure()` installs it again, and
-the sink is then assigned it again. A `sink_factory` that returns a sink it built before is the
-exception in 1.3.0: the `configure()` that installs the factory cannot reach a sink not yet built,
-so such a sink keeps an event a `shutdown()` set. A forked child keeps the same object, and its own
+though every attempt is still made; it is cleared when `configure()` installs it again, and the sink
+is then assigned it again. A `sink_factory` that returns a sink it built before is the exception in
+1.3.0 and 1.3.1: the `configure()` that installs the factory cannot reach a sink not yet built, so
+such a sink keeps an event a `shutdown()` set. A forked child keeps the same object, and its own
 `shutdown()` sets the child's copy. **Honour it in your retry backoff** — pass it to
 `Event.wait(timeout)` instead of calling `time.sleep`:
 
@@ -1372,8 +1372,9 @@ both delivery paths:
   forwards the member's close where the library cannot tell it is part of a sink change, so it
   cannot spare a member the new sink still holds.
 - **Leave the member's close out of your wrapper's `close()`.** The library closes a member it has
-  delivered to directly after each close of your wrapper that the library makes, and a member it
-  never delivered to directly is yours to close.
+  delivered to directly after each close of your wrapper that the library makes, except a member
+  first recorded after a `configure()` installing your wrapper has read what it holds, which is
+  left unclosed (a known gap). A member it never delivered to directly is yours to close.
 
 When the library closes a wrapper that closes its member itself, the member gets a second
 `close()` from the library, after the wrapper's own, wherever the library has delivered to that
@@ -1958,7 +1959,7 @@ when assembly makes the same substitution, and nothing is counted as lost. The s
 **`SQLiteSink` and `PostgresSink` store a projected column value their driver cannot bind as its
 JSON text; `ClickHouseSink` does not yet.** One value its typed columns refuse, which only a direct
 `emit` or a `TransformSink` rewriting a top-level key can bring, costs every event in its insert
-chunk, counted in `failed` and announced. The fix is planned after 1.3.0.
+chunk, counted in `failed` and announced. The fix is planned after 1.3.1.
 
 ## Development
 
