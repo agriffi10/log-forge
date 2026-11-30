@@ -493,7 +493,8 @@ def hold(chunk: list[Prepared], blocked: set[str], sends: list[int], limit: int)
     SQS and SNS document ordering within a message group as a FIFO guarantee, and 1.x's SQS loop
     kept it for as long as it retried a chunk, ``max_retries + 1`` sends. So an entry is held
     when its group is ``blocked`` — an earlier message of it, sent in an earlier chunk of this
-    round or held itself, has neither landed nor used its sends — or when an earlier entry of its
+    round or held itself, is being resent and has sends left (:func:`block`) — or when an earlier
+    entry of its
     group in this chunk was already sent in an earlier round and this send will not be its last.
     Entries of a group never sent before travel together in one chunk, as 1.x sent them, so a
     healthy one-group batch is one call. A held entry blocks its group for the rest of the round.
@@ -527,7 +528,12 @@ def hold(chunk: list[Prepared], blocked: set[str], sends: list[int], limit: int)
 def block(
     sent: list[Prepared], fates: list[Outcome], sends: list[int], blocked: set[str], limit: int
 ) -> None:
-    """Blocks the group of every sent entry that neither landed nor used its sends.
+    """Blocks the group of every sent entry left ``RETRYABLE`` with sends still to come.
+
+    Andrew's ruling Q8 (SPEC-113 FR-002): a group waits only behind a message that will be sent
+    again. A sender fault (``REJECTED``) and an unadjudicated entry (``UNKNOWN``) are final, never
+    resent, so holding their group's later messages bought no order and cost a round and a
+    backoff, or the held messages themselves when the run ended first.
 
     Args:
       sent: The entries a call carried.
@@ -543,7 +549,7 @@ def block(
       None.
     """
     for item, count in zip(sent, sends, strict=True):
-        if fates[item.position] is not Outcome.ACCEPTED and count < limit:
+        if fates[item.position] is Outcome.RETRYABLE and count < limit:
             blocked.add(item.group_id or "")
 
 
@@ -605,9 +611,10 @@ def send_round(
 
     **The hold is decided at send time, in every round but the run's last**
     (:attr:`RunContext.last`). On a FIFO destination, :func:`hold` keeps a message unsent and
-    ``RETRYABLE`` while an earlier message of its group, sent in an earlier call, has neither
-    landed nor used its ``max_retries + 1`` sends, and :func:`block` marks each group whose sent
-    message did neither. In the last round every send is final, so nothing is held: a held
+    ``RETRYABLE`` while an earlier message of its group, sent in an earlier call, is
+    ``RETRYABLE`` with sends left of its ``max_retries + 1``, and :func:`block` marks each such
+    group; a message that landed, a sender fault and an unadjudicated one block nothing (SPEC-113
+    FR-002). In the last round every send is final, so nothing is held: a held
     message follows its predecessor's final send in the same round, chunks going out in batch
     order, as 1.x sent it after giving up on that predecessor (SPEC-074 Q4). A message a run
     leaves held is counted ``failed`` with the line ``<name>, <n> attempt(s), held behind an

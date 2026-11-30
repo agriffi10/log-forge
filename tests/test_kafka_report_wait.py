@@ -586,20 +586,25 @@ def test_a_round_whose_every_produce_is_refused_is_resent_by_the_engine(
 def test_a_refusal_beside_a_hand_off_is_counted_in_rejected_once_the_run_settles(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """One of two refused: the other is produced and accepted; ``rejected`` moves by one."""
+    """One of two refused: the other is produced and accepted; ``rejected`` moves by one.
 
-    class HalfFull(_Reporting):
+    The refusal is a serialization fault, not a full queue: SPEC-113 FR-001 resends a
+    ``BufferError`` in every round (``tests/test_full_client_queue.py``), and this holds the
+    reading every other ``produce()`` raise keeps.
+    """
+
+    class HalfRefusing(_Reporting):
         def produce(self, *args: Any, **kwargs: Any) -> None:
             if self.produced:
-                raise BufferError("Local: Queue full")
+                raise ValueError("serialization fault")
             super().produce(*args, **kwargs)
 
-    sink = KafkaSink("t", producer=HalfFull())
+    sink = KafkaSink("t", producer=HalfRefusing())
     sink.emit(_batch(2))
     assert sink.rejected == 1
     assert sink.losses() == SinkLosses(dropped=1, failed=0)
     assert _lost(capsys.readouterr().err) == [
-        "log-foundry: lost 1 message(s); KafkaSink produce, BufferError"
+        "log-foundry: lost 1 message(s); KafkaSink produce, ValueError"
     ]
 
 

@@ -531,8 +531,10 @@ def settle_positional(
     :func:`~log_foundry.sinks._batch.adjudicate_positional` with its failed count, as before
     (SPEC-070 FR-003): a record it codes as failed is ``RETRYABLE`` — the entry predicate of both
     services answers every coded record retryable — the rest ``ACCEPTED``; a reply it cannot
-    adjudicate, one that is not a mapping, or one that carries neither a failed count nor a
-    per-record array (``absent``, SPEC-093 FR-003), makes the call's records ``UNKNOWN``, never
+    adjudicate, one that is not a mapping, one that carries neither a failed count nor a
+    per-record array (``absent``, SPEC-093 FR-003), or one whose per-record array is a list with
+    no entries (``empty``, SPEC-113 FR-004, whatever count stands beside it), makes the call's
+    records ``UNKNOWN``, never
     resent, counted on ``dropped_unadjudicated`` with 1.x's line, so the sub-count keeps its
     meaning and ``.failed`` keeps excluding it. Both are ``ALWAYS``, or ``LAST`` in a run that
     resends an ``UNKNOWN``, as :func:`settle_keyed`'s unread line is.
@@ -585,8 +587,14 @@ def settle_positional(
         failed_count, raw = ABSENT, object()
     results = usable_results(raw)
     rejected = results_rejected(raw)
+    empty = _diag.is_a(raw, list) and not list.__len__(raw)
     verdict = adjudicate_positional(
-        records, results, failed_count=failed_count, rejected=rejected, absent=raw is None
+        records,
+        results,
+        failed_count=failed_count,
+        rejected=rejected,
+        absent=raw is None,
+        empty=empty,
     )
     if verdict.unadjudicated:
         coded = sum(1 for result in results if result.get("ErrorCode"))

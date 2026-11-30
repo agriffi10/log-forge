@@ -157,11 +157,14 @@ class ElasticsearchSink(HTTPSink):
         not an invitation to read the overlap. An aligned array marks each item with an error
         ``REJECTED`` — counted on ``item_errors`` and announced, whatever status it carries,
         never resent — and every other item ``ACCEPTED``. A body with no truthy ``errors`` beside
-        ``items``, or ``{"errors": false}``, is all ``ACCEPTED``, unverified, since charging an
-        absent key would charge every success from an endpoint that omits only ``errors``
-        (``docs/architecture.md`` §12). An object with neither ``errors`` nor ``items`` — ``{}``,
-        or an error document — names no verdict, so it adjudicates none of the chunk (SPEC-093
-        FR-003).
+        a non-empty ``items``, or ``{"errors": false}``, is all ``ACCEPTED``, unverified, since
+        charging an absent key would charge every success from an endpoint that omits only
+        ``errors`` (``docs/architecture.md`` §12). An object with neither ``errors`` nor ``items``
+        — ``{}``, or an error document — names no verdict, so it adjudicates none of the chunk
+        (SPEC-093 FR-003). Nor does an ``items`` that is a list with no entries, for a chunk that
+        sent events, whatever ``errors`` says beside it (SPEC-113 FR-004, Andrew's ruling Q14):
+        it is read before ``errors``, with the detail ``{"errors": true, "items": []}`` already
+        got, so that reading's line is unchanged.
 
         Every other body is given up on through ``HTTPSink._unadjudicated``, its events
         ``UNKNOWN``: a body that could not be read off the connection (``_read_failed``, asked
@@ -192,6 +195,9 @@ class ElasticsearchSink(HTTPSink):
             return self._unadjudicated(items, _detail(sent))
         if not _diag.is_a(data, dict) or ("errors" not in data and "items" not in data):
             return self._unadjudicated(items, _detail(sent))
+        listed = data.get("items")
+        if sent and _diag.is_a(listed, list) and not list.__len__(listed):
+            return self._unadjudicated(items, _detail(sent, 0, 0))
         if not data.get("errors"):
             return (Outcome.ACCEPTED,) * sent
         entries = usable_results(data.get("items"))

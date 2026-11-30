@@ -373,8 +373,9 @@ class SNSSink:
         reply ``UNKNOWN``, a raise ``RETRYABLE`` or ``REJECTED`` as ``_retryable_error`` answers
         — marks each sent occurrence whose fate is final done in the run's cache, and on a FIFO
         topic holds a group. In every round but the run's last a message waits, ``RETRYABLE``
-        and unsent, while an earlier message of its group sent in an earlier call has neither
-        landed nor used its ``max_retries + 1`` sends; in the last round nothing is held, so a
+        and unsent, while an earlier message of its group sent in an earlier call is
+        ``RETRYABLE`` with sends left of its ``max_retries + 1`` (a sender fault or an
+        unadjudicated entry holds nothing, SPEC-113 FR-002); in the last round nothing is held, so a
         held message follows its predecessor's final send. The hold keeps a later *call* from
         overtaking an earlier message of its group; what the topic does with a call's later
         entries when an earlier one fails is the topic's. A message a run leaves held is counted

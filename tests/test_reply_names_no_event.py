@@ -224,3 +224,86 @@ def test_a_new_sink_counts_no_unadjudicated_entry_and_losses_is_unchanged(cls: t
     sink = _sink(cls, _Keyed(lambda ids: {"Failed": []}))
     assert sink.dropped_unadjudicated == 0
     assert sink.losses() == SinkLosses(dropped=0, failed=0)
+
+
+class _Positional:
+    """A Kinesis and Firehose client double answering every call with one scripted reply."""
+
+    def __init__(self, reply: dict[str, Any]) -> None:
+        self.reply = reply
+        self.calls = 0
+
+    def put_records(self, *, StreamName: str, Records: list[dict[str, Any]]) -> Any:
+        self.calls += 1
+        return self.reply
+
+    def put_record_batch(self, *, DeliveryStreamName: str, Records: list[dict[str, Any]]) -> Any:
+        self.calls += 1
+        return self.reply
+
+
+_POSITIONAL = {
+    "KinesisSink": ("FailedRecordCount", "Records"),
+    "FirehoseSink": ("FailedPutCount", "RequestResponses"),
+}
+"""Each positional sink's failed-count and per-record keys."""
+
+
+def _positional(name: str, reply: dict[str, Any]) -> tuple[Any, _Positional]:
+    from log_foundry.sinks.firehose import FirehoseSink
+    from log_foundry.sinks.kinesis import KinesisSink
+
+    client = _Positional(reply)
+    cls = KinesisSink if name == "KinesisSink" else FirehoseSink
+    return cls("s", client=client, max_retries=2), client
+
+
+@pytest.mark.parametrize("shape", ["array-only", "zero-count"])
+@pytest.mark.parametrize("name", sorted(_POSITIONAL))
+def test_an_empty_record_array_adjudicates_none_of_the_chunk(
+    name: str, shape: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """SPEC-113 FR-004 AC1 (Q14): an empty array names none of three records, whatever the count.
+
+    Before, ``{"Records": []}`` and ``{"FailedRecordCount": 0, "Records": []}`` read as delivery,
+    ``accepted=3`` with nothing counted.
+    """
+    count, array = _POSITIONAL[name]
+    reply: dict[str, Any] = {array: []} if shape == "array-only" else {count: 0, array: []}
+    sink, client = _positional(name, reply)
+    sink.emit([{"i": i} for i in range(3)])
+    assert client.calls == 1, "never resent"
+    assert sink.dropped_unadjudicated == 3
+    lines = [line for line in capsys.readouterr().err.splitlines() if "lost" in line]
+    assert len(lines) == 1 and f"lost 3 record(s); {name} could not adjudicate" in lines[0]
+
+
+@pytest.mark.parametrize("name", sorted(_POSITIONAL))
+def test_a_short_array_with_a_zero_count_reads_as_today(
+    name: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """SPEC-113 FR-004 AC3: a short, non-empty array is outside Q14 and still reads as delivery.
+
+    Pinned so the spec that takes the short-array item in ``docs/architecture.md`` §12 sees this
+    test move: ``[{}]`` for three records with a ``0`` count names one record at most.
+    """
+    count, array = _POSITIONAL[name]
+    sink, client = _positional(name, {count: 0, array: [{}]})
+    sink.emit([{"i": i} for i in range(3)])
+    assert client.calls == 1
+    assert sink.dropped_unadjudicated == 0
+    assert sink.losses() == SinkLosses(dropped=0, failed=0)
+    assert capsys.readouterr().err == ""
+
+
+def test_an_empty_array_is_unadjudicated_before_any_count_is_read() -> None:
+    """SPEC-113 FR-004 AC3: ``empty`` decides first; with nothing sent it leaves nothing open."""
+    a, b = object(), object()
+    for count in (0, ABSENT, 2):
+        verdict = adjudicate_positional([a, b], [], failed_count=count, empty=True)
+        assert verdict == Adjudication([], 2), count
+    assert adjudicate_positional([a, b], [], empty=True) == Adjudication([], 2)
+    assert adjudicate_positional([], [], failed_count=ABSENT, empty=True) == Adjudication([], 0)
+    assert adjudicate_positional([a, b], [], failed_count=0) == Adjudication([], 0), (
+        "a direct caller that leaves ``empty`` out keeps SPEC-070's reading"
+    )

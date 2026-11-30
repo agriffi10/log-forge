@@ -414,7 +414,7 @@ class ParkingProducer:
             self.inside.set()
             assert self.release.wait(10.0)
         if self.produced == self.refuse_at:
-            raise BufferError("queue full")
+            raise ValueError("serialization fault")
         self.queued.append(value)
 
     def poll(self, timeout: float) -> int:
@@ -521,7 +521,8 @@ def test_an_overtaken_round_settles_what_it_produced_and_counts_its_refusal(caps
     """FR-003 AC-3 under SPEC-094: the round counts its refusal and settles what it produced.
 
     Three events, one of which ``produce`` refuses: the two it produced are waited for, drained
-    and ``ACCEPTED``; the refused one is ``DROPPED`` into ``rejected`` once, with 1.x's line.
+    and ``ACCEPTED``; the refused one is ``DROPPED`` into ``rejected`` once, with 1.x's line. The
+    refusal is a serialization fault: a full queue is resent since SPEC-113 FR-001.
     """
     producer = ParkingProducer(refuse_at=2)
     sink = KafkaSink("logs", producer=producer)
@@ -536,6 +537,6 @@ def test_an_overtaken_round_settles_what_it_produced_and_counts_its_refusal(caps
     assert len(producer.delivered) == 2
     assert sink.losses() == SinkLosses(dropped=1, failed=0)
     lines = capsys.readouterr().err.splitlines()
-    assert lines == ["log-foundry: lost 1 message(s); KafkaSink produce, BufferError"], lines
+    assert lines == ["log-foundry: lost 1 message(s); KafkaSink produce, ValueError"], lines
 
 

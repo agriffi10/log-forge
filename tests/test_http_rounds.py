@@ -900,6 +900,12 @@ def _es_bulk(*errors: bool) -> bytes:
     return json.dumps({"errors": True, "items": items}).encode()
 
 
+def _es_ok(n: int) -> bytes:
+    """A ``_bulk`` body that names ``n`` items, none failed, with ``errors`` false."""
+    items = [{"index": {"status": 201}} for _ in range(n)]
+    return json.dumps({"errors": False, "items": items}).encode()
+
+
 def _honeycomb(*statuses: int) -> bytes:
     return json.dumps([{"status": status} for status in statuses]).encode()
 
@@ -1047,7 +1053,8 @@ def test_every_unadjudicated_route_settles_through_a_worker(name: str, route: st
 
 _MIB = 1024 * 1024
 _SHIM_PAYLOADS: dict[tuple[str, str], tuple[bytes, int]] = {
-    ("ElasticsearchSink", "ok"): (b'{"errors": false, "items": []}', 2),
+    ("ElasticsearchSink", "ok"): (_es_ok(2), 2),
+    ("ElasticsearchSink", "empty-items"): (b'{"errors": false, "items": []}', 2),
     ("ElasticsearchSink", "one-error"): (_es_bulk(False, True, False), 3),
     ("ElasticsearchSink", "all-errors"): (_es_bulk(True, True), 2),
     ("ElasticsearchSink", "errors-without-error-items"): (_es_bulk(False, False), 2),
@@ -1095,6 +1102,7 @@ _SHIM_PAYLOADS: dict[tuple[str, str], tuple[bytes, int]] = {
 
 _SHIM_AT_BASE: dict[tuple[str, str], tuple[bool, dict[str, int], int]] = {
     ("ElasticsearchSink", "ok"): (True, {}, 0),
+    ("ElasticsearchSink", "empty-items"): (True, {"dropped_unadjudicated": 2}, 1),
     ("ElasticsearchSink", "one-error"): (True, {"item_errors": 1}, 1),
     ("ElasticsearchSink", "all-errors"): (False, {"item_errors": 2}, 1),
     ("ElasticsearchSink", "errors-without-error-items"): (True, {"dropped_unadjudicated": 2}, 1),

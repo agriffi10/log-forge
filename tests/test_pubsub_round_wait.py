@@ -2,8 +2,9 @@
 
 Each round publishes every remaining event, then waits on the round's futures under one
 deadline, ``overflow_timeout``, in slices, until the stop signal once the first slice has passed.
-A result is ``ACCEPTED``; ``InvalidArgument`` or ``FlowControlLimitError`` is ``REJECTED``; any
-other exception, no result in time, or a ``result`` that takes no ``timeout`` is ``UNKNOWN``,
+A result is ``ACCEPTED``; ``InvalidArgument`` is ``REJECTED``; ``FlowControlLimitError``, a full
+client queue, is ``RETRYABLE`` and resent since SPEC-113 FR-001 (``tests/test_full_client_queue.py``);
+any other exception, no result in time, or a ``result`` that takes no ``timeout`` is ``UNKNOWN``,
 counted once with a may-have-landed line and never resent, and ``close()`` waits, counting
 nothing, on the ones left ``UNKNOWN``.
 Serves invariants 2, 3, 7, 10, 11 and 13.

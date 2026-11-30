@@ -18,7 +18,7 @@ from typing import Any
 import pytest
 
 from log_foundry.sinks import _engine
-from log_foundry.sinks.base import SinkDeliveryError
+from log_foundry.sinks.base import SinkDeliveryError, SinkLosses
 from log_foundry.sinks.rabbitmq import RabbitMQSink
 
 _PIKA_ERRORS = {
@@ -139,6 +139,8 @@ class _Connection:
         confirms: bool = True,
         probe_raises: Exception | None = None,
         confirm_raises: Exception | None = None,
+        confirm_raises_once: bool = False,
+        channel_raises: Exception | None = None,
     ) -> None:
         """Keeps the log, the publish script and what the probe and confirm do.
 
@@ -148,6 +150,8 @@ class _Connection:
           confirms: Whether its channels offer ``confirm_delivery``.
           probe_raises: What ``process_data_events`` raises, or ``None``.
           confirm_raises: What ``confirm_delivery`` raises, or ``None``.
+          confirm_raises_once: Whether ``confirm_raises`` is raised by the first channel only.
+          channel_raises: What the first ``channel()`` raises, or ``None``; later calls open.
 
         Returns:
           None.
@@ -160,6 +164,8 @@ class _Connection:
         self.confirms = confirms
         self.probe_raises = probe_raises
         self.confirm_raises = confirm_raises
+        self.confirm_raises_once = confirm_raises_once
+        self.channel_raises = channel_raises
         self.channels: list[_Channel] = []
         self.is_open = True
 
@@ -173,12 +179,17 @@ class _Connection:
           The channel.
 
         Raises:
-          None.
+          Exception: ``channel_raises``, on the first call only.
         """
         self.log.append("channel")
+        if self.channel_raises is not None:
+            raised, self.channel_raises = self.channel_raises, None
+            raise raised
         chan = _Channel(self.log, self.script, confirms=self.confirms)
         if self.confirm_raises is not None:
             error = self.confirm_raises
+            if self.confirm_raises_once:
+                self.confirm_raises = None
 
             def refuse() -> None:
                 self.log.append("confirm_delivery")
@@ -431,6 +442,42 @@ def test_a_confirm_delivery_that_raises_closes_its_channel_and_leaves_the_predic
     assert all(chan.closed for chan in conn.channels)
     assert log.count("confirm_delivery") == (2 if retryable else 1)
     assert "publish mandatory=True" not in log
+
+
+@pytest.mark.parametrize(
+    ("where", "confirm"),
+    [("channel", False), ("channel", True), ("confirm_delivery", True)],
+    ids=["channel-confirm-off", "channel-confirm-on", "confirm_delivery"],
+)
+def test_a_channel_that_never_opened_is_not_a_resend(
+    where: str,
+    confirm: bool,
+    monkeypatch: pytest.MonkeyPatch,
+    pika_errors: types.ModuleType,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """SPEC-113 FR-005 AC1 and AC2: nothing was published, so the next round's send is no resend.
+
+    A borrowed connection whose first ``channel()``, or first ``confirm_delivery()``, raises
+    ``StreamLostError``: the predicate still retries it, the next round publishes once, and
+    nothing is counted. Before, the raise was marked as possibly landed, so the resend counted
+    ``resent=1`` with a may-be-duplicated line.
+    """
+    log: list[str] = []
+    lost = pika_errors.StreamLostError("lost")
+    conn = (
+        _Connection(log, [], channel_raises=lost)
+        if where == "channel"
+        else _Connection(log, [], confirm_raises=lost, confirm_raises_once=True)
+    )
+    sink = _borrowed(monkeypatch, conn, confirm=confirm, max_retries=1)
+    sink.emit([{"i": 1}])
+    assert sum(1 for entry in log if entry.startswith("publish")) == 1
+    assert sink.losses() == SinkLosses(dropped=0, failed=0)
+    assert sink.log_foundry_counters.resent_events == 0
+    err = capsys.readouterr().err
+    assert "may be duplicated" not in err
+    assert _lost(err) == []
 
 
 def test_a_channel_without_confirm_delivery_publishes_unconfirmed_as_in_1x(

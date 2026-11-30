@@ -497,7 +497,10 @@ class RabbitMQSink:
         """Publishes one message once (SPEC-074 FR-004); the engine resends it in a later round.
 
         Getting the channel and publishing are guarded apart, so a failure to get a channel,
-        ``confirm_delivery`` raising among them, is read by the predicate as before. On a
+        ``confirm_delivery`` raising among them, is read by the predicate as before, and is never
+        marked as possibly landed: connecting, opening the channel and putting it in confirm mode
+        all come before the publish, so nothing was sent (SPEC-113 FR-005), as ``SocketTransport``
+        reads a frame whose connection never opened. On a
         confirming channel (SPEC-093 FR-004) the publish carries ``mandatory=True`` and returns
         only once the broker acked it. ``UnroutableError`` and ``NackError`` are the broker's
         answer, keeping nothing, so they are refusals that keep the channel; a resend would earn
@@ -506,13 +509,14 @@ class RabbitMQSink:
         the connection went before the confirm, so the frame may have landed: the call is marked
         ``"unknown"`` and :meth:`_reset` run. Anything else goes to the predicate.
 
-        Any other raise says whether the message may have landed (SPEC-095 FR-002), by class,
-        since pika does not retry inside a publish: one of the errors that leave a publish
-        unconfirmed — ``StreamLostError``, ``ConnectionClosedByBroker``, ``AMQPHeartbeatTimeout``
-        or ``ConnectionBlockedTimeout`` — may have, and any other pika ``AMQPError``, such as a
-        channel or connection it could not open, did not. An exception outside pika's tree may
-        have, unless :func:`~log_foundry.sinks._classify.may_have_landed` clears it. Both
-        guarded calls answer it, as the single guard before SPEC-093 did.
+        Any other raise from ``basic_publish`` says whether the message may have landed
+        (SPEC-095 FR-002), by class, since pika does not retry inside a publish: one of the errors
+        that leave a publish unconfirmed — ``StreamLostError``, ``ConnectionClosedByBroker``,
+        ``AMQPHeartbeatTimeout`` or ``ConnectionBlockedTimeout`` — may have, and any other pika
+        ``AMQPError`` did not. An exception outside pika's tree may have, unless
+        :func:`~log_foundry.sinks._classify.may_have_landed` clears it. Before SPEC-113 the
+        channel guard asked the same question, so a ``StreamLostError`` while opening the channel
+        counted a resend of a message never published.
 
         Args:
           body: The serialized event.
@@ -533,7 +537,7 @@ class RabbitMQSink:
                 None,
                 error=err,
                 retryable=is_retryable(self._retryable_error, err),
-                reached=self._may_have_landed(err),
+                reached=False,
             )
         try:
             channel.basic_publish(
@@ -567,6 +571,9 @@ class RabbitMQSink:
 
     def _may_have_landed(self, err: Exception) -> bool:
         """Whether a publish that raised ``err`` may have reached the broker (SPEC-095 FR-002).
+
+        Read only for a raise from ``basic_publish``: a raise while getting the channel published
+        nothing and is never marked (SPEC-113 FR-005).
 
         Args:
           err: The exception the publish raised.

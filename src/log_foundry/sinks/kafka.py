@@ -253,10 +253,11 @@ class KafkaSink:
         ``configure()`` that installs the sink again (SPEC-098), or ``None``.
       failed: Messages a definitive report refused or no definitive report settled, once per
         run, the engine's ``failed_events``; assignable.
-      rejected: Messages ``produce()`` itself refused — a full local queue, a serialization
-        fault — beside a hand-off that worked, and events that could not be encoded, the
-        engine's ``dropped_events``, counted only when the run settles; assignable. A round where
-        nothing was produced is resent by the engine instead.
+      rejected: Messages ``produce()`` itself refused — a serialization fault, say, but never a
+        full local queue, which the engine resends (SPEC-113 FR-001) — beside a hand-off that
+        worked, and events that could not be encoded, the engine's ``dropped_events``, counted
+        only when the run settles; assignable. A round where nothing was produced is resent by
+        the engine instead.
 
     The driver requirement satisfied (SPEC-028 FR-002): this sink takes **no** transport
     lock. ``confluent-kafka`` documents its ``Producer`` as thread-safe, and this sink adds no state
@@ -512,11 +513,19 @@ class KafkaSink:
         A closed or closing sink refuses with 1.x's error. Every event is encoded once per run,
         an unencodable one ``DROPPED`` with SPEC-069's line. Each encodable event is produced with
         a callback bound to this round's report table, ``poll(0)`` after each. A ``produce()``
-        that raises beside one that worked is ``DROPPED``, counted in ``rejected`` and named,
-        ``KafkaSink produce, <Type>``, only when the run settles; in a round where nothing was
-        produced, every refused message is ``RETRYABLE`` and the engine resends it after its
-        wait. A refusal or an unencodable event is so counted and announced only when ``emit``
-        returns — on the engine, only when the run settles. Then :meth:`_await_reports` waits, and each produced message takes its outcome:
+        that raises ``BufferError``, the client's full local queue, is ``RETRYABLE`` in every
+        round (SPEC-113 FR-001, Andrew's ruling Q6): the engine resends it after its wait, a
+        resend of a message the client never sent counts nothing in ``resent``, and one still
+        refused when the rounds run out is counted once in ``failed`` with one ``LAST`` line,
+        ``KafkaSink produce, N attempt(s), BufferError``. Any other ``produce()`` raise beside one
+        that worked is ``DROPPED``, counted in ``rejected`` and named, ``KafkaSink produce,
+        <Type>``, only when the run settles; in a round where nothing was produced, every refused
+        message is ``RETRYABLE``. A resend after a full queue lands behind later messages of its
+        key that the first round produced: the per-key order a resend costs, which the decision
+        *A sink round resends only what failed* already accepts for every sink but the FIFO ones.
+        A refusal or an unencodable event is so counted and announced only when ``emit`` returns
+        — on the engine, only when the run settles. Then :meth:`_await_reports` waits, and each
+        produced message takes its outcome:
         a report with no error ``ACCEPTED``; one in :data:`DEFINITIVE_CODES` ``REJECTED``, one
         line each, ``KafkaSink delivery, <Type> code=N``; any other ``UNKNOWN``; no report
         ``ACCEPTED`` when the queue read empty and ``UNKNOWN`` otherwise. The ``UNKNOWN``
@@ -549,6 +558,7 @@ class KafkaSink:
             reports = _Reports(self.log_foundry_counters)
             produced: list[int] = []
             refused: list[tuple[int, str]] = []
+            full: list[tuple[int, str]] = []
             for position, (body, key) in encode_round(self, batch, self._encode, sink=name):
                 mark_sent(self, [batch[position]])
                 try:
@@ -556,29 +566,29 @@ class KafkaSink:
                         self.topic, value=body, key=key, callback=reports.callback(position)
                     )
                 except Exception as err:
-                    refused.append((position, _diag.type_name(err)))
+                    kind = _diag.type_name(err)
+                    (full if _diag.is_a(err, BufferError) else refused).append((position, kind))
                     continue
                 produced.append(position)
                 self.producer.poll(0)
             lost = Lost(self)
-            if refused and not produced:
-                for position, kind in refused:
-                    fates[position] = Outcome.RETRYABLE
-                    lost.add(
-                        [batch[position]],
-                        when=When.LAST,
-                        key=kind,
-                        line=raised_line("message", "KafkaSink produce", kind),
-                    )
-                lost.register()
+            resend = sorted(full + refused) if not produced else full
+            for position, kind in resend:
+                fates[position] = Outcome.RETRYABLE
+                lost.add(
+                    [batch[position]],
+                    when=When.LAST,
+                    key=kind,
+                    line=raised_line("message", "KafkaSink produce", kind),
+                )
+            lost.register()
+            if not produced:
                 return Verdict(outcomes=tuple(fates))
             kinds = [kind for _, kind in refused]
             if kinds:
                 context.announce(
                     lambda: _announce_each("KafkaSink produce", kinds), when=When.SETTLED
                 )
-            if not produced:
-                return Verdict(outcomes=tuple(fates))
             drained = self._await_reports(reports, produced)
             seen = reports.settle()
             definitive: list[str] = []

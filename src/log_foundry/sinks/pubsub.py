@@ -83,8 +83,11 @@ class GooglePubSubSink:
     event, then waits on that round's futures under one deadline, ``overflow_timeout``, in
     slices of :data:`_POLL_INTERVAL`, until the stop signal once the first slice has passed. A
     result is ``ACCEPTED``. ``InvalidArgument``, a request the server refuses whole and the
-    publish retry does not retry, and ``FlowControlLimitError``, set on a future the client never
-    sent, are ``REJECTED``, so a batch of nothing else fails and ``flush()`` reads false. Any other
+    publish retry does not retry, is ``REJECTED``, so a batch of nothing else fails and ``flush()``
+    reads false. ``FlowControlLimitError``, the client's full queue, set on a future the client
+    never sent or raised by ``publish()``, is ``RETRYABLE`` in every round and resent after the
+    engine's backoff, counting nothing in ``resent``; one still refused when the rounds run out is
+    counted once in ``failed`` (SPEC-113 FR-001, Andrew's ruling Q6). Any other
     exception, ``PermissionDenied``, ``NotFound`` and ``DeadlineExceeded`` among them, since the
     publish retry can end in one after an attempt the server kept, and no result by the deadline
     or the stop, is ``UNKNOWN``, counted in ``failed`` with one may-have-landed line and never
@@ -312,6 +315,9 @@ class GooglePubSubSink:
         """Publishes every remaining event, then waits for the round's futures.
 
         A sink closed on entry refuses with 1.x's error. Events are encoded once per run. A
+        ``FlowControlLimitError``, raised by ``publish()`` or set on its future, is ``RETRYABLE``
+        with a ``LAST`` line, ``GooglePubSubSink publish, N attempt(s), FlowControlLimitError``
+        (:func:`_resend`, SPEC-113 FR-001). Any other
         publish that raises beside one that was published is ``DROPPED``, counted in ``rejected``
         and named, ``GooglePubSubSink refused the publish, <Type>``, counted and announced only
         when ``emit`` returns — on the engine, only when the run settles; in a round where
@@ -347,13 +353,15 @@ class GooglePubSubSink:
         name = _diag.type_name(self)
         futures: list[tuple[int, Any]] = []
         refused: list[tuple[int, str]] = []
+        full: list[tuple[int, str]] = []
         orphaned = 0
         for position, data in encode_round(self, batch, self._encode, sink=name):
             mark_sent(self, [batch[position]])
             try:
                 future = self.client.publish(self.topic, data=data)
             except Exception as err:
-                refused.append((position, _diag.type_name(err)))
+                kind = _diag.type_name(err)
+                (full if _is_full(err) else refused).append((position, kind))
                 continue
             with self._futures_lock:
                 closed = self._closed
@@ -372,17 +380,13 @@ class GooglePubSubSink:
                 when=When.ALWAYS,
             )
         lost = Lost(self)
-        if refused and not futures and not orphaned:
-            for position, kind in refused:
-                fates[position] = Outcome.RETRYABLE
-                lost.add(
-                    [batch[position]],
-                    when=When.LAST,
-                    key=kind,
-                    line=raised_line("event", "GooglePubSubSink publish", kind),
-                )
+        if (refused or full) and not futures and not orphaned:
+            for position, kind in sorted(full + refused):
+                _resend(lost, batch, fates, position, kind)
             lost.register()
             return Verdict(outcomes=tuple(fates))
+        for position, kind in full:
+            _resend(lost, batch, fates, position, kind)
         kinds = [kind for _, kind in refused]
         if kinds:
             context.announce(
@@ -396,6 +400,8 @@ class GooglePubSubSink:
         for position, state, kind in self._await_round(futures):
             if state == "ok":
                 fates[position] = Outcome.ACCEPTED
+            elif state == "full":
+                _resend(lost, batch, fates, position, kind)
             elif state == "definitive":
                 fates[position] = Outcome.REJECTED
                 definitive.append(kind)
@@ -423,6 +429,7 @@ class GooglePubSubSink:
                 ),
                 when=When.ALWAYS,
             )
+        lost.register()
         return Verdict(outcomes=tuple(fates))
 
     def _await_round(self, futures: list[tuple[int, Any]]) -> list[tuple[int, str, str]]:
@@ -445,7 +452,8 @@ class GooglePubSubSink:
           futures: Each published event's position and future.
 
         Returns:
-          Per future: its position, ``ok``, ``definitive`` or ``unknown``, and a type name.
+          Per future: its position, ``ok``, ``full`` (:func:`_is_full`), ``definitive`` or
+          ``unknown``, and a type name.
 
         Raises:
           None. A ``publish`` that raises is a refusal and a ``result`` that raises an
@@ -479,7 +487,12 @@ class GooglePubSubSink:
                     outcome = ("unknown", _TAKES_NO_TIMEOUT)
                 except Exception as err:
                     kind = _diag.type_name(err)
-                    outcome = ("definitive", kind) if _is_definitive(err) else ("unknown", kind)
+                    if _is_full(err):
+                        outcome = ("full", kind)
+                    elif _is_definitive(err):
+                        outcome = ("definitive", kind)
+                    else:
+                        outcome = ("unknown", kind)
                 else:
                     outcome = ("ok", "")
             settled.append((position, *outcome))
@@ -609,6 +622,42 @@ class GooglePubSubSink:
                 future.result(timeout=max(0.0, deadline - time.monotonic()))
 
 
+def _resend(
+    lost: Lost,
+    batch: list[dict[str, object]],
+    fates: list[Outcome],
+    position: int,
+    kind: str,
+) -> None:
+    """Leaves one event ``RETRYABLE``, with the ``LAST`` line its run writes if it runs out.
+
+    The client never sent the event, so its resend counts nothing in ``resent``: a full
+    client queue (SPEC-113 FR-001), or any refusal in a round where nothing was published.
+    The line, ``GooglePubSubSink publish, N attempt(s), <Type>``, is written only by a run
+    that ends on this round, so a later round that publishes the event leaves none.
+
+    Args:
+      lost: The round's lost events.
+      batch: The events the round was offered.
+      fates: The round's outcomes, updated in place.
+      position: The event's position in ``batch``.
+      kind: The refusal's type name.
+
+    Returns:
+      None.
+
+    Raises:
+      None.
+    """
+    fates[position] = Outcome.RETRYABLE
+    lost.add(
+        [batch[position]],
+        when=When.LAST,
+        key=kind,
+        line=raised_line("event", "GooglePubSubSink publish", kind),
+    )
+
+
 def _resolved(future: Any) -> bool:
     """Whether a future has resolved, so a ``TimeoutError`` from it is its own outcome.
 
@@ -658,22 +707,43 @@ def _is_definitive(err: Exception) -> bool:
 
     ``google.api_core.exceptions.InvalidArgument``: the server refuses a publish request whole and
     the publish retry does not retry it, so no attempt it follows was kept; it lands on every
-    message of the client's batch, not only the one at fault. ``FlowControlLimitError``: set on a
-    future the client never sent. Both are resolved through ``driver_classes``, importing nothing.
-    That a refused request is applied to none of its messages is an inference from the API's
-    meaning, not a measurement.
+    message of the client's batch, not only the one at fault. It is resolved through
+    ``driver_classes``, importing nothing. That a refused request is applied to none of its
+    messages is an inference from the API's meaning, not a measurement. ``FlowControlLimitError``
+    left this reading at SPEC-113 FR-001: :func:`_is_full` reads it as a full client queue, which
+    the engine resends.
 
     Args:
       err: The exception ``result()`` raised.
 
     Returns:
-      True for ``InvalidArgument`` and the publisher's ``FlowControlLimitError``.
+      True for ``InvalidArgument``.
 
     Raises:
       None.
     """
-    definitive = (
-        *driver_classes("google.api_core.exceptions", "InvalidArgument"),
-        *driver_classes("google.cloud.pubsub_v1.publisher.exceptions", "FlowControlLimitError"),
+    return _diag.is_a(err, driver_classes("google.api_core.exceptions", "InvalidArgument"))
+
+
+def _is_full(err: Exception) -> bool:
+    """Reports whether an exception is the publisher's full client queue (SPEC-113 FR-001).
+
+    ``FlowControlLimitError`` is the client's flow controller refusing a message it never sent, a
+    transient condition (Andrew's ruling Q6), so the event is ``RETRYABLE`` and resent after the
+    engine's backoff. google-cloud-pubsub sets it on the future ``publish()`` returns
+    (``publisher/client.py``); a ``publish()`` that raises it, a wrapper's or a fake's, is read the
+    same way, since both are the same signal (invariant 6). It is resolved through
+    ``driver_classes``, importing nothing.
+
+    Args:
+      err: The exception ``publish()`` or ``result()`` raised.
+
+    Returns:
+      True for the publisher's ``FlowControlLimitError``.
+
+    Raises:
+      None.
+    """
+    return _diag.is_a(
+        err, driver_classes("google.cloud.pubsub_v1.publisher.exceptions", "FlowControlLimitError")
     )
-    return _diag.is_a(err, definitive)

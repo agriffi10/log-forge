@@ -47,7 +47,13 @@ def test_bulk_item_errors_are_counted(capsys) -> None:
 
 
 def test_no_errors_flag_skips_item_parsing() -> None:
-    response = FakeResponse(200, json.dumps({"errors": False, "items": []}).encode("utf-8"))
+    """A falsy ``errors`` beside a non-empty ``items`` reads no item (SPEC-113 FR-004 AC4).
+
+    An empty ``items`` is no longer success, so the body carries an item, which this reading
+    must not inspect.
+    """
+    body = {"errors": False, "items": [{"index": {"status": 201}}]}
+    response = FakeResponse(200, json.dumps(body).encode("utf-8"))
     sink = ElasticsearchSink("http://es:9200", index="logs", opener=FakeOpener([response]))
     sink.emit([{"a": 1}])
     assert sink.item_errors == 0
@@ -201,7 +207,7 @@ _UNVERIFIED = {
     "errors-false": b'{"errors": false}',
     "errors-null": b'{"errors": null}',
     "errors-zero": b'{"errors": 0}',
-    "empty-items": b'{"items": []}',
+    "short-items": b'{"items": [{}]}',
     "items-without-errors": b'{"items": [{"index": {"status": 201}}, {"index": {"status": 201}}]}',
     "items-all-errored": b'{"items": [{"index": {"error": "x"}}, {"index": {"error": "x"}}]}',
 }
@@ -214,7 +220,9 @@ def test_an_object_without_truthy_errors_is_read_as_success_unverified(body, cap
     Each body carries ``errors`` or ``items``. ``items-all-errored`` reports failure and still
     counts nothing: a change that starts charging it has to decide what an endpoint that omits
     only ``errors`` costs, with the Astra profile. ``{}`` and an error document, which carry
-    neither key, left this table at SPEC-093 FR-003, below.
+    neither key, left this table at SPEC-093 FR-003, below, and an empty ``items`` at SPEC-113
+    FR-004. ``short-items`` (one item for two events, no ``errors``) is outside ruling Q14 and is
+    pinned here for the §12 item that holds it.
     """
     sink = ElasticsearchSink(
         "http://es:9200", index="logs", opener=FakeOpener([FakeResponse(200, body)])
@@ -250,6 +258,40 @@ def test_an_object_with_neither_errors_nor_items_adjudicates_none_of_the_chunk(
     [line] = [x for x in capsys.readouterr().err.splitlines() if "lost" in x]
     assert f"lost 2 event(s); {cls.__name__} could not adjudicate a _bulk response" in line
     assert "they may have landed; not retried" in line
+
+
+_EMPTY_ITEMS = {
+    "items-only": b'{"items": []}',
+    "errors-false": b'{"errors": false, "items": []}',
+}
+
+
+@pytest.mark.parametrize("cls", [ElasticsearchSink, OpenSearchSink], ids=lambda c: c.__name__)
+@pytest.mark.parametrize("body", _EMPTY_ITEMS.values(), ids=_EMPTY_ITEMS.keys())
+def test_an_empty_items_array_adjudicates_none_of_the_chunk(cls, body, capsys) -> None:
+    """SPEC-113 FR-004 AC2 (Q14): an empty ``items`` names none of three events, whatever ``errors``.
+
+    Before, both bodies read all ``ACCEPTED``. Now the chunk is counted on
+    ``dropped_unadjudicated`` with one line and sent once, and the worker's ``flush()`` stays
+    truthy, as for decision A's shapes: an unadjudicated chunk is a counted loss, not a failure.
+    """
+    from log_foundry.worker import Worker
+
+    opener = FakeOpener([FakeResponse(200, body)])
+    sink = cls("http://es:9200", index="logs", opener=opener)
+    worker = Worker(sink, batch_size=3, max_retries=2)
+    try:
+        worker.submit([{"n": i} for i in range(3)])
+        assert worker.flush(timeout=30.0)
+    finally:
+        worker.stop()
+    assert len(opener.calls) == 1
+    assert sink.dropped_unadjudicated == 3
+    [line] = [x for x in capsys.readouterr().err.splitlines() if "lost" in x]
+    assert (
+        f"lost 3 event(s); {cls.__name__} could not adjudicate a _bulk response "
+        "(3 event(s) sent, 0 readable item(s), 0 error(s))"
+    ) in line
 
 
 def test_a_short_items_array_and_an_unreadable_body_write_the_same_shape_of_line(capsys) -> None:

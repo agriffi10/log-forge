@@ -143,6 +143,7 @@ def adjudicate_positional[T](
     failed_count: object = _NOT_PASSED,
     rejected: bool = False,
     absent: bool = False,
+    empty: bool = False,
 ) -> Adjudication[T]:
     """Pairs a positional batch response against the records it should describe.
 
@@ -180,6 +181,12 @@ def adjudicate_positional[T](
         it adjudicates none of the chunk (SPEC-093 FR-003, Andrew's decision A of 2026-11-15).
         Left ``False``, a direct caller gets SPEC-070's reading, under which an absent count
         with no coded entry is delivered.
+      empty: Whether the response's per-record value is a list with no entries. An empty array
+        for a chunk that sent records names none of them, so it adjudicates none of the chunk,
+        whatever failed count stands beside it, and before any count is read (SPEC-113 FR-004,
+        Andrew's ruling Q14, extending decision A). Read whether or not ``failed_count`` is
+        passed; with no records sent there is nothing to adjudicate. Left ``False``, a direct
+        caller keeps SPEC-070's reading, as with ``absent``.
 
     Returns:
       The records to retry, or the count abandoned as unadjudicated when the arrays disagree.
@@ -187,6 +194,8 @@ def adjudicate_positional[T](
     Raises:
       None.
     """
+    if empty and records:
+        return Adjudication([], len(records))
     if failed_count is not _NOT_PASSED:
         if rejected:
             return Adjudication([], len(records))
