@@ -119,6 +119,11 @@ class SQSSink:
       max_message_bytes: The message limit the caller passed, an exact ``int`` from 1,024 to
         1,048,576, or ``None`` for :attr:`MAX_BYTES`. It should be the queue's own
         ``MaximumMessageSize``: a larger value sends what the queue then refuses.
+      fifo: Whether the queue is FIFO, decided once at construction (SPEC-100 FR-001).
+      message_group_id: The group source the caller passed: a constant, a callable, or ``None``
+        for each event's ``trace_id``.
+      message_deduplication_id: The de-duplication source the caller passed: a callable, or
+        ``None`` for each event's ``log_id``.
       log_foundry_counters: The engine's event totals, which :meth:`losses` reports.
       dropped_oversized: Events dropped for exceeding the message limit, counted only by a run
         that settled.

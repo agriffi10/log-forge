@@ -659,10 +659,14 @@ def _assign(holder: Any, name: str, value: Any) -> None:
 def _fresh_primitive(value: Any, memo: dict[int, Any], keepalive: list[Any]) -> Any | None:
     """Returns the replacement for one lock or event, minting it at most once.
 
-    **The memo is load-bearing, not tidiness.** A sink's ``log_foundry_stop_signal`` *is* the
-    worker's ``_stop`` (SPEC-027), so two fresh events would leave the worker setting one and
-    the sink waiting on the other — a shutdown that never cuts a backoff short. An ``Event``
-    carries its set state across, which is also what makes replacing one safe at all.
+    **The memo is load-bearing, not tidiness.** One event can be held in several places, and
+    each must get the same replacement: the worker's ``_stop`` is ``_lifecycle._state._stop``
+    (``Runtime.refresh_stop_signal``), so two fresh events would leave a stop setting one while
+    the drain waits on the other. A sink's ``log_foundry_stop_signal`` is its own event since
+    SPEC-098, not the worker's, and ``_lifecycle._seed_signals_after_fork`` enters each one in
+    the memo as its own replacement before the walk, so a sink and every wrapper forwarding to it
+    keep one object — or a shutdown would set an event no backoff waits on. An ``Event`` carries
+    its set state across, which is also what makes replacing one safe at all.
 
     Args:
       value: The attribute value under inspection.
@@ -820,10 +824,13 @@ module imports nothing.
 class _Repair:
     """One fork's repair state, shared by the roster and the walk.
 
-    Built once per fork by :func:`_reinit_after_fork`. The memo is load-bearing: a sink's
-    ``log_foundry_stop_signal`` *is* the worker's ``_stop`` and ``_lifecycle._state._stop``
-    (SPEC-027), and one memo shared by the roster and the walk is what hands all three the same
-    replacement. ``seen`` and ``forwarded`` are the walk's own, carried here so several calls of
+    Built once per fork by :func:`_reinit_after_fork`. The memo is load-bearing: the worker's
+    ``_stop`` and ``_lifecycle._state._stop`` are one object (``Runtime.refresh_stop_signal``),
+    and a sink's ``log_foundry_stop_signal``, its own event since SPEC-098, may be held by every
+    wrapper that forwards it; ``_lifecycle._seed_signals_after_fork`` enters each sink's event in
+    the memo as its own replacement before the walk. One memo shared by the roster and the walk
+    is what hands every holder of one event the same replacement. ``seen`` and ``forwarded`` are
+    the walk's own, carried here so several calls of
     ``_lifecycle._reachable_sinks`` share one ``seen`` set and the marking frontier starts from
     what the repair frontier forwarded; this module treats both as an opaque bag.
 
