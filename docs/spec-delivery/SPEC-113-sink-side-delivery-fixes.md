@@ -49,5 +49,11 @@
 ## Verification
 
 Local: `ruff`, `mypy`, the full `pytest`, `spec-lint`, `docs-lint` and `docstring-lint`. FR-003's
-real-PostgreSQL criterion and FR-007's real-service criteria run only in `tests/integration/`, and
-are owed until the PR's `integration.yml` run on its head commit is green.
+real-PostgreSQL criterion and FR-007's real-service criteria were settled locally at `f0a7ccb4`:
+`docker compose -f tests/integration/docker-compose.yml -p spec113 up -d`, then
+`COMPOSE_PROJECT_NAME=spec113 LOG_FOUNDRY_INTEGRATION=1 poetry run pytest tests/integration -n 0`
+exited 0 with 227 passed. That run covered FR-003's PostgreSQL `CHECK` test on both connection
+kinds, FR-007's ClickHouse tests, and the corpus at 104 ClickHouse and 78 PostgreSQL cases.
+`MODULE_FLOORS` reads `test_clickhouse=107` and `test_postgres=89`, and the floor was shown to
+fire at 108. These criteria remain owed on the PR's `integration.yml` run, which must be green on
+its head commit before merge.
