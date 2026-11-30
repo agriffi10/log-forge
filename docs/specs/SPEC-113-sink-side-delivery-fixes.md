@@ -3,7 +3,7 @@ type: Spec
 id: SPEC-113
 title: "Sink-Side Delivery Fixes from the Section 12 Triage"
 description: "Closes seven open items in architecture.md §12 where a shipped sink loses, holds, duplicates or miscounts events: a full client queue is resent, a FIFO group waits only behind a message that will be resent, an autocommit database connection writes all-or-nothing, an empty per-record reply is unadjudicated, a RabbitMQ channel that never opened is not a resend, KinesisSink takes a record limit up to 10 MiB, and one bad ClickHouse column value costs only itself."
-spec_status: Draft
+spec_status: In Progress
 depends_on: []
 arc: section-12-triage
 arc_order: 2
