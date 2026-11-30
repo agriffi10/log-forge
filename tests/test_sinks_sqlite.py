@@ -308,6 +308,84 @@ def test_a_transaction_the_caller_left_open_is_written_through_with_connection()
         connection.close()
 
 
+def test_a_transaction_sqlite_already_rolled_back_is_not_rolled_back_again(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """SPEC-113 FR-003: ``ROLLBACK`` runs only while a transaction is open.
+
+    ``UNIQUE ON CONFLICT ROLLBACK`` makes SQLite end the transaction itself when the second row
+    collides, so ``in_transaction`` is already false when the sink's handler runs. A ``ROLLBACK``
+    then would raise "cannot rollback - no transaction is active" and write a false absorbed line.
+    """
+    connection = sqlite3.connect(":memory:", check_same_thread=False, isolation_level=None)
+    try:
+        connection.execute(
+            "CREATE TABLE log_events (id INTEGER PRIMARY KEY AUTOINCREMENT, "
+            "log_id TEXT UNIQUE ON CONFLICT ROLLBACK, trace_id TEXT, span_id TEXT, timestamp TEXT, "
+            "level TEXT, function TEXT, event TEXT NOT NULL)"
+        )
+        sink = SQLiteSink("log_events", connection=connection, create_table=False)
+        with pytest.raises(sqlite3.IntegrityError):
+            sink.emit([{"log_id": "a"}, {"log_id": "a"}])
+        assert not connection.in_transaction
+        assert connection.execute("SELECT count(*) FROM log_events").fetchone() == (0,)
+        err = capsys.readouterr().err
+        assert "lost 2 event(s); SQLiteSink, IntegrityError" in err
+        assert "absorbed a failure while SQLiteSink.rollback" not in err
+    finally:
+        connection.close()
+
+
+class _ModeProxy:
+    """A connection proxy whose ``in_transaction`` is anything but a plain ``bool``."""
+
+    def __init__(self, real: sqlite3.Connection, mode: str) -> None:
+        self.real = real
+        self.mode = mode
+        self.statements: list[str] = []
+        self.entered = 0
+
+    @property
+    def in_transaction(self) -> object:
+        if self.mode == "raises":
+            raise RuntimeError("in_transaction")
+        return 0 if self.mode == "zero" else None
+
+    def execute(self, sql: str, params: object = ()) -> object:
+        self.statements.append(sql)
+        return self.real.execute(sql, params)  # type: ignore[arg-type]
+
+    def executemany(self, sql: str, rows: object) -> object:
+        return self.real.executemany(sql, rows)  # type: ignore[arg-type]
+
+    def __enter__(self) -> object:
+        self.entered += 1
+        return self.real.__enter__()
+
+    def __exit__(self, *exc: object) -> object:
+        return self.real.__exit__(*exc)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("mode", ["zero", "none", "raises"])
+def test_only_an_exact_false_in_transaction_takes_the_begin_path(mode: str) -> None:
+    """SPEC-113 FR-003: ``0``, ``None`` or a raising read is not ``False``; ``with conn`` is used.
+
+    A caller's proxy that answers anything but the exact ``False`` keeps 1.x's ``with
+    connection`` path, and the sink issues no ``BEGIN`` on it.
+    """
+    connection = _checked("legacy")
+    try:
+        sink = SQLiteSink("log_events", connection=connection, create_table=False)
+        proxy = _ModeProxy(connection, mode)
+        sink._conn = proxy
+        sink.emit([make_event(log_id="p")])
+        assert proxy.entered == 1, "written through ``with connection``"
+        assert "BEGIN" not in proxy.statements
+        assert connection.execute("SELECT log_id FROM log_events").fetchall() == [("p",)]
+    finally:
+        connection.close()
+
+
 def test_a_failed_rollback_is_absorbed_and_the_insert_error_propagates(
     capsys: pytest.CaptureFixture[str],
 ) -> None:

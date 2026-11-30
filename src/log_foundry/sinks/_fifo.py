@@ -494,8 +494,8 @@ def hold(chunk: list[Prepared], blocked: set[str], sends: list[int], limit: int)
     kept it for as long as it retried a chunk, ``max_retries + 1`` sends. So an entry is held
     when its group is ``blocked`` — an earlier message of it, sent in an earlier chunk of this
     round or held itself, is being resent and has sends left (:func:`block`) — or when an earlier
-    entry of its
-    group in this chunk was already sent in an earlier round and this send will not be its last.
+    entry of its group in this chunk was already sent in an earlier round and this send will not
+    be its last.
     Entries of a group never sent before travel together in one chunk, as 1.x sent them, so a
     healthy one-group batch is one call. A held entry blocks its group for the rest of the round.
     This is the one function deciding a hold for both FIFO sinks, so another reading of it is a

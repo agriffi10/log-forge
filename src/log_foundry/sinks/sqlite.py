@@ -318,8 +318,8 @@ class SQLiteSink:
         """Inserts every event in one transaction (FR-003).
 
         :meth:`_insert` opens a transaction in every connection mode and commits on success or
-        rolls back on error, so the whole batch lands atomically (SPEC-113 FR-003). The lock holds that transaction to one thread
-        (SPEC-028 FR-002). Row-building is deliberately *outside* it: those lines touch nothing
+        rolls back on error, so the whole batch lands atomically (SPEC-113 FR-003). The lock
+        holds that transaction to one thread (SPEC-028 FR-002). Row-building is deliberately *outside* it: those lines touch nothing
         shared, so serializing the ``json.dumps`` of a whole batch would lengthen the critical
         section for no gain.
 
