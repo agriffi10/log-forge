@@ -148,12 +148,13 @@ stuck in its first flush behind a 3 s `emit` declined and armed B in time for th
 close it. Since SPEC-111 `_announce_unsettled` writes one of two lines per swap, reading the
 record under `_state._lock` at the announce. A swap that a take withheld (`withheld`), whose
 marking take saw the worker already retired (`withheld_saw` set), and whose installed sink the
-record no longer owes, gets "…; it took the sink that change installs for closing; a sink the
+record no longer owes, gets "…; the sink that change installs was taken for closing; a sink the
 change keeps from the one it replaces may be left open until exit". Every other swap gets the
 1.3.1 line, "…; the sink it installs may be left open until the process exits". That line is
 written first, each at most once, and an empty list returns before the lock. The new line says
-"took … for closing" rather than "closed", because the announce runs before the graced wait and
-a detached close may outlive it.
+"taken for closing" rather than "closed", because the announce runs before the graced wait and
+a detached close may outlive it, and it names no actor, because the marks outlive the take that
+made them: a later stop that gives up on the same change reads them too and took nothing.
 
 **Re-entrant never waits, and since SPEC-097 never runs under the command it is inside.** At
 `_shutdown_worker`'s entry, first (FR-004): a call on a thread that owns one of the library's
@@ -250,14 +251,15 @@ drains under the change and none waits on the close it is inside.
 
 - **Reworded by SPEC-111**: the not-decided `pending` line is now one of two. A swap given up on
   that a take withheld after seeing the worker retired, and whose installed sink the record no
-  longer owes at the announce, gets a line saying the stop took that sink for closing and that a
-  sink the change keeps may be left open until exit; every other swap keeps the 1.3.1 line, byte
-  for byte. Since SPEC-108 the one line said the installed sink may be left open where the change
-  armed nothing and the take had it. Suppressing the line there was rejected: a take marks the
-  change before it passes the sink over, so a put-back sink is still owed and the line true, and a
-  change that cedes arms after the announce. The line says "took … for closing", not "closed",
-  because the announce runs before the graced wait. *Bounded by the call's one closer grace* says
-  so.
+  longer owes at the announce, gets a line saying, with no actor named, that the sink was taken
+  for closing and that a sink the change keeps may be left open until exit; every other swap keeps
+  the 1.3.1 line, byte for byte. Since SPEC-108 the one line said the installed sink may be left
+  open where the change armed nothing and the take had it. Suppressing the line there was
+  rejected: a take marks the change before it passes the sink over, so a put-back sink is still
+  owed and the line true, and a change that cedes arms after the announce. The line says "taken
+  for closing", not "closed", because the announce runs before the graced wait, and is passive
+  because a later stop that gives up on the same change reads the same marks and took nothing.
+  *Bounded by the call's one closer grace* says so.
 
 ### 2026-11-29
 

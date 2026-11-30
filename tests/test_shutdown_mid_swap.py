@@ -55,11 +55,11 @@ TODAYS_LINE = (
     "shutdown() could not wait for a sink change in flight to take effect; the sink it "
     "installs may be left open until the process exits"
 )
-"""The line for a swap given up on whose installed sink no take of this call took for closing."""
+"""The line for every swap given up on that does not get :data:`TAKEN_FIRST_LINE`."""
 
 TAKEN_FIRST_LINE = (
-    "shutdown() could not wait for a sink change in flight to take effect; it took the sink that "
-    "change installs for closing; a sink the change keeps from the one it replaces may be left "
+    "shutdown() could not wait for a sink change in flight to take effect; the sink that change "
+    "installs was taken for closing; a sink the change keeps from the one it replaces may be left "
     "open until exit"
 )
 """The line for a withheld swap whose take saw the worker retired, its sink no longer owed."""
@@ -2651,7 +2651,7 @@ def test_a_stop_continuing_in_a_forked_child_keeps_the_changes_arm(tmp_path: pat
 def test_a_withheld_change_whose_sink_the_stop_took_for_closing_gets_the_taken_first_line(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """SPEC-111 FR-002, the §12 order: the line says the stop took B for closing.
+    """SPEC-111 FR-002, the §12 order: the line says B was taken for closing.
 
     The order of ``test_a_retarget_answering_fenced_after_an_expired_wait_closes_the_sink_once``:
     the change to B is parked after its retarget answered ``fenced``, an orphan log arms B, and a
@@ -2688,8 +2688,8 @@ def test_a_withheld_change_whose_sink_was_put_back_keeps_todays_line(
     grace gives up on the change and on the drain. Its take takes K, marks the change withheld with
     the retired worker seen, and then passes K over, since K lies beneath W, which the drain is
     still inside and the take left in the record; the ``finally`` puts K back. K is owed and never
-    closed, so "may be left open" is true. A condition without the owed term says the stop took K
-    for closing.
+    closed, so "may be left open" is true. A condition without the owed term says K was taken for
+    closing.
     """
     k = _Watched("K")
     w = _Wrap("W", k, forward=False)
@@ -2725,6 +2725,58 @@ def test_a_withheld_change_whose_sink_was_put_back_keeps_todays_line(
     assert [row for row in announced if row["the change"]][:1] == [
         {"the change": True, "withheld": True, "saw the worker": True, "installing owed": True}
     ], announced
+
+
+def test_a_second_stop_that_took_nothing_still_writes_the_taken_line(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """SPEC-111 FR-002: the marks outlive the take that made them, so the line names no actor.
+
+    The frame-2 diff review's sequential order. A live worker on A, the change to B parked after
+    its retarget, and an orphan log arms B. A first ``shutdown()`` gives up on the change, stops
+    the worker, and takes A and B, marking the change withheld with the retired worker seen. A
+    second ``shutdown()`` gives up on the same still-parked change and takes nothing, yet reads the
+    same marks and B not owed, so it writes the taken-for-closing line too. Worded "it took", that
+    line named an actor it was not; the passive first clause claims only what the condition reads.
+    """
+    monkeypatch.setattr(_lifecycle, "DEFAULT_CLOSER_GRACE", 0.3)
+    a, b = Sink("A"), Sink("B")
+    _worker_on(a)
+    published = _record_published(monkeypatch, b)
+    announced = _record_announce(monkeypatch, published)
+    takes: list[tuple[int, str]] = []
+    stop_number = [0]
+    real_take = _lifecycle._CloseRegistry.take
+
+    def recording_take(self_: Any, sink: Any, rule: Any) -> Any:
+        takes.append((stop_number[0], getattr(sink, "name", repr(sink))))
+        return real_take(self_, sink, rule)
+
+    monkeypatch.setattr(_lifecycle._CloseRegistry, "take", recording_take)
+    gate = _ParkAfterRetarget(monkeypatch, b)
+    swap = _start(lambda: log_foundry.configure(sink=b))
+    errs: list[str] = []
+    try:
+        assert gate.parked.wait(GATE_WAIT), "the swap reached its window"
+        log_foundry.info("to b")
+        for number in (1, 2):
+            stop_number[0] = number
+            capsys.readouterr()
+            log_foundry.shutdown(timeout=2.0)
+            errs.append(capsys.readouterr().err)
+        still_parked = swap.is_alive()
+    finally:
+        gate.release.set()
+        _finish(swap)
+    _lifecycle._close_owed()
+    assert TAKEN_FIRST_LINE in errs[1] and TODAYS_LINE not in errs[1], errs[1]
+    assert TAKEN_FIRST_LINE in errs[0] and TODAYS_LINE not in errs[0], errs[0]
+    assert takes == [(1, "A"), (1, "B")], f"the premise: the second stop took nothing: {takes}"
+    assert still_parked, "the premise: both stops returned while the change was still parked"
+    assert [row for row in announced if row["the change"]] == [
+        {"the change": True, "withheld": True, "saw the worker": True, "installing owed": False}
+    ] * 2, announced
+    assert _once(a) and _once(b), f"A {a}, B {b}"
 
 
 _SAW = object()
@@ -2870,12 +2922,17 @@ def test_the_announce_writes_nothing_for_no_unsettled_swap(
 def test_the_taken_first_line_is_written_whole() -> None:
     """SPEC-111 FR-002: the new line fits ``_diag._MAX_DETAIL``, so ``pending`` never cuts it.
 
-    Compared against the constant, not a literal, so a rewording past the cap fails here first.
-    The module's two texts are held to this file's hand-written copies, which the other tests match
-    in full.
+    Compared against the constant, not a literal, so a rewording past the cap fails here first,
+    and through ``_diag._bounded``, the escape-then-cut every ``pending`` line goes through, so
+    what is checked is what is written. Both lines must open with :data:`NOT_DECIDED`, or the
+    end-to-end tests asserting that prefix absent would stop covering one of them. The module's
+    two texts are held to this file's hand-written copies, which the other tests match in full.
     """
     from log_foundry import _diag
 
     assert len(_lifecycle._TAKEN_FIRST) <= _diag._MAX_DETAIL, len(_lifecycle._TAKEN_FIRST)
+    assert _diag._bounded(_lifecycle._TAKEN_FIRST) == _lifecycle._TAKEN_FIRST
+    assert _lifecycle._TAKEN_FIRST.startswith(NOT_DECIDED), _lifecycle._TAKEN_FIRST
+    assert _lifecycle._NOT_DECIDED.startswith(NOT_DECIDED), _lifecycle._NOT_DECIDED
     assert _lifecycle._TAKEN_FIRST == TAKEN_FIRST_LINE
     assert _lifecycle._NOT_DECIDED == TODAYS_LINE

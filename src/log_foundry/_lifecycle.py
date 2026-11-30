@@ -5496,15 +5496,19 @@ _NOT_DECIDED = (
 """
 
 _TAKEN_FIRST = (
-    "shutdown() could not wait for a sink change in flight to take effect; it took the sink that "
-    "change installs for closing; a sink the change keeps from the one it replaces may be left "
+    "shutdown() could not wait for a sink change in flight to take effect; the sink that change "
+    "installs was taken for closing; a sink the change keeps from the one it replaces may be left "
     "open until exit"
 )
 """The not-decided line for a withheld swap whose sink a take holds for closing (SPEC-111).
 
-It says "took … for closing", never "closed": :func:`_announce_unsettled` runs before the graced
-wait, so a close the take detached may still be running, and ``shutdown()`` can return before it
-ends. It stays within ``_diag._MAX_DETAIL``, or ``_diag.pending`` would cut it.
+It claims only what :func:`_announce_unsettled` reads. Its first clause is passive and names no
+actor, because ``withheld`` and ``withheld_saw`` stay set after the take that marked them: a
+later ``shutdown()``, or the exit drain after one, that gives up on the same change writes this
+line though it took nothing itself. It says "taken for closing", never "closed", because the
+announce runs before the graced wait, so a close the take detached may still be running and
+``shutdown()`` can return before it ends. It stays within ``_diag._MAX_DETAIL``, or
+``_diag.pending`` would cut it.
 """
 
 
@@ -5522,9 +5526,10 @@ def _announce_unsettled(op: _Operation) -> None:
     **Each unsettled swap gets one of two lines** (SPEC-111 FR-002). A swap that a take withheld
     (:attr:`_Operation.withheld`), whose marking take saw the worker already retired
     (:attr:`_Operation.withheld_saw` not ``None``), and whose installed sink the owed record no
-    longer holds, gets :data:`_TAKEN_FIRST`: a take, this call's or another stop's, took that sink
-    for closing, and since that take saw the worker retired the change arms nothing unless it
-    cedes (SPEC-108 FR-001). Every other swap keeps :data:`_NOT_DECIDED`, unchanged since 1.3.1:
+    longer holds, gets :data:`_TAKEN_FIRST`: a take, this call's or an earlier or concurrent
+    stop's, took that sink for closing, and since that take saw the worker retired the change arms
+    nothing unless it cedes (SPEC-108 FR-001). The line names no actor, because the marks cannot
+    say which stop made them. Every other swap keeps :data:`_NOT_DECIDED`, unchanged since 1.3.1:
     one not withheld, one whose take saw no worker or saw it unretired, one whose sink is owed
     again (put back by a take that passed it over, or armed again), and one whose
     :attr:`_Operation.installing` is ``None`` because the change has already ended. Up to 1.3.1
@@ -5552,10 +5557,11 @@ def _announce_unsettled(op: _Operation) -> None:
     closed; that needs the stop's grace to expire while the change sits between its publication
     and :func:`_swap_sink`'s first section. Today's line, for a swap whose ``installing`` is
     ``None``: the change decided after the last take, armed nothing and ended before the announce.
-    The new line, where another stop took the sink: "it took" names this call, which the condition
-    cannot tell from another stop, and a take that is passing the sink over leaves it reading as not
-    owed until its put-back, so an announce in that window says the sink was taken for closing and
-    the put-back then returns it to the record. Both need two concurrent stops. And the new line,
+    The new line, in another stop's pass-over window: a take that is passing the sink over leaves
+    it reading as not owed until its put-back, so an announce between that take and its put-back
+    says the sink was taken for closing and the put-back then returns it to the record; that needs
+    two concurrent stops. An earlier stop's take is not an overstatement, since the line names no
+    actor. And the new line,
     measured in ``test_a_withheld_change_whose_take_saw_the_worker_retired_arms_when_it_cedes``:
     a change that, released after the announce, keeps a sink from the one it replaces cedes it and
     arms the sink it installs again, which a later ``shutdown()`` or the exit then closes a second

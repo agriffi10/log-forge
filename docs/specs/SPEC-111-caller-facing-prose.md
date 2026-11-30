@@ -210,18 +210,24 @@ the announce, because the change has not decided.
 
 **The two lines.** The new line, word for word:
 
-> shutdown() could not wait for a sink change in flight to take effect; it took the sink that
-> change installs for closing; a sink the change keeps from the one it replaces may be left open
-> until exit
+> shutdown() could not wait for a sink change in flight to take effect; the sink that change
+> installs was taken for closing; a sink the change keeps from the one it replaces may be left
+> open until exit
 
-It is 197 characters. `_diag.pending` cuts any detail over `_diag._MAX_DETAIL`, which is 200
+It is 199 characters. `_diag.pending` cuts any detail over `_diag._MAX_DETAIL`, which is 200
 (`_diag.py:83`, pinned by `tests/test_diag.py:444`), and marks the cut with `…`. The line must
 therefore stay at or under that constant, or it is never written whole. A wording of 214
 characters was proposed in planning and was rejected for exactly that reason.
 
 Today's line is unchanged, byte for byte.
 
-The new line says "took … for closing", not "closed", because the close may not have finished when
+Its first clause is passive and names no actor. `withheld` and `withheld_saw` stay set after the
+take that marked them, so a later `shutdown()`, or the exit drain after one, that gives up on the
+same change reads the same marks and writes the line though it took nothing itself (measured by
+the second diff review: two `shutdown()` calls in sequence, takes `[(1, 'A'), (1, 'B')]`, both
+lines the new one). The line claims only what the condition reads.
+
+The new line says "taken for closing", not "closed", because the close may not have finished when
 the line is written. `_announce_unsettled` runs before `_state._closes.wait_graced`, a close the take
 chose as `GRACED` is detached onto a closer thread, and another stop's close may still be running.
 So `shutdown()` can return with that close unfinished. The two lines share their first clause, up to
@@ -242,8 +248,8 @@ taken = (
 ```
 
 A swap meeting the condition was withheld by a take that saw its worker retired, and its installed
-sink is out of the owed record now: this call, or another stop, took it for closing, and the close
-has finished or is in flight. Every other swap keeps today's line. That covers a swap that is not withheld, one
+sink is out of the owed record now: this call, or an earlier or concurrent stop, took it for
+closing, and the close has finished or is in flight. Every other swap keeps today's line. That covers a swap that is not withheld, one
 whose `withheld_saw` is `None`, one whose `installing` is still owed (put back, or armed again), and
 one whose `installing` is `None` because the change has already ended.
 
@@ -283,11 +289,11 @@ equivalent too. The term stays because the condition must not depend on that acc
   section, a stretch with no caller code, which SPEC-108's tests force with `_ParkAtSwapEntry`.
 - *Today's line, for a swap whose `installing` is `None`.* The change decided after the call's last
   take, armed nothing, and ended before the announce.
-- *The new line, where another stop took the sink.* The line says "it took", meaning this call,
-  but the condition cannot tell this call's take from another stop's. Worse, if that other stop's
-  take is passing the sink over, the sink reads as not owed until its put-back. An announce in that
-  window says the sink was taken for closing, and the put-back then returns it to the record. Both
-  cases need two concurrent stops.
+- *The new line, in another stop's pass-over window.* If another stop's take is passing the sink
+  over, the sink reads as not owed until its put-back. An announce between that take and its
+  put-back says the sink was taken for closing, and the put-back then returns it to the record.
+  This needs two concurrent stops. A take by an earlier or concurrent stop that did take the sink
+  is not an overstatement, since the line names no actor.
 
 **The prose.**
 
@@ -420,7 +426,8 @@ step in `docs/spec-delivery/RELEASES.md`).
       that `configure()` installs for closing, after stopping the worker that `configure()` hands it to. The
       entry says that `shutdown()` now prints FR-002's new line, quoted in full, instead of the old
       one. It also says that the old line is still printed, unchanged, otherwise, naming the
-      condition and its caveat that a concurrent stop's take also selects the new line.
+      condition, and that the new line names no stop, since an earlier or concurrent stop's take
+      also selects it.
 - [ ] The same entry says that it closes 1.3.1's *Known gaps* entry "`shutdown()` can still say a
       sink may be left open when it was closed once".
 - [ ] `docs/release-notes/v1.3.1.md` is byte-identical to `dfda73c4`'s.
@@ -619,10 +626,10 @@ _NOT_DECIDED = (
     "installs may be left open until the process exits"
 )  # today's text, unchanged
 _TAKEN_FIRST = (
-    "shutdown() could not wait for a sink change in flight to take effect; it took the sink that "
-    "change installs for closing; a sink the change keeps from the one it replaces may be left "
+    "shutdown() could not wait for a sink change in flight to take effect; the sink that change "
+    "installs was taken for closing; a sink the change keeps from the one it replaces may be left "
     "open until exit"
-)  # 197 characters, within _diag._MAX_DETAIL
+)  # 199 characters, within _diag._MAX_DETAIL
 
 
 def _announce_unsettled(op: _Operation) -> None:
@@ -730,3 +737,14 @@ docs/architecture.md                             # completion: five items to Res
   to say the old line is printed "in every other case". The condition cannot tell this call's take
   from a concurrent stop's, so where another stop took the sink this call prints the new line too.
   The notes now say "otherwise" and name the condition and that caveat.
+- **2026-11-30, revised after the second diff review.** The new line's first clause is passive:
+  "the sink that change installs was taken for closing", 199 characters, where it said "it took the
+  sink that change installs for closing". The marks outlive the take that made them, so a later
+  `shutdown()` that gave up on the same change, and took nothing, wrote "it took" too: measured
+  with two `shutdown()` calls in sequence, and with a `shutdown()` followed by the exit drain. Like
+  every earlier finding on this line, the wording claimed an actor the condition does not read, so
+  the fix is that the line claims only what the condition reads, not a mark naming the stop. With
+  no actor named, an earlier or concurrent stop's take is no longer an overstatement, and what
+  remains of that bullet is the pass-over window. FR-002 gains a test of the sequential order,
+  and FR-003's criterion asks the notes to say the line names no stop rather than to give the
+  concurrent-stop caveat.

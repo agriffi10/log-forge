@@ -754,9 +754,12 @@ futures its rounds left unconfirmed, kept for `close()` to wait on, *corrected 2
      class exactly (`_fork._defined_here(type(sink))`), never a subclass of one or of `Sink`, whose
      `close()` is the caller's code. A lock that was not held is replaced too — asking whether one
      is held has no answer that is not itself a race — and the memo keeps two holders of one
-     primitive sharing it, which is what stops a sink's `log_foundry_stop_signal` drifting from the
-     worker's `_stop` and from the roster's `_state._stop`. Every read the walk makes is static, so
-     no attribute hook of a sink runs. A registry of live `SinkCounters` repairs every engine sink's
+     primitive sharing it, which is what stops the worker's `_stop` drifting from the roster's
+     `_state._stop`, the one object `Runtime.refresh_stop_signal` gives both. A sink's
+     `log_foundry_stop_signal` is its own event since SPEC-098, not the worker's: the walk's first
+     step, `_seed_signals_after_fork`, enters each such event in the memo as its own replacement,
+     so a sink and every wrapper forwarding to it keep one object. Every read the walk makes is
+     static, so no attribute hook of a sink runs. A registry of live `SinkCounters` repairs every engine sink's
      counters whatever holds them. An AST lint forbids building a primitive anywhere the repair
      cannot write it back.
   3. **Re-acquire what can be re-acquired.** A child must not write what its parent had
@@ -1931,13 +1934,13 @@ an item leaves this list when a spec closes it, not because the arc names it.
 - **`shutdown()`'s two not-decided lines can each still overstate** (found while SPEC-111 was
   specified, and its fourth order by SPEC-111's first diff review; invariant 11; three orders
   reasoned from the code, not measured, and one measured). SPEC-111 gave a withheld swap whose
-  take saw the worker retired, and whose installed sink the record no longer owes, a line saying
-  the stop took that sink for closing, and kept the old line, that the sink may be left open, for
-  every other swap. Four orders remain. The new line, in the cede order, **measured**:
-  `tests/test_shutdown_mid_swap.py::test_a_withheld_change_whose_take_saw_the_worker_retired_arms_when_it_cedes`,
+  take saw the worker retired, and whose installed sink the record no longer owes, a line saying,
+  with no actor named, that the sink was taken for closing, and kept the old line, that the sink
+  may be left open, for every other swap. Four orders remain. The new line, in the cede order,
+  **measured**: `tests/test_shutdown_mid_swap.py::test_a_withheld_change_whose_take_saw_the_worker_retired_arms_when_it_cedes`,
   run with `-n 0 -rP`, prints the new line in both parametrisations; the change, released after
   `shutdown()` returns, finds K kept and owed, cedes it into R and arms R, the sink it installs,
-  which the line said the stop took for closing. R is then left for a later `shutdown()` or the
+  which the line said was taken for closing. R is then left for a later `shutdown()` or the
   exit, which closes it a second time, in sequence. The line's second clause warns of a sink the
   change keeps, K, but nothing in it says the installed sink is armed again. The old line, for a
   withheld swap whose `withheld_saw` is `None`: the take saw no worker, or saw it unretired, and
@@ -1945,11 +1948,13 @@ an item leaves this list when a spec closes it, not because the arc names it.
   sink stays closed; that needs the stop's grace to expire while the change sits between
   `open_command_swap` and `_swap_sink`'s first section, which SPEC-108's tests force with
   `_ParkAtSwapEntry`. The old line, for a swap whose `installing` is `None`: the change decided
-  after the call's last take, armed nothing, and ended before the announce. The new line, where
-  another stop took the sink: "it took" names this call, but the condition cannot tell this
-  call's take from another stop's, and during that stop's pass-over the sink reads as not owed
-  until its put-back, so an announce in that window says a sink was taken that is then returned to
-  the record. Both of the last need two concurrent stops. **Closed by** a measurement of each
+  after the call's last take, armed nothing, and ended before the announce. The new line, in
+  another stop's pass-over window: between that stop's take and its put-back the sink reads as not
+  owed, so an announce in that window says a sink was taken for closing that is then returned to
+  the record; this needs two concurrent stops. A take by an earlier or concurrent stop that did
+  take the sink is not an overstatement, since the line names no actor; SPEC-111's second diff
+  review made the clause passive for that reason, after measuring a second sequential
+  `shutdown()` that took nothing write "it took". **Closed by** a measurement of each
   reasoned order, and, where one reproduces, a condition that reads what decided it: the change's
   own outcome once it has ended, and the take that marked it rather than the owed record alone. The
   cede order cannot be read at the announce, because the change has not yet decided; it needs the
@@ -2816,11 +2821,12 @@ an item leaves this list when a spec closes it, not because the arc names it.
   of that day. `_announce_unsettled` now reads each unsettled swap under `_state._lock`, after an
   early return when there is none, and a swap that a take withheld, whose marking take saw the
   worker retired and whose installed sink the record no longer owes gets a second line: "shutdown()
-  could not wait for a sink change in flight to take effect; it took the sink that change installs
-  for closing; a sink the change keeps from the one it replaces may be left open until exit", 197
-  characters, within `_diag._MAX_DETAIL`. Every other swap keeps the old line byte for byte; one
-  call writes at most one of each, old first. It says "took … for closing" because the announce
-  runs before the graced wait, so the close may still be running. Suppression was rejected because
+  could not wait for a sink change in flight to take effect; the sink that change installs was
+  taken for closing; a sink the change keeps from the one it replaces may be left open until
+  exit", 199 characters, within `_diag._MAX_DETAIL`. Every other swap keeps the old line byte for
+  byte; one call writes at most one of each, old first. It says "taken for closing" because the
+  announce runs before the graced wait, so the close may still be running, and names no actor
+  because the marks outlive the take that made them. Suppression was rejected because
   its spec review reproduced a true line it hid: a take marks the change before it passes the sink
   over, so a put-back sink is still owed. The narrower orders in which either line can still
   overstate are the open item *`shutdown()`'s two not-decided lines can each still overstate*. The
