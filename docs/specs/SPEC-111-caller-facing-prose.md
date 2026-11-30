@@ -221,17 +221,20 @@ characters was proposed in planning and was rejected for exactly that reason.
 
 Today's line is unchanged, byte for byte.
 
-Its first clause is passive and names no actor. `withheld` and `withheld_saw` stay set after the
-take that marked them, so a later `shutdown()`, or the exit drain after one, that gives up on the
-same change reads the same marks and writes the line though it took nothing itself (measured by
-the second diff review: two `shutdown()` calls in sequence, takes `[(1, 'A'), (1, 'B')]`, both
-lines the new one). The line claims only what the condition reads.
+Its "the sink that change installs was taken for closing" clause is passive and names no actor.
+`withheld` and `withheld_saw` stay set after the take that marked them, so a later `shutdown()`,
+or the exit drain after one, that gives up on the same change reads the same marks and writes the
+line though it took nothing itself (measured by the second diff review: two `shutdown()` calls in
+sequence, takes `[(1, 'A'), (1, 'B')]`, both lines the new one). That clause states only what the
+condition reads. The "a sink the change keeps from the one it replaces may be left open until
+exit" clause is a hedge the condition does not read, since the change decides after the announce.
 
 The new line says "taken for closing", not "closed", because the close may not have finished when
 the line is written. `_announce_unsettled` runs before `_state._closes.wait_graced`, a close the take
 chose as `GRACED` is detached onto a closer thread, and another stop's close may still be running.
-So `shutdown()` can return with that close unfinished. The two lines share their first clause, up to
-"take effect", so a test tells them apart only by its full text.
+So `shutdown()` can return with that close unfinished. The two lines share their "could not wait
+for a sink change in flight to take effect" prefix, so a test tells them apart only by its full
+text.
 
 **Which swap gets which line.** `_announce_unsettled` returns at once when `op.unsettled` is empty,
 before taking any lock. Otherwise it reads under `_state._lock` and sorts each unsettled swap by
@@ -249,7 +252,9 @@ taken = (
 
 A swap meeting the condition was withheld by a take that saw its worker retired, and its installed
 sink is out of the owed record now: this call, or an earlier or concurrent stop, took it for
-closing, and the close has finished or is in flight. Every other swap keeps today's line. That covers a swap that is not withheld, one
+closing. Usually its close has finished or is in flight; the residual bullets below name the
+orders where it is neither. Every other swap keeps today's line. That covers a swap that is not
+withheld, one
 whose `withheld_saw` is `None`, one whose `installing` is still owed (put back, or armed again), and
 one whose `installing` is `None` because the change has already ended.
 
@@ -279,8 +284,8 @@ equivalent too. The term stays because the condition must not depend on that acc
 - `owes` can move in either direction after the last take: a put-back, a re-arm, or a cede's arm.
   The line reports the sink's state, so it reads the record as it stands when the line is written.
 
-**What each line can still overstate.** These are reasoned from the code, not measured, and filed in
-§12 at completion.
+**What each line can still overstate.** These are reasoned from the code, except the interrupt
+put-back, which the third diff review reproduced with a probe, and are filed in §12 at completion.
 
 - *Today's line, for a withheld swap with `withheld_saw` `None`.* The take saw no worker, or saw it
   unretired. If the change's first section runs after the take and reads no live worker, it arms
@@ -289,11 +294,16 @@ equivalent too. The term stays because the condition must not depend on that acc
   section, a stretch with no caller code, which SPEC-108's tests force with `_ParkAtSwapEntry`.
 - *Today's line, for a swap whose `installing` is `None`.* The change decided after the call's last
   take, armed nothing, and ended before the announce.
-- *The new line, in another stop's pass-over window.* If another stop's take is passing the sink
-  over, the sink reads as not owed until its put-back. An announce between that take and its
-  put-back says the sink was taken for closing, and the put-back then returns it to the record.
-  This needs two concurrent stops. A take by an earlier or concurrent stop that did take the sink
-  is not an overstatement, since the line names no actor.
+- *The new line, where another stop's take entry is put back.* Between that take and its
+  put-back the sink reads as not owed. An announce in that window says the sink was taken for
+  closing, and the put-back then returns it to the record. `_close_owed`'s `finally` puts back
+  what its take did not hand off, whether it passed the sink over or was interrupted before the
+  hand-off, and a detached release puts back the ordered members it had not closed after a
+  `BaseException` (`_release_ordered`, `_release_after`). Each needs a concurrent stop.
+- *The new line, where a `GRACED` close's thread never starts.* `_start_closer` finishes the entry
+  without closing the sink and writes its own "left open" line.
+- A take by an earlier or concurrent stop that did take the sink is not an overstatement, since
+  the line names no actor.
 
 **The prose.**
 
@@ -334,7 +344,7 @@ requirements.
   condition in `_announce_unsettled` must be filed there with its classification.
 
 **The prefix constant.** `tests/test_shutdown_mid_swap.py`'s `NOT_DECIDED` is the two lines'
-shared first clause. Two assertions use it positively, so they would pass on the new line too:
+shared "could not wait for a sink change in flight to take effect" prefix. Two assertions use it positively, so they would pass on the new line too:
 `assert NOT_DECIDED in err` in
 `test_a_shutdown_whose_wait_runs_out_still_closes_the_displaced_sink_once`, and
 `assert NOT_DECIDED in result.stderr` in
@@ -422,8 +432,9 @@ step in `docs/spec-delivery/RELEASES.md`).
 #### Acceptance Criteria:
 
 - [ ] `docs/release-notes/v1.3.2.md` exists. Under `## Fixed`, an entry citing SPEC-111 covers the
-      case where a `shutdown()` gives up waiting for a `configure()` and has already taken the sink
-      that `configure()` installs for closing, after stopping the worker that `configure()` hands it to. The
+      case where a `shutdown()` gives up waiting for a `configure()` whose installed sink a take has
+      already taken for closing, that take having seen the worker the `configure()` hands it to
+      already retired (told to stop, whether or not its thread has ended). The
       entry says that `shutdown()` now prints FR-002's new line, quoted in full, instead of the old
       one. It also says that the old line is still printed, unchanged, otherwise, naming the
       condition, and that the new line names no stop, since an earlier or concurrent stop's take
@@ -737,7 +748,7 @@ docs/architecture.md                             # completion: five items to Res
   to say the old line is printed "in every other case". The condition cannot tell this call's take
   from a concurrent stop's, so where another stop took the sink this call prints the new line too.
   The notes now say "otherwise" and name the condition and that caveat.
-- **2026-11-30, revised after the second diff review.** The new line's first clause is passive:
+- **2026-11-30, revised after the second diff review.** The new line's "taken for closing" clause is passive:
   "the sink that change installs was taken for closing", 199 characters, where it said "it took the
   sink that change installs for closing". The marks outlive the take that made them, so a later
   `shutdown()` that gave up on the same change, and took nothing, wrote "it took" too: measured
@@ -745,6 +756,12 @@ docs/architecture.md                             # completion: five items to Res
   every earlier finding on this line, the wording claimed an actor the condition does not read, so
   the fix is that the line claims only what the condition reads, not a mark naming the stop. With
   no actor named, an earlier or concurrent stop's take is no longer an overstatement, and what
-  remains of that bullet is the pass-over window. FR-002 gains a test of the sequential order,
+  remains of that bullet is the put-back window. FR-002 gains a test of the sequential order,
   and FR-003's criterion asks the notes to say the line names no stop rather than to give the
   concurrent-stop caveat.
+- **2026-11-30, revised after the third diff review.** Claims only. The new line's residual names
+  every put-back route generically (pass-over, interrupt before hand-off, a detached release's
+  ordered members) and a `GRACED` close whose thread never starts, and the sentence saying the
+  close "has finished or is in flight" now admits those orders. The "a sink the change keeps"
+  clause is called a hedge the condition does not read. Clauses are named by their words, not by
+  position. FR-003's criterion says the take saw the worker retired, not stopped.

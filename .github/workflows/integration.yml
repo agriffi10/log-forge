@@ -41,7 +41,7 @@ permissions:
 
 # The most valuable place in this repository to supersede a stale run: nine service containers,
 # an image-pull path and a JVM start, then the whole unit suite a second time in the extras
-# environment, make this the longest job here, so a pull request pushed to twice would otherwise
+# environment, make this job long and heavy, so a pull request pushed to twice would otherwise
 # hold two full sets of containers at once.
 # `cancel-in-progress` is an expression, but NOT for the reason it would be easy to write here: a
 # scheduled run on `main` and a pull request are already in different groups (`...-refs/heads/main`

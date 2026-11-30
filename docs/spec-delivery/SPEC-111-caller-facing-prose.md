@@ -6,10 +6,11 @@
   `_announce_unsettled` (`_lifecycle.py`) returns before any lock when nothing is unsettled, reads
   each unsettled swap once under `_state._lock`, and writes `_NOT_DECIDED` (the old text, byte for
   byte) if any swap kept it, then `_TAKEN_FIRST` (199 characters) if any swap was withheld, its take
-  saw the worker retired, and its installed sink is no longer owed. `_TAKEN_FIRST`'s first clause
-  is passive, "the sink that change installs was taken for closing", because the marks outlive the
-  take that made them: `test_a_second_stop_that_took_nothing_still_writes_the_taken_line` records
-  takes `[(1, 'A'), (1, 'B')]` and the new line from both of two sequential stops. The docstrings of
+  saw the worker retired, and its installed sink is no longer owed. Its "the sink that change
+  installs was taken for closing" clause is passive because the marks outlive the take that made
+  them: `test_a_second_stop_that_took_nothing_still_writes_the_taken_line` records takes
+  `[(1, 'A'), (1, 'B')]` and the new line from both of two sequential stops. Its "a sink the change
+  keeps … may be left open until exit" clause is a hedge the condition does not read. The docstrings of
   `_Operation.unsettled`, `_close_owed`, `_await_swap_decisions` and `_shutdown_worker` agree.
   The rosters gained `("_announce_unsettled", "_state._lock")` in `LOCK_SITES_AT_BASE` and the new
   condition in the worker-predicate `ROSTER`; `LOCK_COUNTS` is unchanged. Each guard was watched

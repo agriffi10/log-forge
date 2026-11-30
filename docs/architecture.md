@@ -1932,28 +1932,36 @@ an item leaves this list when a spec closes it, not because the arc names it.
   reaches it.
 - ~~**`shutdown()`'s not-decided line says the sink a change installs may be left open where that change, withheld, armed nothing and the sink is already closed**~~ → **closed by SPEC-111**; struck and moved under *Resolved*.
 - **`shutdown()`'s two not-decided lines can each still overstate** (found while SPEC-111 was
-  specified, and its fourth order by SPEC-111's first diff review; invariant 11; three orders
-  reasoned from the code, not measured, and one measured). SPEC-111 gave a withheld swap whose
+  specified, the cede order by SPEC-111's first diff review and the put-back and never-started
+  close routes by its third; invariant 11; the cede order measured, the interrupt put-back
+  reproduced by a probe, the rest reasoned from the code). SPEC-111 gave a withheld swap whose
   take saw the worker retired, and whose installed sink the record no longer owes, a line saying,
   with no actor named, that the sink was taken for closing, and kept the old line, that the sink
-  may be left open, for every other swap. Four orders remain. The new line, in the cede order,
+  may be left open, for every other swap. Five orders remain. The new line, in the cede order,
   **measured**: `tests/test_shutdown_mid_swap.py::test_a_withheld_change_whose_take_saw_the_worker_retired_arms_when_it_cedes`,
   run with `-n 0 -rP`, prints the new line in both parametrisations; the change, released after
   `shutdown()` returns, finds K kept and owed, cedes it into R and arms R, the sink it installs,
   which the line said was taken for closing. R is then left for a later `shutdown()` or the
-  exit, which closes it a second time, in sequence. The line's second clause warns of a sink the
-  change keeps, K, but nothing in it says the installed sink is armed again. The old line, for a
+  exit, which closes it a second time, in sequence. The line's "a sink the change keeps … may be
+  left open until exit" clause, a hedge the condition does not read, warns of K, but nothing in
+  the line says the installed sink is armed again. The old line, for a
   withheld swap whose `withheld_saw` is `None`: the take saw no worker, or saw it unretired, and
   if the change's first section then reads no live worker it arms nothing unless it cedes, so the
   sink stays closed; that needs the stop's grace to expire while the change sits between
   `open_command_swap` and `_swap_sink`'s first section, which SPEC-108's tests force with
   `_ParkAtSwapEntry`. The old line, for a swap whose `installing` is `None`: the change decided
-  after the call's last take, armed nothing, and ended before the announce. The new line, in
-  another stop's pass-over window: between that stop's take and its put-back the sink reads as not
+  after the call's last take, armed nothing, and ended before the announce. The new line, where
+  another stop's take entry is put back: between that take and its put-back the sink reads as not
   owed, so an announce in that window says a sink was taken for closing that is then returned to
-  the record; this needs two concurrent stops. A take by an earlier or concurrent stop that did
+  the record. `_close_owed`'s `finally` puts back what its take did not hand off, by pass-over or
+  by an interrupt before the hand-off (the third diff review reproduced the interrupt with a
+  probe: the parked stop raised `KeyboardInterrupt`, `owes(S)` read true and S was left for the
+  exit), and a detached release puts back the ordered members it had not closed after a
+  `BaseException` (`_release_ordered`, `_release_after`); each needs a concurrent stop. The new
+  line, where a `GRACED` close's thread never starts: `_start_closer` finishes the entry without
+  closing the sink and writes its own "left open" line. A take by an earlier or concurrent stop that did
   take the sink is not an overstatement, since the line names no actor; SPEC-111's second diff
-  review made the clause passive for that reason, after measuring a second sequential
+  review made the "was taken for closing" clause passive for that reason, after measuring a second sequential
   `shutdown()` that took nothing write "it took". **Closed by** a measurement of each
   reasoned order, and, where one reproduces, a condition that reads what decided it: the change's
   own outcome once it has ended, and the take that marked it rather than the owed record alone. The

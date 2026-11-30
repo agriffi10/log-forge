@@ -5455,7 +5455,8 @@ def _await_swap_decisions(op: _Operation, swaps: list[_Operation]) -> None:
     flush behind a 3 s ``emit``, whose decline armed B in time for the call to close it while a
     line written at this point said B might be left open. :func:`_close_owed` narrows the record
     at each take and :func:`_announce_unsettled` writes the line for each swap still in it after
-    the last, one of two by whether a take holds that swap's sink for closing (SPEC-111). An empty
+    the last, one of two by whether a take that saw the worker retired took that swap's sink and
+    the record no longer owes it (SPEC-111). An empty
     list waits on nothing and records nothing, so an uncontended shutdown is unchanged.
 
     **Not the** ``config._sink_lock`` **barrier.** Holding that lock for the shutdown broke six
@@ -5500,15 +5501,17 @@ _TAKEN_FIRST = (
     "installs was taken for closing; a sink the change keeps from the one it replaces may be left "
     "open until exit"
 )
-"""The not-decided line for a withheld swap whose sink a take holds for closing (SPEC-111).
+"""The not-decided line for a swap a retired-worker take withheld, its sink no longer owed.
 
-It claims only what :func:`_announce_unsettled` reads. Its first clause is passive and names no
-actor, because ``withheld`` and ``withheld_saw`` stay set after the take that marked them: a
-later ``shutdown()``, or the exit drain after one, that gives up on the same change writes this
-line though it took nothing itself. It says "taken for closing", never "closed", because the
-announce runs before the graced wait, so a close the take detached may still be running and
-``shutdown()`` can return before it ends. It stays within ``_diag._MAX_DETAIL``, or
-``_diag.pending`` would cut it.
+Its "was taken for closing" clause states what :func:`_announce_unsettled` reads, and is passive
+and names no actor, because ``withheld`` and ``withheld_saw`` stay set after the take that marked
+them: a later ``shutdown()``, or the exit drain after one, that gives up on the same change
+writes this line though it took nothing itself. It says "taken for closing", never "closed",
+because the announce runs before the graced wait, so a close the take detached may still be
+running and ``shutdown()`` can return before it ends. Its "a sink the change keeps … may be left
+open until exit" clause is a hedge the condition does not read: whether the change will keep a
+sink is decided after the announce. It stays within ``_diag._MAX_DETAIL``, or ``_diag.pending``
+would cut it.
 """
 
 
@@ -5557,16 +5560,20 @@ def _announce_unsettled(op: _Operation) -> None:
     closed; that needs the stop's grace to expire while the change sits between its publication
     and :func:`_swap_sink`'s first section. Today's line, for a swap whose ``installing`` is
     ``None``: the change decided after the last take, armed nothing and ended before the announce.
-    The new line, in another stop's pass-over window: a take that is passing the sink over leaves
-    it reading as not owed until its put-back, so an announce between that take and its put-back
-    says the sink was taken for closing and the put-back then returns it to the record; that needs
-    two concurrent stops. An earlier stop's take is not an overstatement, since the line names no
-    actor. And the new line,
+    The new line, where another stop's take entry is put back: between that take and its put-back
+    the sink reads as not owed, so an announce in that window says it was taken for closing and the
+    put-back then returns it to the record. :func:`_close_owed`'s ``finally`` puts back what its
+    take did not hand off, whether it passed the sink over or was interrupted before the hand-off,
+    and a detached release puts back the ordered members it had not closed after a
+    ``BaseException`` (:func:`_release_ordered`, :func:`_release_after`); each needs a concurrent
+    stop. The new line, where a ``GRACED`` close's thread never starts: :func:`_start_closer`
+    finishes the entry without closing the sink and writes its own "left open" line. An earlier
+    stop's take is not an overstatement, since the line names no actor. And the new line,
     measured in ``test_a_withheld_change_whose_take_saw_the_worker_retired_arms_when_it_cedes``:
     a change that, released after the announce, keeps a sink from the one it replaces cedes it and
     arms the sink it installs again, which a later ``shutdown()`` or the exit then closes a second
-    time; the line's second clause names the kept sink, not that re-arm. Whether a change will cede
-    cannot be read here, because it has not decided.
+    time; the line's "a sink the change keeps" clause names the kept sink, not that re-arm. Whether
+    a change will cede cannot be read here, because it has not decided.
 
     Args:
       op: The ``STOP`` whose wait gave up on some swaps, or on none.

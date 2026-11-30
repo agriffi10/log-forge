@@ -45,7 +45,7 @@ GATE_WAIT = 10.0
 """Seconds a test waits for a parked thread to arrive, or to leave once released."""
 
 NOT_DECIDED = "shutdown() could not wait for a sink change in flight to take effect"
-"""The first clause both not-decided lines share (SPEC-111 FR-002).
+"""The "could not wait for a sink change" prefix both not-decided lines share (SPEC-111 FR-002).
 
 Its absence means neither line was written. A test asserting that one line WAS written asserts its
 full text, :data:`TODAYS_LINE` or :data:`TAKEN_FIRST_LINE`, since the prefix matches both.
@@ -2737,7 +2737,8 @@ def test_a_second_stop_that_took_nothing_still_writes_the_taken_line(
     the worker, and takes A and B, marking the change withheld with the retired worker seen. A
     second ``shutdown()`` gives up on the same still-parked change and takes nothing, yet reads the
     same marks and B not owed, so it writes the taken-for-closing line too. Worded "it took", that
-    line named an actor it was not; the passive first clause claims only what the condition reads.
+    line named an actor it was not; the passive "was taken for closing" clause states only what the
+    condition reads.
     """
     monkeypatch.setattr(_lifecycle, "DEFAULT_CLOSER_GRACE", 0.3)
     a, b = Sink("A"), Sink("B")
