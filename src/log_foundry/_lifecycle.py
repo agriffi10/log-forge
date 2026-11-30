@@ -5490,7 +5490,10 @@ _NOT_DECIDED = (
     "shutdown() could not wait for a sink change in flight to take effect; the sink it "
     "installs may be left open until the process exits"
 )
-"""The not-decided line for a swap whose installed sink no take has out of the owed record."""
+"""The not-decided line for every unsettled swap that does not get :data:`_TAKEN_FIRST`.
+
+1.3.1's text, unchanged by SPEC-111.
+"""
 
 _TAKEN_FIRST = (
     "shutdown() could not wait for a sink change in flight to take effect; it took the sink that "
