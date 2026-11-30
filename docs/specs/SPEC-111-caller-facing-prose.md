@@ -419,7 +419,8 @@ step in `docs/spec-delivery/RELEASES.md`).
       case where a `shutdown()` gives up waiting for a `configure()` and has already taken the sink
       that `configure()` installs for closing, after stopping the worker that `configure()` hands it to. The
       entry says that `shutdown()` now prints FR-002's new line, quoted in full, instead of the old
-      one. It also says that the old line is still printed, unchanged, in every other case.
+      one. It also says that the old line is still printed, unchanged, otherwise, naming the
+      condition and its caveat that a concurrent stop's take also selects the new line.
 - [ ] The same entry says that it closes 1.3.1's *Known gaps* entry "`shutdown()` can still say a
       sink may be left open when it was closed once".
 - [ ] `docs/release-notes/v1.3.1.md` is byte-identical to `dfda73c4`'s.
@@ -725,3 +726,7 @@ docs/architecture.md                             # completion: five items to Res
   `_diag._MAX_DETAIL` (200), so `_diag.pending` would cut it, and FR-002's word-for-word criterion
   could never pass. The line now ends "…; a sink the change keeps from the one it replaces may be
   left open until exit", 197 characters. A new criterion holds its length to the constant.
+- **2026-11-30, revised after the first diff review.** FR-003's criterion no longer asks the notes
+  to say the old line is printed "in every other case". The condition cannot tell this call's take
+  from a concurrent stop's, so where another stop took the sink this call prints the new line too.
+  The notes now say "otherwise" and name the condition and that caveat.

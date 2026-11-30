@@ -1928,11 +1928,18 @@ an item leaves this list when a spec closes it, not because the arc names it.
   the swap's read recorded as written beneath the holder it is ceded into, so the after-holder close
   reaches it.
 - ~~**`shutdown()`'s not-decided line says the sink a change installs may be left open where that change, withheld, armed nothing and the sink is already closed**~~ → **closed by SPEC-111**; struck and moved under *Resolved*.
-- **`shutdown()`'s two not-decided lines can each still overstate, in orders reasoned from the
-  code** (found while SPEC-111 was specified; invariant 11; reasoned from the code, not measured).
-  SPEC-111 gave a withheld swap whose take saw the worker retired, and whose installed sink the
-  record no longer owes, a line saying the stop took that sink for closing, and kept the old line,
-  that the sink may be left open, for every other swap. Three orders remain. The old line, for a
+- **`shutdown()`'s two not-decided lines can each still overstate** (found while SPEC-111 was
+  specified, and its fourth order by SPEC-111's first diff review; invariant 11; three orders
+  reasoned from the code, not measured, and one measured). SPEC-111 gave a withheld swap whose
+  take saw the worker retired, and whose installed sink the record no longer owes, a line saying
+  the stop took that sink for closing, and kept the old line, that the sink may be left open, for
+  every other swap. Four orders remain. The new line, in the cede order, **measured**:
+  `tests/test_shutdown_mid_swap.py::test_a_withheld_change_whose_take_saw_the_worker_retired_arms_when_it_cedes`,
+  run with `-n 0 -rP`, prints the new line in both parametrisations; the change, released after
+  `shutdown()` returns, finds K kept and owed, cedes it into R and arms R, the sink it installs,
+  which the line said the stop took for closing. R is then left for a later `shutdown()` or the
+  exit, which closes it a second time, in sequence. The line's second clause warns of a sink the
+  change keeps, K, but nothing in it says the installed sink is armed again. The old line, for a
   withheld swap whose `withheld_saw` is `None`: the take saw no worker, or saw it unretired, and
   if the change's first section then reads no live worker it arms nothing unless it cedes, so the
   sink stays closed; that needs the stop's grace to expire while the change sits between
@@ -1943,8 +1950,11 @@ an item leaves this list when a spec closes it, not because the arc names it.
   call's take from another stop's, and during that stop's pass-over the sink reads as not owed
   until its put-back, so an announce in that window says a sink was taken that is then returned to
   the record. Both of the last need two concurrent stops. **Closed by** a measurement of each
-  order, and, where one reproduces, a condition that reads what decided it: the change's own
-  outcome once it has ended, and the take that marked it rather than the owed record alone.
+  reasoned order, and, where one reproduces, a condition that reads what decided it: the change's
+  own outcome once it has ended, and the take that marked it rather than the owed record alone. The
+  cede order cannot be read at the announce, because the change has not yet decided; it needs the
+  new line to say the installed sink may be armed again when the change keeps a sink, or a line
+  written by the change itself once it cedes.
 - **A signal handler that interrupts `_FactorySink`'s claim read inside `yielding()` and calls
   `shutdown()` still deadlocks** (SPEC-097's build; invariants 1 and 3; read from the code, not
   reproduced). `flush()`, `shutdown()` and a sink-changing `configure()` wrap their wait in
@@ -2813,8 +2823,8 @@ an item leaves this list when a spec closes it, not because the arc names it.
   runs before the graced wait, so the close may still be running. Suppression was rejected because
   its spec review reproduced a true line it hid: a take marks the change before it passes the sink
   over, so a put-back sink is still owed. The narrower orders in which either line can still
-  overstate are the open item *`shutdown()`'s two not-decided lines can each still overstate, in
-  orders reasoned from the code*. The pipeline decision states both lines, and
+  overstate are the open item *`shutdown()`'s two not-decided lines can each still overstate*. The
+  pipeline decision states both lines, and
   `docs/release-notes/v1.3.2.md` records the change.
 
 - ~~**Four delivery docs still carry an "Owed until the PR's CI is green" line that nobody struck**~~

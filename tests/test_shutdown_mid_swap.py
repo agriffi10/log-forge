@@ -2807,6 +2807,57 @@ def test_the_announce_writes_todays_line_then_the_taken_line_once_each(
     ]
 
 
+@pytest.mark.parametrize("kind", ["taken", "today"])
+def test_two_swaps_of_one_kind_write_that_line_once(
+    capsys: pytest.CaptureFixture[str], kind: str
+) -> None:
+    """SPEC-111 FR-002: one call writes each line at most once, however many swaps choose it.
+
+    A condition that wrote a line per swap passes every case with one swap of each kind; two of
+    the same kind tell it apart.
+    """
+    taken = kind == "taken"
+    stop = _lifecycle._Operation(_lifecycle._Op.STOP, None)
+    stop.unsettled = [
+        _swap(withheld=taken, saw=_SAW if taken else None, installing=Sink("S1"), owed=False),
+        _swap(withheld=taken, saw=_SAW if taken else None, installing=Sink("S2"), owed=False),
+    ]
+    capsys.readouterr()
+    _lifecycle._announce_unsettled(stop)
+    text = TAKEN_FIRST_LINE if taken else TODAYS_LINE
+    assert capsys.readouterr().err.splitlines() == [f"log-foundry: {text}"]
+
+
+def test_the_announce_writes_no_line_under_the_state_lock(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """SPEC-111 FR-002: both ``_diag.pending`` calls come after the ``_state._lock`` section.
+
+    A stderr write can block on a wedged stream, and a lock held through it would hold every
+    lifecycle call behind it. The recorder reads the owner the ``RLock`` itself records, through
+    ``_is_owned``, as ``decorator._sweep_held_here`` does for its lock.
+    """
+    from log_foundry import _diag
+
+    held: list[bool] = []
+    real = _diag.pending
+
+    def recording(detail: str) -> None:
+        held.append(bool(_lifecycle._state._lock._is_owned()))  # type: ignore[attr-defined]
+        real(detail)
+
+    monkeypatch.setattr(_diag, "pending", recording)
+    stop = _lifecycle._Operation(_lifecycle._Op.STOP, None)
+    stop.unsettled = [
+        _swap(withheld=True, saw=_SAW, installing=Sink("S1"), owed=False),
+        _swap(withheld=False, saw=None, installing=Sink("S2"), owed=False),
+    ]
+    capsys.readouterr()
+    _lifecycle._announce_unsettled(stop)
+    assert len(capsys.readouterr().err.splitlines()) == 2, "the premise: both lines were written"
+    assert held == [False, False], held
+
+
 def test_the_announce_writes_nothing_for_no_unsettled_swap(
     capsys: pytest.CaptureFixture[str],
 ) -> None:

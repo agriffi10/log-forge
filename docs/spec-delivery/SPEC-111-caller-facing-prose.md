@@ -64,7 +64,7 @@
   `a-shutdown-waits-for-a-swap-in-flight-to-decide-and-a-swap-releases-only-what-the-record-owes`
   was rewritten in place with a 2026-11-30 History entry. Its fence is unchanged.
 - **§12:** five items moved to `### Resolved`. Three new open items: *`shutdown()`'s two
-  not-decided lines can each still overstate, in orders reasoned from the code*; *SPEC-092's owed
+  not-decided lines can each still overstate*; *SPEC-092's owed
   conformance run never ran on the PR's head commit*; *`SQSSink` and `SNSSink` list none of their
   other public attributes*.
 - **Seven delivery docs** (SPEC-067, 069, 070, 080, 092, 093, 095): one line each, struck or pointed

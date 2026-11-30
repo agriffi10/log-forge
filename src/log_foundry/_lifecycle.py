@@ -5555,7 +5555,12 @@ def _announce_unsettled(op: _Operation) -> None:
     The new line, where another stop took the sink: "it took" names this call, which the condition
     cannot tell from another stop, and a take that is passing the sink over leaves it reading as not
     owed until its put-back, so an announce in that window says the sink was taken for closing and
-    the put-back then returns it to the record. Both need two concurrent stops.
+    the put-back then returns it to the record. Both need two concurrent stops. And the new line,
+    measured in ``test_a_withheld_change_whose_take_saw_the_worker_retired_arms_when_it_cedes``:
+    a change that, released after the announce, keeps a sink from the one it replaces cedes it and
+    arms the sink it installs again, which a later ``shutdown()`` or the exit then closes a second
+    time; the line's second clause names the kept sink, not that re-arm. Whether a change will cede
+    cannot be read here, because it has not decided.
 
     Args:
       op: The ``STOP`` whose wait gave up on some swaps, or on none.
