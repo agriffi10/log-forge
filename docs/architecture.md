@@ -1415,7 +1415,12 @@ close it.
   change's arm, an orphan log on a fourth thread that passed its owed check before the stop's take
   writes after the close and is owed nothing, where that change's arm used to close the sink again
   after the write by accident. Andrew accepted it on 2026-11-29 ("Accept, record it"), and it is
-  still the only interleaving known to lose such a close.
+  still the only interleaving known to lose such a close. The nightly soak now meets it a few times
+  per ten thousand items as the known row `orphan-write-after-close`. SPEC-108's second diff
+  review measured this over seeds 300-2999 (8,100 items): `0e96628a` met 0 known items there, and
+  the branch met 2 in one run and 4 in another, all that row, against its nightly ceiling of 800.
+  Forced, the review's `sliver.py` closes the sink after the write on `0e96628a` (closes at
+  `[2, 3]`) and leaves it written after its last close on the branch, 3 of 3 each.
 
 - **`KinesisSink`'s limits predate Kinesis's 10 MiB records** (found while authoring SPEC-096,
   2026-11-16, from the live AWS pages and not measured against a stream; invariant 2's
@@ -1929,6 +1934,19 @@ an item leaves this list when a spec closes it, not because the arc names it.
   its close, K is closed after its last write. **Closed by**, not designed: a member armed after
   the swap's read recorded as written beneath the holder it is ceded into, so the after-holder close
   reaches it.
+- **`shutdown()`'s not-decided line says the sink a change installs may be left open where that
+  change, withheld, armed nothing and the sink is already closed** (found by SPEC-108's second diff
+  review; invariant 11; on `main` before SPEC-108 too). `_announce_unsettled` writes "shutdown()
+  could not wait for a sink change in flight to take effect; the sink it installs may be left open
+  until the process exits" for any change the call gave up waiting on that had not decided by its
+  last take. Where that take took the installed sink and saw the worker the change retargets
+  retired, SPEC-108's keyed withhold arms nothing and the sink is already closed, so the line says
+  what did not happen. The review saw the line by running
+  `test_a_retarget_answering_fenced_after_an_expired_wait_closes_the_sink_once` with `-s`. It is
+  printed on SPEC-108's branch, where B is closed once, and on `0e96628a`, where B is closed twice.
+  **Closed by** a line that reads `_Operation.withheld_saw` at the last take and is suppressed or
+  reworded there. That changes a caller-visible diagnostic, so it is a spec of its own, not
+  SPEC-108's.
 - **A signal handler that interrupts `_FactorySink`'s claim read inside `yielding()` and calls
   `shutdown()` still deadlocks** (SPEC-097's build; invariants 1 and 3; read from the code, not
   reproduced). `flush()`, `shutdown()` and a sink-changing `configure()` wrap their wait in

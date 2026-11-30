@@ -85,6 +85,25 @@
   for the other mode. No probe's exit codes in the table changed.
 - **Tests.** Against `6430b618` the old test name is renamed and 18 new test IDs are added. A local
   model soak of seeds 0-99 was 300 of 300 clean, and the Python 3.12 leg passed the SPEC-108 files.
+- **The last-mark test.** The second diff review found that a mutant in which the first marking
+  take wins survived every behavioural test. So
+  `test_the_last_marking_take_decides_what_a_withheld_change_saw` was added, a forced test of two
+  marking takes. It is red against that mutant and against
+  `0e96628a`, closing at `[1, 4, 4]`, and green on the branch.
+- **A soak consequence of the accepted orphan sliver.** The second diff review ran the soak over
+  seeds 300-2999 (8,100 items). `0e96628a` met 0 known items there. The branch met 2 in one run
+  and 4 in another, all `orphan-write-after-close`, against that row's nightly ceiling of 800. So
+  the nightly soak now reads that known item a few times per ten thousand. Forced, the review's
+  `sliver.py` exits 0 on `0e96628a` (closes at `[2, 3]`) and 3 on the branch, 3 of 3 each. §12's
+  orphan item says so.
+- **The rebase onto SPEC-110** (`0e96628a`). `FENCED` left `_SHAPE_A_RECORDS`, since it is no
+  longer a repeat, and `OWNERS_AT_6430B618["fenced"]` went from `[3, 6]` to `[3]`. That is a
+  fixture change, not a pairing change.
+- **The later diff-review frames' gates.** The second frame ran the soak over seeds 0-2999,
+  `test_model_cells` (636 passed) and the Python 3.12 leg.
+- **Filed, not fixed.** The second diff review found that `shutdown()`'s not-decided line can
+  claim a sink may be left open when the withheld change armed nothing and the sink is closed. It
+  is on `main` too, it is invariant 11's, and it is a new §12 item.
 - **A flake fixed in the build.** The row 3c test flaked 2 of 20 until it joined the released
   worker's thread before its next `shutdown()`. After that it passed 40 of 40.
 - **Owed against CI.** The model soak's pull-request run is owed, since the branch changes

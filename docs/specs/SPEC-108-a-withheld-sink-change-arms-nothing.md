@@ -949,3 +949,10 @@ changes.
   `6430b618` and on the built tree alike. The stale-take test's sentence "on ``fenced`` its arm
   stays regardless" is still true under the keyed withhold, since a swap's stale take records no
   `withheld_saw`, so it is left as it is.
+- **2026-11-29, after the second diff review and the rebase onto SPEC-110** (`0e96628a`). A forced
+  last-mark test, `test_the_last_marking_take_decides_what_a_withheld_change_saw`, holds that the
+  last marking take decides `withheld_saw`, since a first-mark-wins mutant survived every
+  behavioural test. After the rebase `FENCED` left `_SHAPE_A_RECORDS`, and
+  `OWNERS_AT_6430B618["fenced"]` became `[3]`, a fixture change. The review's false not-decided line
+  is filed in §12, not fixed here. The soak consequence of the orphan sliver is recorded in the
+  delivery doc and §12.

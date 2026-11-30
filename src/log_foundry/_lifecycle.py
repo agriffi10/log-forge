@@ -5492,7 +5492,10 @@ def _announce_unsettled(op: _Operation) -> None:
     that take's own critical section, so whatever it installs is armed after this call has
     finished taking and is left for a later ``shutdown()`` or the exit, unless one of this call's
     takes took that sink and saw the worker it retargets retired, in which case the change arms
-    nothing and the sink is already closed (SPEC-108 FR-001). A swap that decided in
+    nothing and the sink is already closed (SPEC-108 FR-001). The line is still written in that
+    case and still says the sink may be left open, which is then false; ``docs/architecture.md``
+    §12 holds that open (*shutdown()'s not-decided line says the sink a change installs may be
+    left open…*). A swap that decided in
     time for a take was dropped from the record there, and its sink was closed by this call, so
     no line is written for it. The residual window runs from the end of a swap's decision
     section to its ``decided.set()``, a few bytecodes with no call in them, and a swap caught
