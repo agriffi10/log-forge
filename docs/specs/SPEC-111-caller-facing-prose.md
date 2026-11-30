@@ -3,7 +3,7 @@ type: Spec
 id: SPEC-111
 title: "Caller-Facing Prose and Diagnostics That Say What Did Not Happen"
 description: "Closes five open items in architecture.md §12 where a docstring, a stderr line, a delivery doc or a source comment that a caller or maintainer reads is false: the stop-signal docstrings SPEC-098 left, shutdown()'s not-decided line where shutdown() already closed the changed sink, SQSSink's missing FIFO attributes, seven unstruck 'owed until CI' lines, and unanchored suite timings."
-spec_status: Draft
+spec_status: In Progress
 depends_on: [SPEC-098, SPEC-100, SPEC-108]
 ---
 
