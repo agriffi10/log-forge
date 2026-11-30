@@ -70,7 +70,10 @@ FR-001 to FR-003 name moved, and every FR-001 and FR-005 re-plant reddened its n
 `probe_socket.py`, `probe_sqs.py`, `probe_aws_more.py` and `probe_misc.py` case 5 read as the criteria
 ask.
 
-**Owed until the PR's `integration.yml` run is green:** FR-004's integration criterion. It ran by
+~~**Owed until the PR's `integration.yml` run is green:** FR-004's integration criterion. It ran by
 hand at `1b562822` against the compose broker, green, and its `mandatory` re-plant went red ("DID NOT
 RAISE SinkDeliveryError"); the PR's own run, which `integration.yml` triggers on `pull_request` for
-`src/log_foundry/sinks/**`, settles it.
+`src/log_foundry/sinks/**`, settles it.~~ Settled by run 45049526222 (Integration / `sinks against
+real services`) on `2f8967f4`, PR #416's head commit: concluded success, and
+`test_an_unroutable_confirmed_publish_is_rejected_and_counted` ran in `test_rabbitmq.py` with no
+skip or xfail and carries no skip condition that fires there.

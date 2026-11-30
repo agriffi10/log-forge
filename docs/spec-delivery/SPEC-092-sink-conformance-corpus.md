@@ -181,4 +181,8 @@ Every source mutant's `log_foundry.__file__` was under its own export the same w
 
 **Owed until the PR's CI:** the corpus's verdicts in `integration.yml`'s unit-suite step with
 every extra installed, triggered by `workflow_dispatch` on the PR's branch (FR-002), and the
-ordinary `CI / test` job on Python 3.12 and 3.13.
+ordinary `CI / test` job on Python 3.12 and 3.13. Not settled (SPEC-111 FR-005): `CI / test` run
+44389922256 concluded success on `b47154d2`, PR #411's head commit, but no `integration.yml` run
+of any event exists on that commit; the one `workflow_dispatch` run, 44387432616, ran on
+`3e3836b8`, the PR's first commit. `architecture.md` §12 records it (*SPEC-092's owed
+conformance run never ran on the PR's head commit*).

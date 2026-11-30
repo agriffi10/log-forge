@@ -54,12 +54,14 @@ signature changed, and no caller must change code.
 
 ## Follow-ups
 
-- **Owed until the PR's CI is green:** the `isinstance` fallback to `__class__`, the
+- ~~**Owed until the PR's CI is green:** the `isinstance` fallback to `__class__`, the
   `type.__dict__["__name__"]` descriptor and `callable`'s slot read are CPython behaviour; this
   worktree's interpreter is 3.13, so CI's 3.12 leg settles them on 3.12. The frame-1 diff
   review ran `tests/test_decorator_sync.py`, `test_decorator_async.py` and `test_diag.py` on a
   local CPython 3.12.12 venv against `a6ad7bef`: 302 passed. That is one machine; CI's leg is
-  still the record.
+  still the record.~~ Settled by run 41917283112 (CI / `test (py3.12)`) on `b753e907`, PR #299's
+  head commit: concluded success, and `tests/test_decorator_sync.py`, `test_decorator_async.py`
+  and `test_diag.py` carry no skip condition that fires there.
 
 ## Verification
 

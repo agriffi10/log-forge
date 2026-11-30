@@ -70,10 +70,12 @@ parsers' exact-`str` rule and the exact-`str` adoption. No public name or signat
 
 ## Follow-ups
 
-- **Owed until the PR's CI is green:** the `str.__str__`, `str.__getitem__` and
+- ~~**Owed until the PR's CI is green:** the `str.__str__`, `str.__getitem__` and
   `type.__dict__["__name__"]` semantics the change relies on, and the `isinstance` fallback to
   `__class__` the tests probe, are CPython behaviour; this worktree's interpreter is 3.13, so CI's
-  3.12 leg is what settles them on 3.12.
+  3.12 leg is what settles them on 3.12.~~ Settled by run 41891158367 (CI / `test (py3.12)`) on
+  `663d1d1f`, PR #294's head commit: concluded success, and `tests/test_inbound_totality.py`,
+  `tests/test_ids.py` and `tests/test_diag.py` carry no skip condition that fires there.
 - Left open, outside this spec: the spoofed-scalar routes on the assembly path (`architecture.md`
   §12, *An object that only claims a scalar type*), the same `isinstance`-reads-`__class__` class
   of defect; and the parsers' linear cost on a very long exact `str`, which the spec bounds only
