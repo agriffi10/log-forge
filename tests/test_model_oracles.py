@@ -1524,7 +1524,10 @@ SHAPE_A: list[SinkEvent] = [_NOTE, _LOG_ARM, _WRITE, _OWED, _close(1), _SWAP_ARM
 
 The first take is ``_close_owed``'s, the only arm between the two takes is ``_swap_sink``'s, and
 the log that wrote entered before the first take. Red under FR-001's rule, and no known row may
-ever explain it (``tests/test_soak_known.py``).
+ever explain it (``tests/test_soak_known.py``). Since SPEC-108 a record of this shape is a
+regression of SPEC-097's swap item or of SPEC-108, or the narrowed open item: a withheld change
+whose marking take did not see the worker retired, or whose section cedes, still arms the sink it
+installs, and both of those record exactly this shape. The record cannot tell them apart.
 """
 
 FENCED: list[SinkEvent] = [
@@ -1533,17 +1536,17 @@ FENCED: list[SinkEvent] = [
     Write("MainThread"),
     _OWED,
     _close(1),
-    _SWAP_ARM,
-    _OWED,
-    _close(1),
 ]
-"""Sink B's record under the forced ``fenced`` choreography, measured 7 of 7 at ``d9f2f097``.
+"""Sink B's record under the forced ``fenced`` choreography, as the fixed library records it.
 
-``tests/test_shutdown_mid_swap.py``'s forced ``fenced`` test, recorded with the soak's wrappers:
-``note(MainThread) arm(writer:_note_orphan_emit) write(MainThread) take(_close_owed) | close@1
-arm(change:_swap_sink) take(_close_owed) | close@1``. It is Shape A's record exactly, which is why
-the open ``fenced`` item has no known row (SPEC-099 FR-002). ``tests/test_soak_known.py`` re-records
-it from the live choreography.
+``tests/test_shutdown_mid_swap.py``'s forced ``fenced`` choreography (``_force_fenced``), recorded
+with the soak's wrappers: ``note(MainThread) arm(writer:_note_orphan_emit) write(MainThread)
+take(_close_owed) | close@1``, one write, one take and one close. The stop's take there comes once
+the drain thread has ended, so it saw the worker the change retargets already retired; under
+SPEC-108's keyed withhold that change arms nothing, so no ``arm(change:_swap_sink)`` and no second
+take and close follow. Before SPEC-108 the change armed B again and the record was Shape A's
+exactly (measured 7 of 7 at ``d9f2f097``). ``tests/test_soak_known.py`` re-records it from the
+live choreography.
 """
 
 
@@ -1862,9 +1865,15 @@ OWNERS_AT_6430B618: dict[str, list[int | None]] = {
     "c-the-boundary-then-the-same-threads-next-entry": [2, 7],
     "earliest-take": [0, 2, None, 6],
     "shape-a": [3, 6],
-    "fenced": [3, 6],
+    "fenced": [3],
 }
-"""``take_of_each_close`` over each record with no put-back, computed once at ``6430b618``."""
+"""``take_of_each_close`` over each record with no put-back, computed once at ``6430b618``.
+
+``fenced`` is the exception that proves the rule, rewritten by SPEC-108 as a fixture change, not a
+pairing change: SPEC-108 made :data:`FENCED` the fixed library's record of one take and one close,
+and ``[3]`` is what ``take_of_each_close`` at ``6430b618`` gives over that new record, as it gave
+``[3, 6]`` over the old one.
+"""
 
 _NO_PUT_BACK: dict[str, list[SinkEvent]] = {
     **{

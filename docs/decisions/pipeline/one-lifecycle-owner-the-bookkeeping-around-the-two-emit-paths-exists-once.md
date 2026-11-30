@@ -66,7 +66,9 @@ unconditionally was built and measured costing that guarantee outright; what it 
 a sink a stop's `_close_owed` take took since the change's config write, which that stop closes,
 so the redundant second close at the same write count is gone. The SPEC-035 FR-003 tests stayed
 green under a withhold keyed on the config write, because the next orphan log re-arms the sink
-(measured at `4cda14ba` and `027b39a5`, before SPEC-097). The withhold and its bounds:
+(measured at `4cda14ba` and `027b39a5`, before SPEC-097). Since SPEC-108 a withheld declined
+swap still arms the new sink when its section cedes a kept sink into that sink's graph, because a
+ceded member is closed only through an owed holder. The withhold and its bounds:
 *A shutdown waits for a swap in flight to decide…*, in this directory. (SPEC-054 FR-002)
 
 **One closer for every exit, and a caller waits on the registry rather than on the record.** Four
@@ -99,6 +101,12 @@ permanently after a declined swap and after any `configure()` on a retired worke
 section's `inherited_sink` open item in the same edit. (SPEC-054 FR-005)
 
 ## History
+
+### 2026-11-29
+
+- **Refined** by SPEC-108: the reversed trade's withheld declined swap still arms the new sink when
+  its section cedes a kept sink into that sink's graph, since a cede needs an owed holder; without
+  the arm the member was written after its last close and owed by nothing.
 
 ### 2026-11-20
 

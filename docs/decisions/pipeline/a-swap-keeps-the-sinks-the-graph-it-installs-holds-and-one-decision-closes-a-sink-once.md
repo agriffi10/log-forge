@@ -28,7 +28,9 @@ worker, and the section after the retarget with one, where a kept stale sink the
 passed over joins too. A kept sink the swap would have left owed stays owed as before: one
 displaced without a confirmed fence, one a retired worker keeps, one that is held. A ceded sink is
 then a member of the installed graph and nothing else, which is the state `configure()` of that
-graph alone produces, and it is closed when its holder is released.
+graph alone produces, and it is closed when its holder is released. That section arms the holder
+even for a change a stop's take withheld, whenever it cedes (SPEC-108), because a cede with the
+holder unowed leaves the member owed by nothing.
 
 **Why out of the record, not left owed.** Five readers decide by the identity of the worker's
 top-level sink: `Runtime.held` (through `Worker.may_be_inside`), `Runtime.in_flight`,
@@ -186,6 +188,13 @@ strength of the member's type or a wrapper's say-so: the library cannot see whet
 closed its member, and a second close in sequence is what the sink protocol already absorbs.
 
 ## History
+
+### 2026-11-29
+
+- **Refined** by SPEC-108: a sink change a stop's take withheld still arms the holder in the section
+  that cedes into it, on both branches, so the cede always has an owed holder. Before, such a change
+  ceded and armed nothing with no worker or after a `declined` retarget, and the member was written
+  after its last close and owed by nothing.
 
 ### 2026-11-24
 

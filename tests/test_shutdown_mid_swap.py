@@ -20,6 +20,9 @@ invariants 5 and 3.
 from __future__ import annotations
 
 import io
+import json
+import os
+import pathlib
 import re
 import subprocess
 import sys
@@ -59,6 +62,7 @@ class Sink:
         self.events = 0
         self.at_close: list[tuple[int, str]] = []
         self.lock = threading.Lock()
+        self.close_seen = threading.Event()
 
     def emit(self, batch: list[dict[str, object]]) -> None:
         """Counts the batch."""
@@ -69,6 +73,7 @@ class Sink:
         """Records the close, the event count it saw and the closing thread."""
         with self.lock:
             self.at_close.append((self.events, threading.current_thread().name))
+        self.close_seen.set()
 
     @property
     def closes(self) -> int:
@@ -1180,7 +1185,7 @@ class _ParkAtSwapEntry:
 
 
 class _ParkStaleOrphan:
-    """Parks one orphan log to ``target`` on the thread named ``stale`` at its owed check.
+    """Parks one orphan log to ``target`` on the thread named ``thread`` at its owed check.
 
     The orphan log resolved ``target`` before the config write, so once released after a
     ``shutdown()`` it writes to ``target`` and arms it again: the one other sink owed when the
@@ -1188,7 +1193,9 @@ class _ParkStaleOrphan:
     ``forced``).
     """
 
-    def __init__(self, monkeypatch: pytest.MonkeyPatch, target: object) -> None:
+    def __init__(
+        self, monkeypatch: pytest.MonkeyPatch, target: object, thread: str = "stale"
+    ) -> None:
         from log_foundry import api
 
         self.parked = threading.Event()
@@ -1196,7 +1203,7 @@ class _ParkStaleOrphan:
         real = api._note_orphan_emit
 
         def note(sink: Any) -> None:
-            if sink is target and threading.current_thread().name == "stale":
+            if sink is target and threading.current_thread().name == thread:
                 self.parked.set()
                 self.release.wait(GATE_WAIT * 3)
             real(sink)
@@ -1353,33 +1360,53 @@ def _force_fenced(monkeypatch: pytest.MonkeyPatch, a: Sink, b: Sink) -> list[str
     return verdicts
 
 
-def test_a_retarget_answering_fenced_keeps_its_arm_and_closes_the_sink_once_after_its_write(
+def test_a_retarget_answering_fenced_after_an_expired_wait_closes_the_sink_once(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """FR-001, the ``fenced`` branch: a withheld change keeps its arm, so B is owed after its write.
+    """SPEC-108 FR-002, the first window: a withheld change arms nothing, so B is closed once.
 
     The change to B is parked after its retarget answered ``fenced``: the worker already delivers
     to B. An orphan log writes to B and arms it, and a concurrent ``shutdown()`` whose wait for the
-    change's decision runs out after its two-second closer grace stops the worker, takes B and
-    closes it, which marks the change withheld. Its timeout leaves the stop time to see the drain
-    thread end, so B is no longer held when it takes. The change is released and still arms B,
-    since on ``fenced`` that arm is the only one the worker's new sink gets: B is owed when
-    ``configure()`` returns, and its last close comes after its last write.
-
-    What this row does not claim: B is closed a second time at the same write count by the exit.
-    That is the stop whose wait for a change in flight ran out (invariant 5's recorded exception),
-    not the window FR-001 closes, and FR-001 keeps the ``fenced`` arm on purpose.
+    change's decision runs out after its two-second closer grace retires and stops the worker,
+    takes B and closes it, which marks the change withheld. That take comes after the drain thread
+    ended, so it saw the worker the change retargets already retired, and that worker can never
+    write B again. The change is released and arms nothing (SPEC-108's keyed withhold), so B is
+    not owed when ``configure()`` returns, and the exit drain does not close it a second time at
+    the same write count, which SPEC-097 FR-001's kept ``fenced`` arm used to do.
     """
+    published: list[tuple[object, _lifecycle._Operation]] = []
+    real_open = _lifecycle.open_command_swap
+
+    def recording(budget: float | None, installing: Any, change: Any) -> _lifecycle._Operation:
+        op = real_open(budget, installing, change)
+        published.append((installing, op))
+        return op
+
+    monkeypatch.setattr(_lifecycle, "open_command_swap", recording)
     a, b = Sink("A"), Sink("B")
     verdicts = _force_fenced(monkeypatch, a, b)
-    assert verdicts == ["fenced"], f"the premise: the retarget answered fenced, read {verdicts}"
-    deadline = time.monotonic() + GATE_WAIT
-    while b.closes == 0 and time.monotonic() < deadline:
-        time.sleep(0.01)
-    assert b.closes == 1, f"the premise: the stop's take closed B before the change decided: {b}"
-    assert _lifecycle.owes_close(b), f"the withheld fenced change did not arm B: {b}"
+    assert b.close_seen.wait(GATE_WAIT), f"the stop never closed B: {b}"
+    premises = {
+        "verdicts": verdicts,
+        "closed by the stop": b.closes,
+        "owed when configure() returned": _lifecycle.owes_close(b),
+        "withheld": [op.withheld for installing, op in published if installing is b],
+        "the take saw the worker retired": [
+            getattr(op, "withheld_saw", None) is _lifecycle._state.worker_exists()
+            for installing, op in published
+            if installing is b
+        ],
+    }
     _lifecycle._close_owed()
-    assert b.at_close[-1][0] == b.events, f"B was written after its last close: {b}"
+    closes = [count for count, _ in b.at_close]
+    assert closes == [b.events], f"B's closes {b.at_close}; premises {premises}"
+    assert premises == {
+        "verdicts": ["fenced"],
+        "closed by the stop": 1,
+        "owed when configure() returned": False,
+        "withheld": [True],
+        "the take saw the worker retired": [True],
+    }, premises
 
 
 def test_a_stale_take_by_a_second_change_does_not_withhold_the_first_changes_arm(
@@ -1494,3 +1521,1049 @@ def test_every_published_change_drops_its_sink_once_its_configure_returns(
     assert not kept, f"{len(kept)} published change(s) still reference a sink after returning"
     assert all(op.decided.is_set() for op in published)
     assert not _lifecycle._state._swaps_running
+
+
+# -- SPEC-108: a withheld sink change arms nothing where the shutdown saw its worker retired
+
+
+NEGATIVE_WAIT = 1.0
+"""Seconds a test waits for a close that, on a tree that passes the sink over, never starts."""
+
+
+class _Watched(Sink):
+    """A counting sink that reports the worker's writes and can hold a close open.
+
+    ``gate``, when set, holds the drain thread inside ``emit`` until it is opened.
+    ``hold_close``, while true, holds each ``close()`` open until a write lands inside it or
+    ``GATE_WAIT`` passes, so a close that overlaps a live write is seen; ``overlaps`` records each
+    write entered during a close and each close entered during another. ``progress``, when given,
+    is set as a close enters, so one wait can end on "a close entered or something else happened".
+    """
+
+    def __init__(self, name: str) -> None:
+        super().__init__(name)
+        self.worker_wrote = threading.Event()
+        self.worker_inside = threading.Event()
+        self.gate: threading.Event | None = None
+        self.hold_close = False
+        self.close_entered = threading.Event()
+        self.written_in_close = threading.Event()
+        self.progress: threading.Event | None = None
+        self.overlaps: list[str] = []
+        self.closing = 0
+
+    def emit(self, batch: list[dict[str, object]]) -> None:
+        """Counts the batch, records an overlap with a close, and holds the worker at the gate."""
+        name = threading.current_thread().name
+        with self.lock:
+            self.events += len(batch)
+            if self.closing:
+                self.overlaps.append(f"a write by {name} inside a close")
+                self.written_in_close.set()
+        if name.startswith("log-foundry-worker"):
+            self.worker_wrote.set()
+            if self.gate is not None:
+                self.worker_inside.set()
+                self.gate.wait(GATE_WAIT * 3)
+
+    def close(self) -> None:
+        """Records the close, and holds it open while ``hold_close`` is true."""
+        name = threading.current_thread().name
+        with self.lock:
+            if self.closing:
+                self.overlaps.append(f"a close by {name} while another close ran")
+            self.closing += 1
+            self.at_close.append((self.events, name))
+        self.close_entered.set()
+        if self.progress is not None:
+            self.progress.set()
+        try:
+            if self.hold_close:
+                self.written_in_close.wait(GATE_WAIT)
+        finally:
+            with self.lock:
+                self.closing -= 1
+            self.close_seen.set()
+
+
+class _Wrap(_Watched):
+    """A caller's wrapper over one inner sink; its ``close()`` forwards only when ``forward``."""
+
+    def __init__(self, name: str, inner: Sink, *, forward: bool) -> None:
+        super().__init__(name)
+        self.inner = inner
+        self.forward = forward
+
+    def emit(self, batch: list[dict[str, object]]) -> None:
+        """Counts the batch, then hands it to the inner sink."""
+        super().emit(batch)
+        self.inner.emit(batch)
+
+    def close(self) -> None:
+        """Records the close, then closes the inner sink when it forwards."""
+        super().close()
+        if self.forward:
+            self.inner.close()
+
+
+def _named(work: Any, name: str) -> threading.Thread:
+    thread = threading.Thread(target=work, name=name, daemon=True)
+    thread.start()
+    return thread
+
+
+def _last_close_after_last_write(sink: Sink) -> bool:
+    """The last close entered at the sink's last count; false for a sink never closed."""
+    return [count for count, _ in sink.at_close][-1:] == [sink.events]
+
+
+class _Choreo:
+    """The hold points SPEC-108's forced tests share, each keyed on a named thread.
+
+    A park records its arrival and waits, bounded, for its release; ``release_all`` frees every
+    park, and each test calls it in a ``finally`` so a failed premise leaves no thread parked.
+    """
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.mp = monkeypatch
+        self._parks: dict[str, tuple[threading.Event, threading.Event]] = {}
+        self.snapshot: list[int] = []
+        self.ops: dict[str, tuple[object, _lifecycle._Operation]] = {}
+        self.verdicts: list[tuple[str, str, object]] = []
+        self.first_take_saw: list[object] = []
+        self.ceded: list[object] = []
+
+    def _pair(self, key: str) -> tuple[threading.Event, threading.Event]:
+        return self._parks.setdefault(key, (threading.Event(), threading.Event()))
+
+    def park(self, key: str) -> None:
+        arrived, release = self._pair(key)
+        arrived.set()
+        release.wait(GATE_WAIT * 3)
+
+    def arrive(self, key: str, what: str) -> None:
+        assert self._pair(key)[0].wait(GATE_WAIT), what
+
+    def arrived(self, key: str) -> bool:
+        return self._pair(key)[0].is_set()
+
+    def go(self, key: str) -> None:
+        self._pair(key)[1].set()
+
+    def release_all(self) -> None:
+        for _arrived, release in list(self._parks.values()):
+            release.set()
+
+    def op(self, thread: str) -> _lifecycle._Operation | None:
+        entry = self.ops.get(thread)
+        return None if entry is None else entry[1]
+
+    def saw(self, thread: str) -> object:
+        """The change's ``withheld_saw``, or ``None`` on a tree without the attribute."""
+        return getattr(self.op(thread), "withheld_saw", None)
+
+    def hold_stop_entry(self, thread: str = "stop-A") -> None:
+        real = _lifecycle._await_swap_decisions
+
+        def await_swaps(op: Any, swaps: Any) -> Any:
+            if threading.current_thread().name == thread and not self.snapshot:
+                self.snapshot.append(len(swaps))
+                self.park("stop-entry")
+            return real(op, swaps)
+
+        self.mp.setattr(_lifecycle, "_await_swap_decisions", await_swaps)
+
+    def record_ops(self, park: str | None = None) -> None:
+        real = _lifecycle.open_command_swap
+
+        def open_swap(budget: float | None, installing: Any, change: Any) -> Any:
+            op = real(budget, installing, change)
+            name = threading.current_thread().name
+            if name not in self.ops:
+                self.ops[name] = (installing, op)
+                if name == park:
+                    self.park("published")
+            return op
+
+        self.mp.setattr(_lifecycle, "open_command_swap", open_swap)
+
+    def hold_after_first_take(self, thread: str = "stop-A") -> None:
+        real = _lifecycle._close_owed
+
+        def close_owed(op: Any = None, *, bystander_wait: bool = True) -> Any:
+            result = real(op, bystander_wait=bystander_wait)
+            if threading.current_thread().name == thread and not self.first_take_saw:
+                self.first_take_saw.append(_lifecycle._state.worker_exists())
+                self.park("first-take")
+            return result
+
+        self.mp.setattr(_lifecycle, "_close_owed", close_owed)
+
+    def record_retargets(
+        self, *, park_before: str | None = None, park_after: str | None = None
+    ) -> None:
+        real = Worker.retarget
+
+        def retarget(self_: Worker, new_sink: Any, deadline: float | None = None) -> Any:
+            name = threading.current_thread().name
+            if name == park_before:
+                self.park("in-retarget")
+            outcome = real(self_, new_sink, deadline)
+            self.verdicts.append((name, outcome.verdict, outcome.previous))
+            if name == park_after:
+                self.park("in-retarget")
+            return outcome
+
+        self.mp.setattr(Worker, "retarget", retarget)
+
+    def record_cedes(self) -> None:
+        real = _lifecycle._CloseRegistry.cede
+
+        def cede(self_: Any, sink: Any) -> Any:
+            self.ceded.append(sink)
+            return real(self_, sink)
+
+        self.mp.setattr(_lifecycle._CloseRegistry, "cede", cede)
+
+    def hold_worker_before_batch(self) -> dict[str, bool]:
+        """Parks the drain thread once, at its batch's first offer, before it writes."""
+        real = _lifecycle.offer_once
+        armed = {"on": False}
+
+        def offer_once(sink: Any, *rest: Any) -> Any:
+            if armed["on"] and threading.current_thread().name.startswith("log-foundry-worker"):
+                armed["on"] = False
+                self.park("worker-before-batch")
+            return real(sink, *rest)
+
+        self.mp.setattr(_lifecycle, "offer_once", offer_once)
+        return armed
+
+
+def _force_retarget(
+    monkeypatch: pytest.MonkeyPatch, choreo: _Choreo, *, change_first: bool, same_sink: bool
+) -> tuple[_Watched, _Watched, dict[str, object]]:
+    """Forces SPEC-108's retarget order (``spec108_forced_retarget.py``) or its same-sink sub-path.
+
+    Retarget: a no-worker ``shutdown()`` A is held at its entry; a traced call builds a late
+    worker W on S0; ``configure(sink=S1)`` C reassigns W and is held at the new sink's offer; a log
+    with no span writes S1; a second traced call's batch holds W inside S1's ``emit``; C is released
+    into its fence flush and the test waits until its fence marker is queued. Same-sink (no log
+    outside a span, ``spec108_forced_same_sink.py``): C is held after its config write, a traced
+    call builds W on S1 itself, and C, released, is held at the offer its same-sink retarget
+    makes. Then the stop decides first (A retires and stops W, takes S1 seeing W retired, closes
+    it) or the change does (``change_first``, the control). S1's closes are read at the decide
+    point, as the change is released into its decision: that premise is what orders the stop's
+    last take before the decision, since ``withheld`` alone also holds when the take lands just
+    after a decision the change has made while still in ``_swaps_running``.
+
+    Returns:
+      S0, S1 and the premises the run recorded.
+    """
+    s0, s1 = _Watched("S0"), _Watched("S1")
+    gate = threading.Event()
+    if not same_sink:
+        s1.gate = gate
+    choreo.hold_stop_entry()
+    choreo.record_ops()
+    in_retarget = threading.local()
+    fence_queued = threading.Event()
+    owed_at_return: list[bool] = []
+    closed_at_decide: list[int] = []
+    fence_behind_write: list[bool] = []
+    real_retarget, real_offer = Worker.retarget, _lifecycle.offer_once
+    real_put, real_stop, real_swap = Worker._put_marker, Worker.stop, _lifecycle._swap_sink
+
+    def retarget(self_: Worker, new_sink: Any, deadline: float | None = None) -> Any:
+        in_retarget.on = True
+        try:
+            outcome = real_retarget(self_, new_sink, deadline)
+        finally:
+            in_retarget.on = False
+        if threading.current_thread().name == "change-C":
+            choreo.verdicts.append(("change-C", outcome.verdict, outcome.previous))
+            choreo.park("decide")
+            closed_at_decide.append(len(s1.at_close))
+        return outcome
+
+    def offer_once(sink: Any, *rest: Any) -> Any:
+        result = real_offer(sink, *rest)
+        if getattr(in_retarget, "on", False) and threading.current_thread().name == "change-C":
+            choreo.park("reassigned")
+        return result
+
+    def put_marker(self_: Worker, marker: Any, deadline: float | None) -> bool:
+        result = real_put(self_, marker, deadline)
+        if threading.current_thread().name == "change-C" and choreo.arrived("reassigned"):
+            if not fence_queued.is_set():
+                fence_behind_write.append(s1.worker_inside.is_set())
+            fence_queued.set()
+        return result
+
+    def stop(self_: Worker, *args: Any, **kwargs: Any) -> Any:
+        if threading.current_thread().name == "stop-A":
+            gate.set()
+        return real_stop(self_, *args, **kwargs)
+
+    def swap_sink(new_sink: Any, timeout: float | None = 5.0) -> None:
+        if same_sink and threading.current_thread().name == "change-C":
+            choreo.park("before-swap")
+        real_swap(new_sink, timeout)
+
+    monkeypatch.setattr(Worker, "retarget", retarget)
+    monkeypatch.setattr(_lifecycle, "offer_once", offer_once)
+    monkeypatch.setattr(Worker, "_put_marker", put_marker)
+    monkeypatch.setattr(Worker, "stop", stop)
+    monkeypatch.setattr(_lifecycle, "_swap_sink", swap_sink)
+
+    def change() -> None:
+        log_foundry.configure(service="spec108", sink=s1)
+        owed_at_return.append(_lifecycle.owes_close(s1))
+
+    log_foundry.configure(service="spec108", sink=s0)
+    stop_a = _named(lambda: log_foundry.shutdown(timeout=5.0), "stop-A")
+    choreo.arrive("stop-entry", "stop-A never reached its wait")
+    if same_sink:
+        change_c = _named(change, "change-C")
+        choreo.arrive("before-swap", "change-C never reached its swap")
+        _named(_traced, "span-T").join(GATE_WAIT)
+        assert s1.worker_wrote.wait(GATE_WAIT), "no worker built during stop-A wrote S1"
+        choreo.go("before-swap")
+        choreo.arrive("reassigned", "change-C never reached its same-sink offer")
+        choreo.go("reassigned")
+    else:
+        _named(_traced, "span-1").join(GATE_WAIT)
+        assert s0.worker_wrote.wait(GATE_WAIT), "no worker built during stop-A wrote S0"
+        change_c = _named(change, "change-C")
+        choreo.arrive("reassigned", "change-C never reassigned the worker")
+        _named(lambda: log_foundry.info("orphan"), "orphan-O").join(GATE_WAIT)
+        _named(_traced, "span-2").join(GATE_WAIT)
+        assert s1.worker_inside.wait(GATE_WAIT), "the worker never entered S1"
+        choreo.go("reassigned")
+        assert fence_queued.wait(GATE_WAIT), "change-C's fence marker was never queued"
+    if change_first:
+        gate.set()
+        choreo.arrive("decide", "change-C's retarget never returned")
+        choreo.go("decide")
+        _finish(change_c)
+        choreo.go("stop-entry")
+        _finish(stop_a)
+    else:
+        choreo.go("stop-entry")
+        _finish(stop_a)
+        choreo.arrive("decide", "change-C's retarget never returned")
+        choreo.go("decide")
+        _finish(change_c)
+    worker = _lifecycle._state.worker_exists()
+    op = choreo.op("change-C")
+    premises: dict[str, object] = {
+        "snapshot": choreo.snapshot,
+        "verdicts": [(v, p is (s1 if same_sink else s0)) for _, v, p in choreo.verdicts],
+        "withheld": getattr(op, "withheld", None),
+        "the take saw the worker retired": choreo.saw("change-C") is worker,
+        "owed when configure() returned": owed_at_return,
+        "S1's closes when the change went on to decide": closed_at_decide,
+        "S1's first close was stop-A's": bool(s1.at_close) and s1.at_close[0][1] == "stop-A",
+    }
+    if not same_sink:
+        premises["the fence was queued behind the worker's write"] = fence_behind_write
+    return s0, s1, premises
+
+
+def _retarget_test(monkeypatch: pytest.MonkeyPatch, *, change_first: bool, same_sink: bool) -> None:
+    choreo = _Choreo(monkeypatch)
+    try:
+        _s0, s1, premises = _force_retarget(
+            monkeypatch, choreo, change_first=change_first, same_sink=same_sink
+        )
+        _lifecycle._close_owed()
+    finally:
+        choreo.release_all()
+    closes = [count for count, _ in s1.at_close]
+    assert closes == [s1.events], f"S1's closes {s1.at_close}; premises {premises}"
+    expected: dict[str, object] = {
+        "snapshot": [0],
+        "verdicts": [("fenced", True)],
+        "withheld": not change_first,
+        "the take saw the worker retired": not change_first,
+        "owed when configure() returned": [change_first],
+        "S1's closes when the change went on to decide": [0 if change_first else 1],
+        "S1's first close was stop-A's": True,
+    }
+    if not same_sink:
+        expected["the fence was queued behind the worker's write"] = [True]
+    assert premises == expected, premises
+
+
+def test_a_withheld_change_whose_retarget_reassigned_and_fenced_arms_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """SPEC-108 FR-001: the soak's order, a reassign answering ``fenced``, closes S1 once.
+
+    ``spec108_forced_retarget.py`` in process. The no-worker stop A's last take comes after it
+    retired and stopped the late worker W, so it takes S1, marks the change withheld and records W,
+    already retired, as what it saw. W can never write S1 again, so the change arms nothing and the
+    exit drain does not close S1 a second time at one count, which ``6430b618`` did.
+    """
+    _retarget_test(monkeypatch, change_first=False, same_sink=False)
+
+
+def test_a_change_that_decides_before_the_stop_on_the_retarget_path_closes_the_sink_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """SPEC-108 FR-001's control: the change decides first, is not withheld, and S1 closes once."""
+    _retarget_test(monkeypatch, change_first=True, same_sink=False)
+
+
+def test_a_withheld_change_fenced_at_once_on_the_sink_the_worker_holds_arms_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """SPEC-108 FR-001: the same-sink sub-path, with no log outside a span, closes S1 once.
+
+    ``spec108_forced_same_sink.py`` in process: the late worker is built on S1 itself, so the
+    change's retarget answers ``fenced`` at once with ``previous is S1``, and the stop's take, after
+    it retired and stopped that worker, marks the change and records the worker it saw retired.
+    """
+    _retarget_test(monkeypatch, change_first=False, same_sink=True)
+
+
+def test_a_change_that_decides_before_the_stop_on_the_same_sink_closes_it_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """SPEC-108 FR-001's control for the same-sink sub-path."""
+    _retarget_test(monkeypatch, change_first=True, same_sink=True)
+
+
+@pytest.mark.parametrize("forward", [True, False], ids=["forward", "noforward"])
+def test_a_withheld_change_that_cedes_still_arms_the_holder(
+    monkeypatch: pytest.MonkeyPatch, forward: bool
+) -> None:
+    """SPEC-108 FR-001, the cede exception on the worker branch (``cede_wrap.py``).
+
+    W is a caller's wrapper over K. A no-worker stop's first take, with no worker yet, closes W and
+    marks the change to W withheld, seeing no worker; a late worker built on K arms K and writes it;
+    the change retargets that worker from K to W, ``fenced``, and its section cedes K. The take saw
+    no worker, so the change keeps its arm, and K is closed through W after its last write. W, which
+    the stop already closed, is closed a second time in sequence at one count: the recorded cede
+    cost. On the universal withhold the change cedes K and arms nothing, so K is written after its
+    last close.
+    """
+    choreo = _Choreo(monkeypatch)
+    k = _Watched("K")
+    w = _Wrap("W", k, forward=forward)
+    stale_gate = _ParkStaleOrphan(monkeypatch, w)
+    try:
+        log_foundry.configure(service="spec108", sink=w)
+        stale = _named(lambda: log_foundry.info("stale"), "stale")
+        assert stale_gate.parked.wait(GATE_WAIT), "the stale log never reached its owed check"
+        log_foundry.configure(service="spec108", sink=k)
+        stale_gate.release.set()
+        _finish(stale)
+        choreo.hold_stop_entry()
+        choreo.record_ops(park="change-C")
+        choreo.hold_after_first_take()
+        choreo.record_retargets()
+        choreo.record_cedes()
+        stop_a = _named(lambda: log_foundry.shutdown(timeout=5.0), "stop-A")
+        choreo.arrive("stop-entry", "stop-A never reached its wait")
+        change_c = _named(lambda: log_foundry.configure(service="spec108", sink=w), "change-C")
+        choreo.arrive("published", "change-C never published its change")
+        choreo.go("stop-entry")
+        choreo.arrive("first-take", "stop-A never finished its first take")
+        _named(_traced, "span-1").join(GATE_WAIT)
+        assert k.worker_wrote.wait(GATE_WAIT), "no late worker wrote K"
+        choreo.go("published")
+        _finish(change_c)
+        choreo.go("first-take")
+        _finish(stop_a)
+        _lifecycle._close_owed()
+    finally:
+        stale_gate.release.set()
+        choreo.release_all()
+    premises = {
+        "first take saw a worker": choreo.first_take_saw,
+        "verdicts": [(v, p is k) for name, v, p in choreo.verdicts if name == "change-C"],
+        "withheld": getattr(choreo.op("change-C"), "withheld", None),
+        "withheld_saw": choreo.saw("change-C"),
+        "ceded K": any(s is k for s in choreo.ceded),
+        "K owed after the exit take": _lifecycle.owes_close(k),
+    }
+    w_counts = [count for count, _ in w.at_close]
+    assert _last_close_after_last_write(k), f"K {k.at_close} at {k.events}; premises {premises}"
+    assert len(w_counts) == 2 and w_counts[0] == w_counts[1], f"W {w.at_close}; {premises}"
+    assert premises == {
+        "first take saw a worker": [None],
+        "verdicts": [("fenced", True)],
+        "withheld": True,
+        "withheld_saw": None,
+        "ceded K": True,
+        "K owed after the exit take": False,
+    }, premises
+
+
+@pytest.mark.parametrize("forward", [True, False], ids=["forward", "noforward"])
+def test_a_withheld_no_worker_change_that_cedes_arms_the_holder(
+    monkeypatch: pytest.MonkeyPatch, forward: bool
+) -> None:
+    """SPEC-108 FR-001, the no-worker twin of the cede exception, a gap on ``6430b618``.
+
+    ``configure(sink=W)``, a log with no span resolves W and is held; ``configure(sink=K)`` returns
+    at once and the held log arms and writes W. A no-worker stop A is held at its entry; the change
+    C to W publishes and is held before its config write; A's first take closes W and marks C. A log
+    with no span arms and writes K; A returns; C, released with no worker, finds K owed and kept by
+    W's graph, so K is in ``joining``. ``6430b618`` cedes K and arms nothing, leaving K written
+    after its last close and owed by nothing; SPEC-108 arms W because its section cedes.
+    """
+    choreo = _Choreo(monkeypatch)
+    k = _Watched("K")
+    w = _Wrap("W", k, forward=forward)
+    stale_gate = _ParkStaleOrphan(monkeypatch, w)
+    try:
+        log_foundry.configure(service="spec108", sink=w)
+        stale = _named(lambda: log_foundry.info("stale"), "stale")
+        assert stale_gate.parked.wait(GATE_WAIT), "the stale log never reached its owed check"
+        log_foundry.configure(service="spec108", sink=k)
+        stale_gate.release.set()
+        _finish(stale)
+        choreo.hold_stop_entry()
+        choreo.record_ops(park="change-C")
+        choreo.hold_after_first_take()
+        choreo.record_cedes()
+        stop_a = _named(lambda: log_foundry.shutdown(timeout=5.0), "stop-A")
+        choreo.arrive("stop-entry", "stop-A never reached its wait")
+        change_c = _named(lambda: log_foundry.configure(service="spec108", sink=w), "change-C")
+        choreo.arrive("published", "change-C never published its change")
+        choreo.go("stop-entry")
+        choreo.arrive("first-take", "stop-A never finished its first take")
+        log_foundry.info("k")
+        choreo.go("first-take")
+        _finish(stop_a)
+        no_worker = _lifecycle._state.worker_exists() is None
+        choreo.go("published")
+        _finish(change_c)
+        _lifecycle._close_owed()
+    finally:
+        stale_gate.release.set()
+        choreo.release_all()
+    premises = {
+        "no worker": no_worker,
+        "withheld": getattr(choreo.op("change-C"), "withheld", None),
+        "ceded K": any(s is k for s in choreo.ceded),
+        "K owed after the exit take": _lifecycle.owes_close(k),
+    }
+    w_counts = [count for count, _ in w.at_close]
+    assert _last_close_after_last_write(k), f"K {k.at_close} at {k.events}; premises {premises}"
+    assert len(w_counts) == 2 and w_counts[0] == w_counts[1], f"W {w.at_close}; {premises}"
+    assert premises == {
+        "no worker": True,
+        "withheld": True,
+        "ceded K": True,
+        "K owed after the exit take": False,
+    }, premises
+
+
+@pytest.mark.parametrize("verdict", ["declined", "fenced"])
+def test_a_withheld_change_whose_take_saw_the_worker_retired_arms_when_it_cedes(
+    monkeypatch: pytest.MonkeyPatch, verdict: str
+) -> None:
+    """SPEC-108 FR-001, the ``joins or`` term (the execution review's ``p_joins.py``).
+
+    K is configured and a log with no span resolves it and is held before its arm; the worker is
+    built on P. The change to R, a caller's wrapper over K, is held inside ``Worker.retarget``,
+    before it for ``declined`` and after it for ``fenced``. A log with no span writes R and arms
+    it; a ``shutdown(timeout=0.5)`` B gives up waiting for the change, retires and stops the worker,
+    and its take, once the drain thread has ended, takes P and R and marks the change, seeing the
+    worker retired. The held log arms K and writes it. The change, released, finds K kept and owed,
+    so ``joins = [K]``: it arms R though the key alone would withhold it, and K is closed after its
+    last write. ``6430b618``'s ``declined`` change cedes K and arms nothing, and without the
+    ``joins or`` term so does the ``fenced`` one. R is closed twice in sequence at one count, the
+    recorded cede cost.
+    """
+    choreo = _Choreo(monkeypatch)
+    k, p = _Watched("K"), _Watched("P")
+    r = _Wrap("R", k, forward=True)
+    stale_gate = _ParkStaleOrphan(monkeypatch, k, thread="stale-L")
+    real_close_owed = _lifecycle._close_owed
+
+    def close_owed(op: Any = None, *, bystander_wait: bool = True) -> Any:
+        if threading.current_thread().name == "stop-B":
+            worker = _lifecycle._state.worker_exists()
+            if worker is not None:
+                worker._thread.join(GATE_WAIT)
+        return real_close_owed(op, bystander_wait=bystander_wait)
+
+    try:
+        log_foundry.configure(service="spec108", sink=k)
+        stale = _named(lambda: log_foundry.info("stale"), "stale-L")
+        assert stale_gate.parked.wait(GATE_WAIT), "the stale log never reached its owed check"
+        log_foundry.configure(service="spec108", sink=p)
+        _named(_traced, "span-1").join(GATE_WAIT)
+        assert p.worker_wrote.wait(GATE_WAIT), "the worker never wrote P"
+        choreo.record_ops()
+        if verdict == "declined":
+            choreo.record_retargets(park_before="change-C")
+        else:
+            choreo.record_retargets(park_after="change-C")
+        monkeypatch.setattr(_lifecycle, "_close_owed", close_owed)
+        change_c = _named(lambda: log_foundry.configure(service="spec108", sink=r), "change-C")
+        choreo.arrive("in-retarget", "change-C was never held in its retarget")
+        _named(lambda: log_foundry.info("orphan"), "orphan-O").join(GATE_WAIT)
+        owed_r = _lifecycle.owes_close(r)
+        stop_b = _named(lambda: log_foundry.shutdown(timeout=0.5), "stop-B")
+        _finish(stop_b)
+        closed_r = list(r.at_close)
+        stale_gate.release.set()
+        _finish(stale)
+        owed_k = _lifecycle.owes_close(k)
+        choreo.go("in-retarget")
+        _finish(change_c)
+        log_foundry.shutdown(timeout=5.0)
+        _lifecycle._close_owed()
+    finally:
+        stale_gate.release.set()
+        choreo.release_all()
+    worker = _lifecycle._state.worker_exists()
+    premises = {
+        "R owed before B": owed_r,
+        "B closed R": len(closed_r) == 1,
+        "K owed before the change decided": owed_k,
+        "verdicts": [v for name, v, _ in choreo.verdicts if name == "change-C"],
+        "withheld": getattr(choreo.op("change-C"), "withheld", None),
+        "the take saw the worker retired": choreo.saw("change-C") is worker,
+    }
+    r_counts = [count for count, _ in r.at_close]
+    assert _last_close_after_last_write(k), f"K {k.at_close} at {k.events}; premises {premises}"
+    assert not _lifecycle.owes_close(k), f"K is still owed; premises {premises}"
+    assert len(r_counts) == 2 and r_counts[0] == r_counts[1], f"R {r.at_close}; {premises}"
+    assert premises == {
+        "R owed before B": True,
+        "B closed R": True,
+        "K owed before the change decided": True,
+        "verdicts": [verdict],
+        "withheld": True,
+        "the take saw the worker retired": True,
+    }, premises
+
+
+def test_a_log_with_no_span_after_a_withheld_change_arms_the_sink_it_writes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """SPEC-108 FR-002: an orphan log after a withheld change arms S1 on its owed miss.
+
+    The retarget order of the first FR-001 test leaves S1 closed once and owed by nothing when the
+    change returns. A level call made outside any span then writes S1, which arms it, so the exit
+    drain closes it again after that write.
+    """
+    choreo = _Choreo(monkeypatch)
+    try:
+        _s0, s1, premises = _force_retarget(
+            monkeypatch, choreo, change_first=False, same_sink=False
+        )
+        log_foundry.info("after")
+        owed_after_the_log = _lifecycle.owes_close(s1)
+        _lifecycle._close_owed()
+    finally:
+        choreo.release_all()
+    closes = [count for count, _ in s1.at_close]
+    assert len(closes) == 2 and closes[-1] == s1.events and closes[0] < closes[1], (
+        f"S1's closes {s1.at_close} at {s1.events}; premises {premises}"
+    )
+    assert owed_after_the_log, f"the log did not arm S1; premises {premises}"
+    assert premises["owed when configure() returned"] == [False], premises
+    assert premises["withheld"] is True, premises
+
+
+def test_a_traced_call_after_a_withheld_no_worker_change_builds_a_worker_that_arms_the_sink(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """SPEC-108 FR-002: on the no-worker withheld order, a traced call builds the first worker.
+
+    The no-worker order of ``test_a_no_worker_swap_does_not_arm_a_sink_a_concurrent_shutdown_closed_since_the_write``,
+    copied here so that test's body is unchanged: S is withheld, closed once by the first
+    ``shutdown()`` and not armed by the change, and no worker exists. A traced call then builds the
+    process's first worker on S, which arms S at its build and writes it, so the next
+    ``shutdown()`` closes S after that write. (The worker case cannot arise: after a ``shutdown()``
+    the process's one worker stays retired, and a traced call writes nothing.)
+    """
+    a, s = _Watched("A"), _Watched("S")
+    log_foundry.configure(service="spec108", sink=a)
+    log_foundry.info("a")
+    stale_gate = _ParkStaleOrphan(monkeypatch, a)
+    gate = _ParkAtSwapEntry(monkeypatch, s)
+    try:
+        stale = _named(lambda: log_foundry.info("late"), "stale")
+        assert stale_gate.parked.wait(GATE_WAIT), "the stale orphan log reached its owed check"
+        changer = _start(lambda: log_foundry.configure(service="spec108", sink=s))
+        assert gate.parked.wait(GATE_WAIT), "the change reached the window after its config write"
+        log_foundry.info("s")
+        log_foundry.shutdown(timeout=0.5)
+        stale_gate.release.set()
+        _finish(stale)
+        gate.release.set()
+        _finish(changer)
+        owed_at_return = _lifecycle.owes_close(s)
+        no_worker = _lifecycle._state.worker_exists() is None
+        _traced()
+        owed_once_built = _lifecycle.owes_close(s)
+        log_foundry.shutdown(timeout=5.0)
+        _lifecycle._close_owed()
+    finally:
+        stale_gate.release.set()
+        gate.release.set()
+    premises = {
+        "owed when configure() returned": owed_at_return,
+        "no worker before the traced call": no_worker,
+        "owed once the worker was built": owed_once_built,
+        "the worker wrote S": s.worker_wrote.is_set(),
+    }
+    closes = [count for count, _ in s.at_close]
+    assert closes == [1, s.events] and s.events > 1, f"S's closes {s.at_close}; premises {premises}"
+    assert premises == {
+        "owed when configure() returned": False,
+        "no worker before the traced call": True,
+        "owed once the worker was built": True,
+        "the worker wrote S": True,
+    }, premises
+
+
+def _withheld_reassign_after_first_take(
+    monkeypatch: pytest.MonkeyPatch,
+    choreo: _Choreo,
+    s0: _Watched,
+    s1: Sink,
+    *,
+    sequential: bool = False,
+    stale_root: _Watched | None = None,
+    stop_timeout: float = 5.0,
+    on_stop_return: threading.Event | None = None,
+) -> tuple[threading.Thread, dict[str, object]]:
+    """The late-worker order: a worker built after a no-worker stop's first take is retargeted to S1.
+
+    ``probe_built_after_first_take.py`` (default) or ``probe_sequential.py`` (``sequential``):
+    S1 is written and owed while the config names S0; a no-worker stop A is held at its entry; the
+    change C to S1 publishes and is held; A's first take, with no worker, takes S1, marks C and
+    closes S1, and A is held after it; a traced call builds a late worker W on S0; C is released
+    and retargets W to S1, ``fenced``. With ``stale_root`` (the sweep's rows 3a and 3c), that sink
+    is configured first and a log with no span on ``stale-K`` resolves it and is held, then
+    released once C has returned, so it is owed as a root beneath S1. A stays held after its first
+    take; the caller releases it with ``choreo.go("first-take")``.
+
+    Returns:
+      A's thread and the premises recorded.
+    """
+    if stale_root is not None:
+        log_foundry.configure(service="spec108", sink=stale_root)
+        root_gate = _ParkStaleOrphan(monkeypatch, stale_root, thread="stale-K")
+        root_log = _named(lambda: log_foundry.info("root"), "stale-K")
+        assert root_gate.parked.wait(GATE_WAIT), "the log on the stale root never parked"
+    log_foundry.configure(service="spec108", sink=s1)
+    if sequential:
+        log_foundry.info("s1")
+    else:
+        stale_gate = _ParkStaleOrphan(monkeypatch, s1)
+        stale = _named(lambda: log_foundry.info("stale"), "stale")
+        assert stale_gate.parked.wait(GATE_WAIT), "the stale log never reached its owed check"
+    choreo.hold_stop_entry()
+    choreo.record_ops(park="change-C")
+    choreo.hold_after_first_take()
+    choreo.record_retargets()
+
+    def stop() -> None:
+        log_foundry.shutdown(timeout=stop_timeout)
+        if on_stop_return is not None:
+            on_stop_return.set()
+
+    if sequential:
+        stop_a = _named(stop, "stop-A")
+        choreo.arrive("stop-entry", "stop-A never reached its wait")
+        log_foundry.configure(service="spec108", sink=s0)
+    else:
+        log_foundry.configure(service="spec108", sink=s0)
+        stale_gate.release.set()
+        _finish(stale)
+        stop_a = _named(stop, "stop-A")
+        choreo.arrive("stop-entry", "stop-A never reached its wait")
+    owed_before = _lifecycle.owes_close(s1)
+    change_c = _named(lambda: log_foundry.configure(service="spec108", sink=s1), "change-C")
+    choreo.arrive("published", "change-C never published its change")
+    choreo.go("stop-entry")
+    choreo.arrive("first-take", "stop-A never finished its first take")
+    closed_at_first_take = list(s1.at_close)
+    _named(_traced, "span-1").join(GATE_WAIT)
+    assert s0.worker_wrote.wait(GATE_WAIT), "no worker built after the first take wrote S0"
+    choreo.go("published")
+    _finish(change_c)
+    owed_at_return = _lifecycle.owes_close(s1)
+    if stale_root is not None:
+        root_gate.release.set()
+        _finish(root_log)
+    premises: dict[str, object] = {
+        "S1 owed before A": owed_before,
+        "the first take saw a worker": choreo.first_take_saw,
+        "the first take closed S1": len(closed_at_first_take) == 1,
+        "verdicts": [(v, p is s0) for name, v, p in choreo.verdicts if name == "change-C"],
+        "withheld": getattr(choreo.op("change-C"), "withheld", None),
+        "withheld_saw": choreo.saw("change-C"),
+        "S1 owed when configure() returned": owed_at_return,
+    }
+    if stale_root is not None:
+        premises["the stale root owed"] = _lifecycle.owes_close(stale_root)
+    return stop_a, premises
+
+
+_LATE_WORKER_PREMISES: dict[str, object] = {
+    "S1 owed before A": True,
+    "the first take saw a worker": [None],
+    "the first take closed S1": True,
+    "verdicts": [("fenced", True)],
+    "withheld": True,
+    "withheld_saw": None,
+    "S1 owed when configure() returned": True,
+}
+
+
+@pytest.mark.parametrize("sequential", [False, True], ids=["built-after-the-take", "sequential"])
+def test_a_worker_built_after_a_no_worker_stops_first_take_keeps_the_changes_arm(
+    monkeypatch: pytest.MonkeyPatch, sequential: bool
+) -> None:
+    """SPEC-108 FR-002: the late worker writes S1 after its close, and S1 is closed after it.
+
+    ``probe_built_after_first_take.py`` and ``probe_sequential.py``: the marking take ran before
+    any worker existed, so it saw no worker and the change keeps its arm; the late worker then
+    writes S1, and the stop's final take closes S1 after that write. On the universal withhold the
+    change arms nothing, and S1 is written after its last close and owed by nothing.
+    """
+    choreo = _Choreo(monkeypatch)
+    s0, s1 = _Watched("S0"), _Watched("S1")
+    try:
+        stop_a, premises = _withheld_reassign_after_first_take(
+            monkeypatch, choreo, s0, s1, sequential=sequential
+        )
+        _named(_traced, "span-2").join(GATE_WAIT)
+        assert s1.worker_wrote.wait(GATE_WAIT), "the late worker never wrote S1"
+        choreo.go("first-take")
+        _finish(stop_a)
+        _lifecycle._close_owed()
+    finally:
+        choreo.release_all()
+    owed = _lifecycle.owes_close(s1)
+    assert _last_close_after_last_write(s1), f"S1 {s1.at_close} at {s1.events}; premises {premises}"
+    assert not owed, f"S1 is still owed; premises {premises}"
+    assert premises == _LATE_WORKER_PREMISES, premises
+
+
+@pytest.mark.parametrize("row", ["3a", "3c"])
+def test_no_close_of_a_sink_beneath_a_withheld_changes_sink_overlaps_the_workers_write(
+    monkeypatch: pytest.MonkeyPatch, row: str
+) -> None:
+    """SPEC-108 FR-002's second angle: the sweep's rows 3a and 3c find the worker's sink owed.
+
+    ``r3/rows.py``: the late-worker order, with B, a caller's wrapper over K that does not forward
+    its close (so K is closed only by the library), as the installed sink, and K owed as a root
+    beneath it, armed after the change returned by a log with no span that resolved K earlier. The
+    worker is held before its next batch. Row 3a: a second change to Y runs its stale loop. Row 3c:
+    the stop's wait has run out, so its stop of the held worker expires and its final take runs
+    while the worker's thread is alive. The worker is then released and writes B, and through it K.
+    In row 3c the test waits for that thread to end before the next ``shutdown()``: while it lives,
+    a take passes K over as beneath a sink the thread may be inside, by design, so K's close after
+    its last write is owed to the first take after the thread has ended.
+    B is owed (the marking take saw no worker), so both the stale loop's ``in_use`` and the
+    closer's pass-over count it and leave K owed: no close of K overlaps that write. On the
+    universal withhold B is owed by nothing, and K is closed under the worker's write.
+    """
+    choreo = _Choreo(monkeypatch)
+    s0, k = _Watched("S0"), _Watched("K")
+    b = _Wrap("B", k, forward=False)
+    progress = threading.Event()
+    try:
+        stop_a, premises = _withheld_reassign_after_first_take(
+            monkeypatch,
+            choreo,
+            s0,
+            b,
+            stale_root=k,
+            stop_timeout=1.0 if row == "3c" else 5.0,
+            on_stop_return=progress,
+        )
+        k.hold_close = True
+        k.progress = progress
+        armed = choreo.hold_worker_before_batch()
+        armed["on"] = True
+        _named(_traced, "span-2").join(GATE_WAIT)
+        choreo.arrive("worker-before-batch", "the worker never reached its next batch")
+        premises["B owed with the worker held"] = _lifecycle.owes_close(b)
+        if row == "3a":
+            change_c2 = _named(
+                lambda: log_foundry.configure(service="spec108", sink=_Watched("Y")), "change-C2"
+            )
+            premises["K's close entered while the worker was held"] = k.close_entered.wait(
+                NEGATIVE_WAIT
+            )
+            choreo.go("worker-before-batch")
+            _finish(change_c2)
+            k.hold_close = False
+            choreo.go("first-take")
+            _finish(stop_a)
+        else:
+            choreo.go("first-take")
+            assert progress.wait(GATE_WAIT * 2), "neither K's close nor stop-A's return happened"
+            premises["K's close entered while the worker was held"] = k.close_entered.is_set()
+            choreo.go("worker-before-batch")
+            _finish(stop_a)
+            k.hold_close = False
+            worker = _lifecycle._state.worker_exists()
+            assert worker is not None
+            worker._thread.join(GATE_WAIT)
+            assert not worker._thread.is_alive(), "the released worker's thread never ended"
+        log_foundry.shutdown(timeout=5.0)
+        _lifecycle._close_owed()
+    finally:
+        k.hold_close = False
+        choreo.release_all()
+    assert not k.overlaps and _last_close_after_last_write(k), (
+        f"K {k.at_close} at {k.events}, overlaps {k.overlaps}; premises {premises}"
+    )
+    expected = dict(_LATE_WORKER_PREMISES)
+    expected["the stale root owed"] = True
+    expected["B owed with the worker held"] = True
+    expected["K's close entered while the worker was held"] = False
+    assert premises == expected, premises
+
+
+def test_the_last_marking_take_decides_what_a_withheld_change_saw(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """SPEC-108 FR-001: each marking take overwrites ``withheld_saw``, so the last one decides.
+
+    The frame-2 diff review's ``lastmark.py``. S1 is written and owed while the config names S0; a
+    no-worker stop A is held at its entry; the change C to S1 publishes and is held; A's first
+    take, with no worker, takes S1, marks C and records no worker, and closes S1 at 1. C writes its
+    config and is held at its swap's entry; a traced call builds the process's worker on S1, which
+    arms S1 at its build and writes it. C's retarget answers ``fenced`` at once (same sink) and C
+    is held before its decision. A's final pass, once it has retired and stopped that worker, takes
+    S1 again, marks C again and records the retired worker, and closes S1 at 2. C decides last.
+
+    The last mark saw the worker retired, so C arms nothing and S1 is closed once at each count.
+    Under a first-mark-wins key the first take's "no worker" would stand, C would keep its arm,
+    and the exit would close S1 a second time at 2, as ``0e96628a`` does with no key at all.
+    """
+    choreo = _Choreo(monkeypatch)
+    s0, s1 = _Watched("S0"), _Watched("S1")
+    stale_gate = _ParkStaleOrphan(monkeypatch, s1)
+    swap_gate: _ParkAtSwapEntry | None = None
+    closes_at_decide: list[int] = []
+    verdicts: list[tuple[str, bool]] = []
+    real_retarget = Worker.retarget
+
+    def retarget(self_: Worker, new_sink: Any, deadline: float | None = None) -> Any:
+        outcome = real_retarget(self_, new_sink, deadline)
+        if threading.current_thread().name == "change-C":
+            verdicts.append((outcome.verdict, outcome.previous is new_sink))
+            choreo.park("decide")
+            closes_at_decide.append(len(s1.at_close))
+        return outcome
+
+    try:
+        log_foundry.configure(service="spec108", sink=s1)
+        stale = _named(lambda: log_foundry.info("stale"), "stale")
+        assert stale_gate.parked.wait(GATE_WAIT), "the stale log never reached its owed check"
+        log_foundry.configure(service="spec108", sink=s0)
+        stale_gate.release.set()
+        _finish(stale)
+        choreo.hold_stop_entry()
+        choreo.record_ops(park="change-C")
+        choreo.hold_after_first_take()
+        monkeypatch.setattr(Worker, "retarget", retarget)
+        swap_gate = _ParkAtSwapEntry(monkeypatch, s1)
+        stop_a = _named(lambda: log_foundry.shutdown(timeout=5.0), "stop-A")
+        choreo.arrive("stop-entry", "stop-A never reached its wait")
+        change_c = _named(lambda: log_foundry.configure(service="spec108", sink=s1), "change-C")
+        choreo.arrive("published", "change-C never published its change")
+        choreo.go("stop-entry")
+        choreo.arrive("first-take", "stop-A never finished its first take")
+        closed_by_first_take = list(s1.at_close)
+        choreo.go("published")
+        assert swap_gate.parked.wait(GATE_WAIT), "change-C never reached its swap"
+        _named(_traced, "span-1").join(GATE_WAIT)
+        assert s1.worker_wrote.wait(GATE_WAIT), "no worker built during stop-A wrote S1"
+        owed_once_built = _lifecycle.owes_close(s1)
+        swap_gate.release.set()
+        choreo.arrive("decide", "change-C's retarget never returned")
+        choreo.go("first-take")
+        _finish(stop_a)
+        choreo.go("decide")
+        _finish(change_c)
+        owed_at_return = _lifecycle.owes_close(s1)
+        log_foundry.shutdown(timeout=5.0)
+        _lifecycle._close_owed()
+    finally:
+        stale_gate.release.set()
+        if swap_gate is not None:
+            swap_gate.release.set()
+        choreo.release_all()
+    worker = _lifecycle._state.worker_exists()
+    premises = {
+        "the first take saw a worker": choreo.first_take_saw,
+        "the first take closed S1": [count for count, _ in closed_by_first_take],
+        "S1 owed once the worker was built": owed_once_built,
+        "verdicts": verdicts,
+        "S1's closes when the change went on to decide": closes_at_decide,
+        "withheld": getattr(choreo.op("change-C"), "withheld", None),
+        "the last mark saw the worker retired": choreo.saw("change-C") is worker,
+        "S1 owed when configure() returned": owed_at_return,
+    }
+    closes = [count for count, _ in s1.at_close]
+    assert closes == [1, s1.events] and s1.events > 1, (
+        f"S1's closes {s1.at_close} at {s1.events}; premises {premises}"
+    )
+    assert premises == {
+        "the first take saw a worker": [None],
+        "the first take closed S1": [1],
+        "S1 owed once the worker was built": True,
+        "verdicts": [("fenced", True)],
+        "S1's closes when the change went on to decide": [2],
+        "withheld": True,
+        "the last mark saw the worker retired": True,
+        "S1 owed when configure() returned": False,
+    }, premises
+
+
+CHILD = pathlib.Path(__file__).with_name("_spec108_fork_child.py")
+"""SPEC-108 FR-002's forked-child order, run in a fresh interpreter so its child exits normally."""
+
+
+def test_a_stop_continuing_in_a_forked_child_keeps_the_changes_arm(tmp_path: pathlib.Path) -> None:
+    """SPEC-108 FR-002: a take that saw the worker unretired, in a forked child, keeps the arm.
+
+    The execution review's ``p_fork.py``, through ``tests/_spec108_fork_child.py``: a no-worker
+    ``shutdown()`` A forks after a late worker W was built; in the child, where ``_stops_running``
+    is empty, A's first take does not decline, takes S1 while W is unretired and marks the change to
+    S1, which then reassigns W, and W writes S1. The take saw W unretired, so ``withheld_saw`` is
+    ``None`` and the change keeps its arm: the child's exit drain closes S1 after W's write. A key
+    on the worker's mere existence drops the arm there, and S1 is written after its last close.
+    The child runs with ``PYTHONPATH`` set to the tree this process imported, so a watch against
+    another tree runs that tree in the child too.
+    """
+    result = tmp_path / "fork-result.json"
+    tree = str(pathlib.Path(log_foundry.__file__).resolve().parents[1])
+    env = {**os.environ, "PYTHONPATH": tree}
+    completed = subprocess.run(  # noqa: S603
+        [sys.executable, str(CHILD), str(result)],
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+        env=env,
+    )
+    assert result.exists(), f"the child wrote no result: {completed.stdout} {completed.stderr}"
+    report = json.loads(result.read_text(encoding="utf-8"))
+    closes, writes = report["S1 closes"], report["S1 writes"]
+    assert closes[-1:] == [writes] and not report["S1 owed"], report
+    assert report["file"].startswith(tree), report
+    assert report["premises"] == {
+        "verdicts": ["fenced"],
+        "withheld": True,
+        "the take saw the worker unretired": [True],
+        "withheld_saw is None": True,
+        "the worker wrote S1": True,
+    }, report

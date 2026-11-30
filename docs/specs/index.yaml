@@ -719,6 +719,12 @@ specs:
     spec_status: "Completed"
     depends_on: ["SPEC-010", "SPEC-032", "SPEC-076"]
     path: "docs/specs/SPEC-107-rabbitmq-leaves-an-injected-connection-open.md"
+  - id: "SPEC-108"
+    title: "A Sink Change a Shutdown Withheld Arms Nothing Where the Shutdown Saw Its Worker Retired"
+    description: "Stops a configure(sink=...) that a concurrent shutdown() overtook from arming the sink that shutdown() already closed, when the shutdown's take saw the worker the change retargets already retired or the retarget declined, unless the same section cedes a kept sink into that sink's graph, so the sink a caller installs in the order the nightly soak met is closed once, after its last write, rather than a second time at the same write count."
+    spec_status: "Completed"
+    depends_on: ["SPEC-097", "SPEC-099"]
+    path: "docs/specs/SPEC-108-a-withheld-sink-change-arms-nothing.md"
   - id: "SPEC-109"
     title: "A Small Timing Overrun in the Nightly Soak Is a Known Shape Under a Nightly Ceiling, and the 1.0 s Bound Is Unchanged"
     description: "Lets a nightly soak item whose only gating failure is a call given no timeout returning at most half a second past the model test's one-second bound end as a known shape filed under the open timing item of architecture.md section 12, counted against a nightly ceiling of 2, so that an isolated starved call no longer stops the PR queue while a surge of them, a larger overrun or an overrun of a call with a timeout still does, and leaves the 1.0 s bound itself unchanged everywhere."

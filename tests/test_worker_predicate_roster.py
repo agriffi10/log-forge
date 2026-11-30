@@ -913,6 +913,17 @@ ROSTER: dict[tuple[str, str, int], tuple[str, str]] = {
             "pass asks no bystanders and so waits for nothing a second time."
         ),
     ),
+    ("_close_owed", "worker if _state.live_worker() is None else None", 0): (
+        LIVENESS,
+        (
+            "the key a marking take records beside `withheld` (SPEC-108 FR-001): the worker this "
+            "section read, only when it has already retired, else `None`. The take itself still "
+            "decides by `held`; liveness here only records whether the worker the change "
+            "retargets can write again. A retired worker was claimed in the same section that "
+            "retired it, so it cannot write the taken sink; an unretired one, as in a forked child "
+            "continuing a stop, may, so its change keeps its arm."
+        ),
+    ),
     ("_CloseRegistry._enter", "self._in_flight.get(id(sink))", 0): (
         MOMENT,
         (
@@ -1009,23 +1020,30 @@ ROSTER: dict[tuple[str, str, int], tuple[str, str]] = {
             "the oracle is the five module and runtime locks."
         ),
     ),
-    ("_swap_sink", "not op.withheld", 0): (
+    ("_swap_sink", "not op.withheld or joining", 0): (
         MOMENT,
         (
             "matched by the `held` sentinel inside `withheld`, and kept because over-matching "
             "demands a classification: it asks no worker anything. It is the record's question "
             "of the moment - has a stop's `_close_owed` take taken the sink this change installs "
             "since the config named it (SPEC-097 FR-001) - and, if so, the no-worker branch does "
-            "not arm that sink again."
+            "not arm that sink again, unless its section cedes a kept sink into that sink's graph, "
+            "whose close then rests on the holder being owed (SPEC-108 FR-001)."
         ),
     ),
-    ("_swap_sink", "not (op.withheld and outcome.verdict == 'declined')", 0): (
+    (
+        "_swap_sink",
+        "joins or not (op.withheld and (outcome.verdict == 'declined' or op.withheld_saw is worker))",
+        0,
+    ): (
         MOMENT,
         (
             "the same `withheld` question after a retarget, read with the verdict the worker "
-            "returned as a value: only a `declined` swap a stop overtook skips its arm (SPEC-097 "
-            "FR-001). On `fenced` and `unfenced` the arm stays, since it is the only one the "
-            "worker's new sink gets."
+            "returned as a value and the key the marking take recorded: a withheld change arms "
+            "nothing when its retarget declined or when that take saw the worker it retargets "
+            "already retired, which cannot write the sink again, and arms when its section cedes "
+            "(SPEC-108 FR-001). A take that saw no worker, or saw it unretired, keeps the arm, "
+            "since that worker may still write the sink."
         ),
     ),
     ("_swap_sink", "worker is None", 0): (

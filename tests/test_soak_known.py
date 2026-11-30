@@ -4,8 +4,8 @@ The late-write predicate's corpus isolates one clause per row in its first five 
 no put-back, so each clause's mutant reddens its own row and no other. Its last five each carry a
 ``PutBack`` (SPEC-110) and are named by the mutant that reddens them; removing the row's refusal
 after a trailing put-back reddens two of them. ``test_no_known_row_explains_shape_a`` holds the
-live ``KNOWN`` to never reading Shape A's record, or the forced ``fenced`` record, as known; the
-forced record is a fixed copy of a measurement, and
+live ``KNOWN`` to never reading a record of Shape A as known. The forced ``fenced`` record is a
+fixed copy of what the library records since SPEC-108, one close, and
 :func:`test_the_forced_fenced_choreography_records_the_fixed_record` re-records it from the live
 choreography so the copy cannot go stale unseen. The write-site roster holds the one fact about
 the library the late-write predicate rests on, and
@@ -685,33 +685,43 @@ def _swap_predicate(events: Sequence[SinkEvent], closes: Closes) -> bool:
     return found
 
 
-FENCED_LEAD = (
+OLD_FENCED_LEAD = (
     "A `fenced` retarget whose stop's wait ran out re-arms the sink the stop closed, so it is "
     "closed a second time at the same write count"
 )
+"""The lead of the ``fenced`` item before SPEC-108 narrowed it, which no longer stands open."""
+
+FENCED_LEAD = (
+    "A sink change a shutdown withheld still arms the sink it installs where the marking take "
+    "did not see the worker retired or its section cedes a kept sink, so that sink can be closed "
+    "a second time at the same write count"
+)
+"""The narrowed item's lead (SPEC-108): its residual and its cede cost record Shape A's shape."""
+
 PLANTED = Known("fenced-rearm", FENCED_LEAD, "repeat", _swap_predicate)
-"""The row a clearing pull request could add for the open ``fenced`` item, which must be refused."""
+"""The row a clearing pull request could add for the narrowed item, which must be refused."""
 
 
 _SHAPE_A_RECORDS: dict[str, tuple[list[SinkEvent], str]] = {
     "shape-a": (SHAPE_A, "CloseBroken:repeat@1"),
-    "fenced": (FENCED, "CloseBroken:repeat@1"),
     "third-consequence": (THIRD_CONSEQUENCE, "CloseBroken:repeat@2"),
     "third-forced": (THIRD_FORCED, "CloseBroken:repeat@2"),
 }
 """Every record of Shape A the guard reads, with the one signature each must carry.
 
 The two third-consequence records are Shape A after a take the library put back (SPEC-110): a
-row keyed on the put-back, which neither of the first two carries, would otherwise explain them
-with every test green.
+row keyed on the put-back, which Shape A's own record does not carry, would otherwise explain them
+with every test green. The forced ``fenced`` record is not here since SPEC-108: it is one close,
+not a repeat, so it is no record of Shape A.
 """
 
 
 def _shape_a_explainers(known: Sequence[Known]) -> dict[str, list[str]]:
     """Returns, for each record of Shape A, the rows that explain it.
 
-    The records are :data:`_SHAPE_A_RECORDS`: Shape A's, the forced ``fenced`` one, and the
-    third consequence, constructed and as the forced run records it.
+    The records are :data:`_SHAPE_A_RECORDS`: Shape A's, and the third consequence, constructed
+    and as the forced run records it. The forced ``fenced`` record left them with SPEC-108, since
+    it is one close, not a repeat.
 
     Args:
       known: The rows to read against.
@@ -734,12 +744,12 @@ def _shape_a_explainers(known: Sequence[Known]) -> dict[str, list[str]]:
 
 
 def test_no_known_row_explains_shape_a() -> None:
-    """FR-002: no live ``KNOWN`` row reads Shape A's record, or the forced ``fenced`` one, as known.
+    """FR-002: no live ``KNOWN`` row reads Shape A's record as known.
 
-    The open ``fenced`` item's record is Shape A's exactly, and a regression of the swap item
-    SPEC-097 closed records the same, so a row for either would read the regression as known.
-    SPEC-110 adds Shape A after a put-back take, constructed and forced, which a row keyed on the
-    put-back could explain without touching the first two.
+    The narrowed open item's records are Shape A's exactly, and a regression of the swap item
+    SPEC-097 closed, or of SPEC-108, records the same, so a row for either would read the
+    regression as known. SPEC-110 adds Shape A after a put-back take, constructed and forced,
+    which a row keyed on the put-back could explain without touching Shape A's own record.
     """
     found = _shape_a_explainers(soak_known.KNOWN)
     assert found == {name: [] for name in _SHAPE_A_RECORDS}, (
@@ -751,13 +761,15 @@ def test_a_planted_fenced_row_is_refused_though_its_item_is_open() -> None:
     """FR-002: the row a clearing pull request could add passes the open-item check, and is caught.
 
     That is why ``test_no_known_row_explains_shape_a`` exists: the open-item check alone would
-    admit it, since the ``fenced`` item is open.
+    admit it, since the narrowed item is open. The ``fenced`` lead SPEC-108 narrowed is no longer
+    an open lead.
     """
-    assert PLANTED.item in open_item_leads()
+    leads = open_item_leads()
+    assert OLD_FENCED_LEAD not in leads
+    assert PLANTED.item in leads
     planted = (*FIXTURE, PLANTED)
     assert _shape_a_explainers(planted) == {
         "shape-a": ["fenced-rearm"],
-        "fenced": ["fenced-rearm"],
         "third-consequence": [],
         "third-forced": ["fenced-rearm"],
     }
@@ -787,14 +799,13 @@ PUT_BACK_REPEAT = Known("put-back-repeat", FENCED_LEAD, "repeat", _put_back_repe
 def test_a_planted_put_back_row_is_refused_though_its_item_is_open() -> None:
     """SPEC-110: a repeat row keyed on a put-back explains Shape A after one, and the guard sees it.
 
-    Neither Shape A's record nor the forced ``fenced`` one carries a put-back, so with only those
-    two the guard would read this row as harmless; the third consequence's two records name it.
+    Shape A's own record carries no put-back, so with only that record the guard would read this
+    row as harmless; the third consequence's two records name it.
     """
     assert PUT_BACK_REPEAT.item in open_item_leads()
     found = _shape_a_explainers((*FIXTURE, PUT_BACK_REPEAT))
     assert found == {
         "shape-a": [],
-        "fenced": [],
         "third-consequence": ["put-back-repeat"],
         "third-forced": ["put-back-repeat"],
     }, found
@@ -854,28 +865,33 @@ def test_the_kind_check_can_actually_fail(rows: tuple[Known, ...], says: str) ->
 def test_a_soak_record_names_who_armed_and_took_and_what_came_after() -> None:
     """FR-001: the record labels each mark and ends with what came after the last close.
 
-    Over the forced ``fenced`` record it names the orphan log's entry, its arm by
-    ``_note_orphan_emit``, the ``_close_owed`` take and the sink change's arm; over a late write it
-    ends with the write, and with ``nothing`` where nothing followed.
+    Over Shape A's record it names the orphan log's entry, its arm by ``_note_orphan_emit``, the
+    ``_close_owed`` take and the sink change's arm; the forced ``fenced`` record, since SPEC-108,
+    carries no sink change's arm. Over a late write it ends with the write, and with ``nothing``
+    where nothing followed.
     """
-    events = list(FENCED)
+    events = list(SHAPE_A)
     text = _sink_record(0, ["CloseBroken:repeat@1"], events, closes_of(events))
     for mark in (
-        "note(MainThread)",
+        "note(Thread-1 (runner))",
         "arm(writer:_note_orphan_emit)",
         "take(_close_owed)",
         "arm(change:_swap_sink)",
     ):
         assert mark in text, text
     assert text.endswith("\n  after the last close: nothing"), text
+    fenced = list(FENCED)
+    fixed = _sink_record(0, [], fenced, closes_of(fenced))
+    assert "take(_close_owed)" in fixed, fixed
+    assert "arm(change:_swap_sink)" not in fixed, fixed
     late = _sink_record(1, ["CloseBroken:late-write@1"], ORPHAN_LATE, LATE)
     assert late.endswith(f"\n  after the last close: write({T2})"), late
 
 
 def test_a_fixed_records_closes_follow_from_its_events() -> None:
-    """The fixed records' close record: one write, two closes entered and returned at count 1."""
+    """The fixed record's close record since SPEC-108: one write, one close at count 1."""
     events = list(FENCED)
-    assert closes_of(events) == Closes(1, (1, 1), (1, 1))
+    assert closes_of(events) == Closes(1, (1,), (1,))
 
 
 def _projection(events: Sequence[object]) -> list[tuple[object, ...]]:
@@ -914,7 +930,8 @@ def test_the_forced_fenced_choreography_records_the_fixed_record(
 
     ``tests/test_shutdown_mid_swap.py``'s forced ``fenced`` choreography, run under the soak's
     wrappers with B's writes and closes fed to the record as the model's recorders feed it: a
-    close's count is B's delivery calls so far. Then the exit's ``_close_owed`` closes B again.
+    close's count is B's delivery calls so far. Then the exit's ``_close_owed`` runs, and since
+    SPEC-108 it closes nothing more of B, because the withheld change armed nothing.
     """
     soak = _SoakRecord()
     _install(monkeypatch, soak)
@@ -935,9 +952,7 @@ def test_the_forced_fenced_choreography_records_the_fixed_record(
     monkeypatch.setattr(Sink, "emit", emit)
     monkeypatch.setattr(Sink, "close", close)
     assert _force_fenced(monkeypatch, a, b) == ["fenced"], "the premise: the retarget fenced"
-    deadline = time.monotonic() + 10.0
-    while b.closes == 0 and time.monotonic() < deadline:
-        time.sleep(0.01)
+    assert b.close_seen.wait(10.0), f"the stop never closed B: {b}"
     _lifecycle._close_owed()
     assert _projection(soak.events_of(b)) == _projection(FENCED), soak.events_of(b)
 

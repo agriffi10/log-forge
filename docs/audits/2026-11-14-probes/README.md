@@ -5,11 +5,11 @@ ran against this repository at `a0f44b5f` (tag `v1.2.0`), kept byte for byte as 
 that a later session can prove a finding closed by re-running the probe that found it. Each
 directory is named for its frame report.
 
-**The list below names eighty-four files that are not the audit's, and is twenty-one short.**
+**The list below names ninety files that are not the audit's, and is twenty-one short.**
 Each was added after the audit was brought in (`5cb0f449`) and names in its first lines the spec
 it was written for, or that it had none. The list was derived from `git log --diff-filter=A` per
-file; rederive it the same way when adding one. Rederived when the two `timing_bound_*` files
-were added, that method finds 105, and the 21 the list does not name are
+file; rederive it the same way when adding one. Rederived when SPEC-108's six `spec108_*.py`
+files were added, that method finds 111, and the 21 the list does not name are
 `core-pipeline/spec103_*.py` (nine), `core-pipeline/spec105_exit_slowdown.py`,
 `core-pipeline/spec104_nats_flush_overrun.py`, `spec104_nats_queued_orphan.py`,
 `spec104_nats_swap_cost.py` and `spec104_nats_twin_paths.py`, and the seven
@@ -136,6 +136,16 @@ were added, that method finds 105, and the 21 the list does not name are
   §12's open item *Two timing tests fail `test (py3.12)` on a loaded 4-CPU runner*. The probe
   imports nothing from the repository and needs Linux; the patch is three test files and applied
   cleanly at `71fb3b9c`.
+
+- `verification/spec108_forced_retarget.py`, `spec108_forced_same_sink.py`,
+  `spec108_residual_no_write.py`, `spec108_cede.py`, `spec108_joins.py` and `spec108_fork.py`,
+  written while building SPEC-108 against `6430b618`, from the investigation's and its reviews'
+  probes: the soak's order of §12's narrowed `fenced` item and its same-sink sub-path, the
+  recorded residual, the cede cost and its no-worker twin, the worker-branch cede whose take saw
+  the worker retired, with its never-closed-member form, and the forked child continuing a stop.
+  Each runs with `PYTHONPATH=<tree>/src` and exits 2 when a premise fails (checked first), 3 when
+  its watched sink is written after its last close or never closed, 1 when its installed sink is
+  closed twice at one count, and 0 otherwise.
 
 **They are evidence, not tests.** An audit wrote them quickly to answer one question each; they
 assert nothing, they print what they measured, and a reader compares that with the output recorded

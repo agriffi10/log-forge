@@ -147,8 +147,10 @@ decides with; its budget and deadline are set from what the wait for `config._si
 the swap starts, as today. The operation records the sink it installs, and the change clears that
 reference when it ends. A `_close_owed` take that takes the sink a published change installs marks
 that change **withheld**. A withheld change does not arm the sink on the no-worker branch, and after
-`Worker.retarget` it does not arm it only when the verdict is `declined`. On `fenced` and `unfenced`
-the arm stays, because it is the only arm the worker's new sink gets.
+`Worker.retarget` it does not arm it only when the verdict is `declined`. ~~On `fenced` and `unfenced`
+the arm stays, because it is the only arm the worker's new sink gets.~~ (superseded by SPEC-108
+FR-001: on `fenced` and `unfenced` the arm stays only where the marking take saw no worker or saw
+it unretired, or the section cedes a kept sink.)
 
 Three bounds, each from §12's record of this route. The mark is set only by a `_close_owed` take,
 never by a swap's stale take: a withhold keyed on any take left a sink written after its last close
