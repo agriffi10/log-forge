@@ -372,20 +372,22 @@ are safe: the calls run one after the other, whichever runs second wins both `ge
 delivery, and the wait for the first comes out of the second's own swap budget. A span finishing
 on another thread mid-swap may still land on either sink. Every sink you pass here that receives
 events is closed, by the `configure()` that replaces it, by `shutdown()` or at exit, however many
-swaps are outstanding and whatever races the call (SPEC-045), with two exceptions described
-elsewhere: a `shutdown()` or exit drain that runs out of time while the drain thread is still
-inside the sink leaves it open (*When the worker flushes*), and it is closed only if a later
-`shutdown()`, sink change or the exit finds that thread ended; and a forked child does not close
-a sink it inherited (*Forking*, under *Sinks*). A third is described nowhere else: a sink
-passed here and logged to from an `atexit` handler that runs after the library's own exit
-drain is not closed. A sink can be closed more than once: after it takes events again
-following a close, as when it is logged to after `shutdown()`; after it is passed to
-`configure()` again, whether or not it takes another event; and, in a narrow race between
-`shutdown()` and `configure(sink=…)`, a second time with nothing written between. The
-protocol's idempotent `close()` absorbs each of these. A sink that never receives an event may
-be left unclosed, so if you built one that holds something open, close it yourself. The
-guarantee is about closes, not about buffers — an event still in flight when a `configure()`
-lands can arrive at a sink whose close has already run, and nothing owes that sink another.
+swaps are outstanding and whatever races the call (SPEC-045), with three exceptions described
+elsewhere: a `shutdown()` or exit drain that runs out of time while the drain thread is still inside
+the sink leaves it open (*When the worker flushes*), and it is closed only if a later `shutdown()`,
+sink change or the exit finds that thread ended; a forked child does not close a sink it inherited
+(*Forking*, under *Sinks*); and a sink held by a wrapper of your own whose `close()` leaves it alone
+is left unclosed where the library first delivers to it after a `configure()` installing that
+wrapper has read what it holds (*Leave the member's close out of your wrapper's `close()`*, under
+*Sinks*). A fourth is described nowhere else: a sink passed here and logged to from an `atexit`
+handler that runs after the library's own exit drain is not closed. A sink can be closed more than
+once: after it takes events again following a close, as when it is logged to after `shutdown()`;
+after it is passed to `configure()` again, whether or not it takes another event; and, in a narrow
+race between `shutdown()` and `configure(sink=…)`, a second time with nothing written between. The
+protocol's idempotent `close()` absorbs each of these. A sink that never receives an event may be
+left unclosed, so if you built one that holds something open, close it yourself. The guarantee is
+about closes, not about buffers — an event still in flight when a `configure()` lands can arrive at
+a sink whose close has already run, and nothing owes that sink another.
 
 ### `@trace`
 
@@ -1304,10 +1306,10 @@ Declare it as a plain `threading.Event | None` initialised to `None` and the lib
 sink an event of its own the first time it delivers to it; leave it out and you are simply never
 offered one. The event is set when a shutdown starts. It stays set for a delivery after it, so a
 sink the library reaches after `shutdown()` with no `configure()` between backs off not at all,
-though every attempt is still made; it is cleared when `configure()` installs it again, and
-the sink is then assigned it again. A `sink_factory` that returns a sink it built before is the
-exception in 1.3.0: the `configure()` that installs the factory cannot reach a sink not yet built,
-so such a sink keeps an event a `shutdown()` set. A forked child keeps the same object, and its own
+though every attempt is still made; it is cleared when `configure()` installs it again, and the sink
+is then assigned it again. A `sink_factory` that returns a sink it built before is the exception in
+1.3.0 and 1.3.1: the `configure()` that installs the factory cannot reach a sink not yet built, so
+such a sink keeps an event a `shutdown()` set. A forked child keeps the same object, and its own
 `shutdown()` sets the child's copy. **Honour it in your retry backoff** — pass it to
 `Event.wait(timeout)` instead of calling `time.sleep`:
 
@@ -1372,8 +1374,9 @@ both delivery paths:
   forwards the member's close where the library cannot tell it is part of a sink change, so it
   cannot spare a member the new sink still holds.
 - **Leave the member's close out of your wrapper's `close()`.** The library closes a member it has
-  delivered to directly after each close of your wrapper that the library makes, and a member it
-  never delivered to directly is yours to close.
+  delivered to directly after each close of your wrapper that the library makes, except a member
+  it first delivers to directly after a `configure()` installing your wrapper has read what it
+  holds, which is left unclosed (a known gap in 1.3.1's release notes). A member it never delivered to directly is yours to close.
 
 When the library closes a wrapper that closes its member itself, the member gets a second
 `close()` from the library, after the wrapper's own, wherever the library has delivered to that
@@ -1958,7 +1961,7 @@ when assembly makes the same substitution, and nothing is counted as lost. The s
 **`SQLiteSink` and `PostgresSink` store a projected column value their driver cannot bind as its
 JSON text; `ClickHouseSink` does not yet.** One value its typed columns refuse, which only a direct
 `emit` or a `TransformSink` rewriting a top-level key can bring, costs every event in its insert
-chunk, counted in `failed` and announced. The fix is planned after 1.3.0.
+chunk, counted in `failed` and announced. The fix is planned after 1.3.1.
 
 ## Development
 
