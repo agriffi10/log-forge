@@ -45,7 +45,24 @@ GATE_WAIT = 10.0
 """Seconds a test waits for a parked thread to arrive, or to leave once released."""
 
 NOT_DECIDED = "shutdown() could not wait for a sink change in flight to take effect"
-"""The start of the ``pending`` line a shutdown writes when a swap did not decide in time."""
+"""The first clause both not-decided lines share (SPEC-111 FR-002).
+
+Its absence means neither line was written. A test asserting that one line WAS written asserts its
+full text, :data:`TODAYS_LINE` or :data:`TAKEN_FIRST_LINE`, since the prefix matches both.
+"""
+
+TODAYS_LINE = (
+    "shutdown() could not wait for a sink change in flight to take effect; the sink it "
+    "installs may be left open until the process exits"
+)
+"""The line for a swap given up on whose installed sink no take of this call took for closing."""
+
+TAKEN_FIRST_LINE = (
+    "shutdown() could not wait for a sink change in flight to take effect; it took the sink that "
+    "change installs for closing; a sink the change keeps from the one it replaces may be left "
+    "open until exit"
+)
+"""The line for a withheld swap whose take saw the worker retired, its sink no longer owed."""
 
 
 class Sink:
@@ -138,6 +155,57 @@ def _once(sink: Sink) -> bool:
     return sink.closes == 1
 
 
+def _record_published(monkeypatch: pytest.MonkeyPatch, target: object) -> list[Any]:
+    """Records each sink change's ``_Operation`` that ``open_command_swap`` publishes for ``target``."""
+    published: list[Any] = []
+    real_open = _lifecycle.open_command_swap
+
+    def recording(budget: float | None, installing: Any, change: Any) -> _lifecycle._Operation:
+        op = real_open(budget, installing, change)
+        if installing is target:
+            published.append(op)
+        return op
+
+    monkeypatch.setattr(_lifecycle, "open_command_swap", recording)
+    return published
+
+
+def _record_announce(
+    monkeypatch: pytest.MonkeyPatch, published: list[Any]
+) -> list[dict[str, object]]:
+    """Records, as each not-decided announce begins, what it reads of every unsettled swap.
+
+    SPEC-111 FR-002's premises. ``_shutdown_worker`` calls ``_announce_unsettled`` through the
+    module global, so wrapping the attribute sees every call. One row per swap in
+    ``op.unsettled``, read under ``_state._lock`` as the announce reads it: whether it is a change
+    in ``published``, its ``withheld`` mark, whether ``withheld_saw`` is the process's worker, and
+    whether the record owes the sink it installs (``None`` once the change has ended).
+    """
+    rows: list[dict[str, object]] = []
+    real = _lifecycle._announce_unsettled
+
+    def recording(op: Any) -> None:
+        with _lifecycle._state._lock:
+            worker = _lifecycle._state.worker_exists()
+            for swap in op.unsettled:
+                installing = swap.installing
+                rows.append(
+                    {
+                        "the change": any(swap is mine for mine in published),
+                        "withheld": swap.withheld,
+                        "saw the worker": swap.withheld_saw is not None
+                        and swap.withheld_saw is worker,
+                        "installing owed": None
+                        if installing is None
+                        else _lifecycle._state._closes.owes(installing),
+                    }
+                )
+        real(op)
+
+    monkeypatch.setattr(_lifecycle, "_announce_unsettled", recording)
+    return rows
+
+
 # -- 1. the wait passes ---------------------------------------------------------------------------
 
 
@@ -192,10 +260,16 @@ def test_a_shutdown_whose_wait_runs_out_still_closes_the_displaced_sink_once(
     finds A no longer owed and leaves it to the closer that took it. At ``624d817f`` it took A
     anyway and released it a second time. B, armed by that late decision, is closed exactly once,
     by the next shutdown.
+
+    SPEC-111 FR-002's not-withheld twin: no take took B, so the change is not withheld and the
+    announce writes today's line in full and not the taken-for-closing one. A condition that wrote
+    the new line for every unsettled swap fails here on today's line.
     """
     monkeypatch.setattr(_lifecycle, "DEFAULT_CLOSER_GRACE", 0.3)
     a, b = Sink("A"), Sink("B")
     _worker_on(a)
+    published = _record_published(monkeypatch, b)
+    announced = _record_announce(monkeypatch, published)
     gate = _ParkAfterRetarget(monkeypatch, b)
     swap = _start(lambda: log_foundry.configure(sink=b))
     assert gate.parked.wait(GATE_WAIT), "the swap reached its window"
@@ -211,7 +285,9 @@ def test_a_shutdown_whose_wait_runs_out_still_closes_the_displaced_sink_once(
     assert _once(a), f"A was not closed exactly once: {a}"
     assert still_parked, "the premise: the shutdown returned while the swap was still parked"
     assert 0.25 <= elapsed < 2.5, f"the wait spent {elapsed:.2f}s, not about the 0.3 s grace"
-    assert NOT_DECIDED in err, err
+    assert TODAYS_LINE in err, err
+    assert TAKEN_FIRST_LINE not in err, err
+    assert [row["withheld"] for row in announced if row["the change"]] == [False], announced
     assert "shutdown timed out" not in err, f"the drain lost its budget to the wait: {err}"
     log_foundry.shutdown(timeout=5.0)
     assert _once(b), f"B was not closed exactly once by the next shutdown: {b}"
@@ -755,7 +831,7 @@ def test_the_exit_closes_a_sink_the_swap_installed_after_a_shutdown_ran_out() ->
     assert probe is not None, f"the probe handler did not run:\n{result.stdout}"
     a_closes, b_closes, at_return = probe.group(1), probe.group(2), probe.group(3)
     assert at_return == "[0]", f"the premise: shutdown() returned with B already closed: {b_closes}"
-    assert NOT_DECIDED in result.stderr, result.stderr[-800:]
+    assert TODAYS_LINE in result.stderr, result.stderr[-800:]
     assert a_closes.count("(") == 1, f"A was not closed exactly once: {a_closes}"
     assert b_closes.count("(") == 1, f"B was not closed exactly once, by the exit: {b_closes}"
 
@@ -2567,3 +2643,188 @@ def test_a_stop_continuing_in_a_forked_child_keeps_the_changes_arm(tmp_path: pat
         "withheld_saw is None": True,
         "the worker wrote S1": True,
     }, report
+
+
+# -- SPEC-111 FR-002: which not-decided line a swap given up on gets ------------------------------
+
+
+def test_a_withheld_change_whose_sink_the_stop_took_for_closing_gets_the_taken_first_line(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """SPEC-111 FR-002, the §12 order: the line says the stop took B for closing.
+
+    The order of ``test_a_retarget_answering_fenced_after_an_expired_wait_closes_the_sink_once``:
+    the change to B is parked after its retarget answered ``fenced``, an orphan log arms B, and a
+    ``shutdown()`` whose wait for the change runs out stops the worker, takes B, marks the change
+    withheld with the retired worker seen, and closes B. The change then arms nothing, so up to
+    1.3.1 the line saying B "may be left open until the process exits" described what did not
+    happen. The text is asserted before the premises, so a tree that still writes today's line
+    fails on the text.
+    """
+    a, b = Sink("A"), Sink("B")
+    published = _record_published(monkeypatch, b)
+    announced = _record_announce(monkeypatch, published)
+    verdicts = _force_fenced(monkeypatch, a, b)
+    err = capsys.readouterr().err
+    assert TAKEN_FIRST_LINE in err, err
+    assert TODAYS_LINE not in err, err
+    assert b.close_seen.wait(GATE_WAIT), f"the stop never closed B: {b}"
+    _lifecycle._close_owed()
+    assert [count for count, _ in b.at_close] == [b.events], f"B's closes: {b}"
+    assert verdicts == ["fenced"], verdicts
+    assert [row for row in announced if row["the change"]] == [
+        {"the change": True, "withheld": True, "saw the worker": True, "installing owed": False}
+    ], announced
+
+
+def test_a_withheld_change_whose_sink_was_put_back_keeps_todays_line(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """SPEC-111 FR-002, the put-back twin: a withheld change whose sink is still owed keeps it.
+
+    The spec review's order. W, a caller's wrapper over K that does not forward its close, is the
+    worker's sink, and the drain is held inside ``W.emit``. ``configure(sink=K)`` is parked after
+    its config write, an orphan log arms K, and a ``shutdown(timeout=0.5)`` with a 0.3 s closer
+    grace gives up on the change and on the drain. Its take takes K, marks the change withheld with
+    the retired worker seen, and then passes K over, since K lies beneath W, which the drain is
+    still inside and the take left in the record; the ``finally`` puts K back. K is owed and never
+    closed, so "may be left open" is true. A condition without the owed term says the stop took K
+    for closing.
+    """
+    k = _Watched("K")
+    w = _Wrap("W", k, forward=False)
+    _worker_on(w)
+    published = _record_published(monkeypatch, k)
+    announced = _record_announce(monkeypatch, published)
+    w.gate = threading.Event()
+    gate = _ParkAtSwapEntry(monkeypatch, k)
+    change: threading.Thread | None = None
+    try:
+        _traced()
+        assert w.worker_inside.wait(GATE_WAIT), "the drain never entered W"
+        change = _start(lambda: log_foundry.configure(sink=k))
+        assert gate.parked.wait(GATE_WAIT), "the change never reached its window"
+        log_foundry.info("to k")
+        armed = _lifecycle.owes_close(k)
+        monkeypatch.setattr(_lifecycle, "DEFAULT_CLOSER_GRACE", 0.3)
+        capsys.readouterr()
+        log_foundry.shutdown(timeout=0.5)
+        closed_by_the_call = k.closes
+        err = capsys.readouterr().err
+    finally:
+        w.gate.set()
+        gate.release.set()
+        if change is not None:
+            _finish(change)
+    log_foundry.shutdown(timeout=5.0)
+    _lifecycle._close_owed()
+    assert TODAYS_LINE in err, err
+    assert TAKEN_FIRST_LINE not in err, err
+    assert armed, "the premise: the orphan log armed K"
+    assert closed_by_the_call == 0, f"the premise: the call closed K: {k}"
+    assert [row for row in announced if row["the change"]][:1] == [
+        {"the change": True, "withheld": True, "saw the worker": True, "installing owed": True}
+    ], announced
+
+
+_SAW = object()
+"""A stand-in for the retired worker a marking take recorded; only ``is not None`` is read."""
+
+
+def _swap(*, withheld: bool, saw: object, installing: Sink | None, owed: bool) -> Any:
+    """Builds a ``SWAP`` operation as a stop's take left it, arming ``installing`` when ``owed``."""
+    swap = _lifecycle._Operation(_lifecycle._Op.SWAP, None)
+    swap.installing = installing
+    swap.withheld = withheld
+    swap.withheld_saw = saw
+    if owed and installing is not None:
+        with _lifecycle._state._lock:
+            _lifecycle._state._closes.arm(installing)
+    return swap
+
+
+@pytest.mark.parametrize(
+    ("withheld", "saw", "installing", "owed", "expected"),
+    [
+        (True, _SAW, True, False, "taken"),
+        (True, _SAW, True, True, "today"),
+        (True, None, True, False, "today"),
+        (True, _SAW, False, False, "today"),
+        (False, None, True, False, "today"),
+    ],
+    ids=[
+        "withheld-saw-not-owed",
+        "withheld-saw-owed",
+        "withheld-saw-none",
+        "withheld-saw-installing-none",
+        "not-withheld",
+    ],
+)
+def test_the_announce_chooses_one_line_per_swap(
+    capsys: pytest.CaptureFixture[str],
+    withheld: bool,
+    saw: object,
+    installing: bool,
+    owed: bool,
+    expected: str,
+) -> None:
+    """SPEC-111 FR-002's unit cases: only a withheld, seen, not-owed swap gets the new line.
+
+    ``withheld-saw-none`` is the case a condition without ``withheld_saw is not None`` writes the
+    new line for; ``withheld-saw-installing-none`` is a change that has already ended.
+    """
+    sink = Sink("S") if installing else None
+    stop = _lifecycle._Operation(_lifecycle._Op.STOP, None)
+    stop.unsettled = [_swap(withheld=withheld, saw=saw, installing=sink, owed=owed)]
+    capsys.readouterr()
+    try:
+        _lifecycle._announce_unsettled(stop)
+        lines = capsys.readouterr().err.splitlines()
+    finally:
+        _lifecycle._close_owed()
+    text = TAKEN_FIRST_LINE if expected == "taken" else TODAYS_LINE
+    assert lines == [f"log-foundry: {text}"], lines
+
+
+def test_the_announce_writes_todays_line_then_the_taken_line_once_each(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """SPEC-111 FR-002: a swap of each kind writes both lines, today's first, each once.
+
+    The swap that gets the new line comes first in the list, so the order asserted is the
+    function's, not the list's.
+    """
+    stop = _lifecycle._Operation(_lifecycle._Op.STOP, None)
+    stop.unsettled = [
+        _swap(withheld=True, saw=_SAW, installing=Sink("S1"), owed=False),
+        _swap(withheld=False, saw=None, installing=Sink("S2"), owed=False),
+    ]
+    capsys.readouterr()
+    _lifecycle._announce_unsettled(stop)
+    assert capsys.readouterr().err.splitlines() == [
+        f"log-foundry: {TODAYS_LINE}",
+        f"log-foundry: {TAKEN_FIRST_LINE}",
+    ]
+
+
+def test_the_announce_writes_nothing_for_no_unsettled_swap(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """SPEC-111 FR-002: an empty list writes no line."""
+    capsys.readouterr()
+    _lifecycle._announce_unsettled(_lifecycle._Operation(_lifecycle._Op.STOP, None))
+    assert capsys.readouterr().err == ""
+
+
+def test_the_taken_first_line_is_written_whole() -> None:
+    """SPEC-111 FR-002: the new line fits ``_diag._MAX_DETAIL``, so ``pending`` never cuts it.
+
+    Compared against the constant, not a literal, so a rewording past the cap fails here first.
+    The module's two texts are held to this file's hand-written copies, which the other tests match
+    in full.
+    """
+    from log_foundry import _diag
+
+    assert len(_lifecycle._TAKEN_FIRST) <= _diag._MAX_DETAIL, len(_lifecycle._TAKEN_FIRST)
+    assert _lifecycle._TAKEN_FIRST == TAKEN_FIRST_LINE
+    assert _lifecycle._NOT_DECIDED == TODAYS_LINE

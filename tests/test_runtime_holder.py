@@ -170,6 +170,7 @@ LOCK_SITES_AT_BASE: dict[str, collections.Counter[tuple[str, str]]] = {
             ("_CloseRegistry.take_ordered", "self._lock"): 1,
             ("_release_after", "_state._lock"): 1,
             ("_put_back_rest", "_state._lock"): 1,
+            ("_announce_unsettled", "_state._lock"): 1,
         }
     ),
     "worker.py": collections.Counter(
@@ -239,7 +240,15 @@ interrupt: a member's close raising a ``BaseException`` in ``_release_ordered``,
 ``_state._lock``, and ``release``'s ``finally`` reaches the site only after such a release.
 ``_release_ordered`` is reached there too, and also from the swap's stale take, under
 ``_state._lock``, when a detached release is refused or gets no thread; that lock is re-entrant,
-so the section re-enters it and takes nothing new. So the lock order does not move."""
+so the section re-enters it and takes nothing new. So the lock order does not move.
+
+**One site added at SPEC-111 (2026-11-30).** ``_announce_unsettled`` reads, under
+``_state._lock``, each unsettled swap's ``withheld`` mark, its ``withheld_saw`` key, its
+``installing`` sink and whether the record still owes that sink, to choose which not-decided line
+it gets (FR-002). It takes that lock alone, with nothing held: ``_shutdown_worker`` calls it after
+its last take, outside every section, and ``_CloseRegistry.owes`` takes no lock of its own. Both
+lines are written after the section ends. It returns before the lock when no swap was given up
+on, so only a stop whose wait gave up on a swap takes it. So the lock order does not move."""
 
 
 def _tree(name: str) -> ast.Module:

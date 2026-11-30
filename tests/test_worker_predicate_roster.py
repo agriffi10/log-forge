@@ -1020,6 +1020,24 @@ ROSTER: dict[tuple[str, str, int], tuple[str, str]] = {
             "the oracle is the five module and runtime locks."
         ),
     ),
+    (
+        "_announce_unsettled",
+        (
+            "swap.withheld and swap.withheld_saw is not None and (installing is not None) and "
+            "(not _state._closes.owes(installing))"
+        ),
+        0,
+    ): (
+        MOMENT,
+        (
+            "matched by the `held` sentinel inside `withheld`, and kept because over-matching "
+            "demands a classification: it asks no worker anything. It reads the record's question "
+            "of the moment at the announce - is the sink an unsettled change installs still owed - "
+            "with the mark and the key a stop's marking take recorded beside it, to choose which "
+            "not-decided line that change gets (SPEC-111 FR-002). `withheld_saw` is read only for "
+            "being set, since a process has one worker."
+        ),
+    ),
     ("_swap_sink", "not op.withheld or joining", 0): (
         MOMENT,
         (

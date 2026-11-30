@@ -141,11 +141,19 @@ is recorded as `op.grace_spent`, and `_open_grace` fixes `grace_end` at
 FR-002) and the drain in between is not charged to it. A free snapshot waits on nothing and records
 nothing. A swap that does not decide in time is proceeded past: Part 1 still closes A once. The swap
 may yet decide during the drain, and then its arm lands before the call's take and the call closes
-B, so the `pending` line saying the installed sink may be left open until the process exits is
-written only after the call's last take, and only for a swap that had still not decided in that
-take's critical section (`_Operation.unsettled`, narrowed by `_close_owed`). Written at the wait, it
-was false on the frame-2 review's reproduction: a swap stuck in its first flush behind a 3 s `emit`
-declined and armed B in time for the same call to close it.
+B, so the not-decided `pending` line is written only after the call's last take, and only for a
+swap that had still not decided in that take's critical section (`_Operation.unsettled`, narrowed
+by `_close_owed`). Written at the wait, it was false on the frame-2 review's reproduction: a swap
+stuck in its first flush behind a 3 s `emit` declined and armed B in time for the same call to
+close it. Since SPEC-111 `_announce_unsettled` writes one of two lines per swap, reading the
+record under `_state._lock` at the announce. A swap that a take withheld (`withheld`), whose
+marking take saw the worker already retired (`withheld_saw` set), and whose installed sink the
+record no longer owes, gets "…; it took the sink that change installs for closing; a sink the
+change keeps from the one it replaces may be left open until exit". Every other swap gets the
+1.3.1 line, "…; the sink it installs may be left open until the process exits". Today's line is
+written first, each at most once, and an empty list returns before the lock. The new line says
+"took … for closing" rather than "closed", because the announce runs before the graced wait and
+a detached close may outlive it.
 
 **Re-entrant never waits, and since SPEC-097 never runs under the command it is inside.** At
 `_shutdown_worker`'s entry, first (FR-004): a call on a thread that owns one of the library's
@@ -237,6 +245,19 @@ now merged into the running stop, deferred to the change's end or held on its th
 drains under the change and none waits on the close it is inside.
 
 ## History
+
+### 2026-11-30
+
+- **Reworded by SPEC-111**: the not-decided `pending` line is now one of two. A swap given up on
+  that a take withheld after seeing the worker retired, and whose installed sink the record no
+  longer owes at the announce, gets a line saying the stop took that sink for closing and that a
+  sink the change keeps may be left open until exit; every other swap keeps the 1.3.1 line, byte
+  for byte. Since SPEC-108 the one line said the installed sink may be left open where the change
+  armed nothing and the take had it. Suppressing the line there was rejected: a take marks the
+  change before it passes the sink over, so a put-back sink is still owed and the line true, and a
+  change that cedes arms after the announce. The line says "took … for closing", not "closed",
+  because the announce runs before the graced wait. *Bounded by the call's one closer grace* says
+  so.
 
 ### 2026-11-29
 
