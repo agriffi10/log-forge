@@ -1,4 +1,4 @@
-"""SPEC-010 — KinesisSink: 500/5MB chunking, partition keys, FailedRecordCount retry (fake client).
+"""SPEC-010 — KinesisSink: 500-record, byte-budget chunking, partition keys, retry (fake client).
 
 SPEC-018 adds the mismatched-response cases: a results array that does not describe the chunk.
 """
@@ -401,3 +401,116 @@ def test_a_lone_surrogate_in_the_partition_key_does_not_raise_out_of_emit() -> N
     sink = KinesisSink("stream", client=client, partition_key_field="trace_id")
     sink.emit([{"trace_id": "\udcff-bad", "i": 1}])
     assert len(client.calls) == 1, "the record still goes"
+
+
+# --- SPEC-113 FR-006: a record limit up to 10 MiB, and a request that fits its largest record --
+
+_KEY = "k" * 200
+_MIB = 1024 * 1024
+
+
+def _sized(charged: int, n: int = 0) -> dict[str, object]:
+    """An event whose record costs exactly ``charged`` bytes, data and partition key together."""
+    overhead = len(json.dumps({"trace_id": _KEY, "n": n, "pad": ""}).encode()) + len(_KEY)
+    return {"trace_id": _KEY, "n": n, "pad": "x" * (charged - overhead)}
+
+
+def _charged(chunk: list[dict]) -> int:
+    return sum(len(r["Data"]) + len(r["PartitionKey"]) for r in chunk)
+
+
+def test_the_default_limits_are_unchanged(capsys: pytest.CaptureFixture[str]) -> None:
+    """SPEC-113 FR-006 AC1: 1 MiB records with their keys, requests cut at 5,242,880 bytes."""
+    client = FakeKinesis()
+    sink = KinesisSink("s", client=client)
+    assert sink.max_record_bytes is None
+    sink.emit([_sized(_MIB, 0), _sized(_MIB + 1, 1)])
+    assert [len(chunk) for chunk in client.calls] == [1]
+    assert sink.dropped_oversized == 1
+    assert "1048577 bytes with its partition key exceeds the 1048576-byte" in capsys.readouterr().err
+    client.calls.clear()
+    sink.emit([_sized(_MIB, i) for i in range(6)])
+    assert [len(chunk) for chunk in client.calls] == [5, 1], "5 MiB, five 1 MiB records a request"
+    assert max(_charged(chunk) for chunk in client.calls) <= 5_242_880
+
+
+def test_a_10_mib_record_limit_sends_a_10_mib_record_alone(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """SPEC-113 FR-006 AC2: the limit admits 10,485,760 bytes, alone in its request, and no more."""
+    client = FakeKinesis()
+    sink = KinesisSink("s", client=client, max_record_bytes=10_485_760)
+    sink.emit([_sized(10_485_760, 0), _sized(10_485_761, 1), _sized(1_000, 2)])
+    assert [len(chunk) for chunk in client.calls] == [1, 1]
+    assert _charged(client.calls[0]) == 10_485_760
+    assert sink.dropped_oversized == 1
+    err = capsys.readouterr().err
+    assert "10485761 bytes with its partition key exceeds the 10485760-byte per-record limit" in err
+
+
+@pytest.mark.parametrize(
+    ("limit", "size", "budget", "cut"),
+    [(6 * _MIB, 3_000_000, 6_291_456, [2, 1]), (2 * _MIB, 2 * _MIB, 5_242_880, [2, 1])],
+    ids=["6-mib", "2-mib"],
+)
+def test_the_request_budget_rises_only_with_a_record_limit_past_5_mib(
+    limit: int, size: int, budget: int, cut: list[int]
+) -> None:
+    """SPEC-113 FR-006 AC4: the budget is the larger of 5 MiB and the record limit.
+
+    Under a 6 MiB limit two 3,000,000-byte records share a request, 6,000,000 bytes, which a
+    5 MiB budget would split one a request. Under a 2 MiB limit the budget stays 5 MiB: two
+    2 MiB records a request, which a budget equal to the record limit would split.
+    """
+    client = FakeKinesis()
+    sink = KinesisSink("s", client=client, max_record_bytes=limit)
+    sink.emit([_sized(size, i) for i in range(3)])
+    assert sink.dropped_oversized == 0
+    assert [len(chunk) for chunk in client.calls] == cut
+    assert all(_charged(chunk) <= budget for chunk in client.calls)
+
+
+def test_no_request_exceeds_10_mib_whatever_the_class_says() -> None:
+    """SPEC-113 FR-006 AC4: the service ceiling binds a raised class attribute.
+
+    And a ``MAX_REQUEST_BYTES`` set below the record limit cuts requests at the record limit, so
+    every accepted record still fits one request.
+    """
+    client = FakeKinesis()
+    sink = KinesisSink("s", client=client)
+    sink.MAX_REQUEST_BYTES = 20 * _MIB
+    sink.emit([_sized(_MIB, i) for i in range(12)])
+    assert all(_charged(chunk) <= 10_485_760 for chunk in client.calls)
+    assert [len(chunk) for chunk in client.calls] == [10, 2]
+
+    client = FakeKinesis()
+    sink = KinesisSink("s", client=client, max_record_bytes=3 * _MIB)
+    sink.MAX_REQUEST_BYTES = 1_000_000
+    sink.emit([_sized(3 * _MIB, 0), _sized(_MIB, 1), _sized(_MIB, 2)])
+    assert sink.dropped_oversized == 0
+    assert [_charged(chunk) for chunk in client.calls] == [3 * _MIB, 2 * _MIB]
+
+
+def test_the_limits_are_read_once_per_run() -> None:
+    """SPEC-113 FR-006: a limit changed between rounds of one run reaches no round of it."""
+    from log_foundry.sinks import _engine
+
+    class Flaky(FakeKinesis):
+        def __init__(self, sink_ref: list[KinesisSink]) -> None:
+            super().__init__()
+            self.sink_ref = sink_ref
+
+        def put_records(self, *, StreamName: str, Records: list[dict]) -> dict:
+            self.calls.append([dict(r) for r in Records])
+            if len(self.calls) == 1:
+                self.sink_ref[0].max_record_bytes = 1_048_576
+                return {"FailedRecordCount": 1, "Records": [{"ErrorCode": "InternalFailure"}]}
+            return {"FailedRecordCount": 0, "Records": [{"SequenceNumber": "1"}]}
+
+    holder: list[KinesisSink] = []
+    client = Flaky(holder)
+    sink = KinesisSink("s", client=client, max_record_bytes=2 * _MIB)
+    holder.append(sink)
+    _engine.run_delivery(sink, [_sized(2 * _MIB, 0)], worker_retries=0, stop=None)
+    assert len(client.calls) == 2, "round two still sends the 2 MiB record the run admitted"
+    assert sink.dropped_oversized == 0

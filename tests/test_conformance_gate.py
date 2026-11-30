@@ -148,11 +148,13 @@ def test_the_parameters_are_the_sources_and_each_is_a_pick_or_neutral() -> None:
     assert cc.coverage_faults(cc.PARAMETERS, cc.VARIANTS, cc.NEUTRAL) == []
     assert set(cc.NEUTRAL) == set(cc.PARAMETERS)
     assert len(cc.PARAMETERS) == 39
-    assert sum(len(names) for names in cc.PARAMETERS.values()) == 176
+    assert sum(len(names) for names in cc.PARAMETERS.values()) == 177
     if "max_message_bytes" in cc.PARAMETERS["SQSSink"]:
         assert "max_message_bytes" in cc.NEUTRAL["SQSSink"]
     if "max_message_bytes" in cc.PARAMETERS["SNSSink"]:
         assert "max_message_bytes" in cc.NEUTRAL["SNSSink"]
+    assert "max_record_bytes" in cc.PARAMETERS["KinesisSink"]
+    assert "max_record_bytes" in cc.NEUTRAL["KinesisSink"]
 
 
 def test_parameter_faults_name_the_class_and_the_parameter() -> None:

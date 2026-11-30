@@ -3,16 +3,17 @@
 from __future__ import annotations
 
 import json
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Final, cast
 
 from log_foundry import _diag
+from log_foundry.sanitize import _int_text
 from log_foundry.sinks import _engine
 from log_foundry.sinks._chunk import chunk_items
 from log_foundry.sinks._classify import aws_retryable, is_retryable
 from log_foundry.sinks._encode import encode_round
 from log_foundry.sinks._engine import emit_via_deliver, run_context
 from log_foundry.sinks._extras import import_extra
-from log_foundry.sinks._retry import floor_count
+from log_foundry.sinks._retry import exact_int, floor_count
 from log_foundry.sinks._rounds import Called, Lost, mark_sent, settle_positional
 from log_foundry.sinks.verdict import Outcome, SinkCounters, Verdict
 
@@ -25,6 +26,22 @@ if TYPE_CHECKING:
     from log_foundry.sinks.base import SinkLosses
 
 __all__ = ["KinesisSink"]
+
+_SERVICE_MAX_BYTES: Final = 10_485_760
+"""The most bytes Kinesis takes in one record and in one ``PutRecords`` request (SPEC-113 FR-006).
+
+``PutRecords``, read on 2026-11-30: "Each record in the request can be as large as 10 MiB, up to
+a limit of 10 MiB for the entire request, including partition keys". Not measured against a
+stream. Every limit the sink applies is capped here, whatever a class attribute says.
+"""
+
+_LIMIT_FLOOR: Final = 1_048_576
+"""The smallest ``max_record_bytes`` the sink accepts, a stream's least record limit, 1024 KiB.
+
+``UpdateMaxRecordSize`` puts a stream's ``MaxRecordSizeInKiB`` "between 1024 and 10240 KiB", and
+*Handle large records* sets a new stream's at 1 MiB, the value 1.x's
+:attr:`KinesisSink.MAX_RECORD_BYTES` already held.
+"""
 
 
 class KinesisSink:
@@ -41,12 +58,29 @@ class KinesisSink:
       log_foundry_counters: The engine's event totals, which :meth:`losses` reports.
       failed: Records the stream said failed or never answered for, ``failed_events`` less
         ``dropped_unadjudicated``, as 1.x kept the two apart; assignable.
-      dropped_oversized: Records too large for the per-record limit to ever accept, counted
-        only by a run that settled.
+      dropped_oversized: Records too large for the run's record limit to ever accept,
+        ``max_record_bytes`` or :attr:`MAX_RECORD_BYTES`, counted only by a run that settled.
       dropped_unadjudicated: Records in a ``put_records`` response whose results array did not
         describe the chunk sent, so none could be paired to an outcome. A non-zero count means
         those records were abandoned without the stream ever confirming them — treat it as loss,
         and as a sign the client is not AWS-shaped.
+      max_record_bytes: The record limit the caller passed, an exact ``int`` from 1,048,576 to
+        10,485,760, or ``None`` for :attr:`MAX_RECORD_BYTES` (SPEC-113 FR-006).
+      MAX_RECORDS: The most records one request carries, 500.
+      MAX_REQUEST_BYTES: The request budget when the record limit is at most 5 MiB, 5,242,880
+        bytes, 1.x's value.
+      MAX_RECORD_BYTES: The record limit when ``max_record_bytes`` is ``None``, 1,048,576 bytes.
+
+    **The limits are read once per run** (:meth:`_limits`). The record limit is
+    ``max_record_bytes`` when it is not ``None``, else :attr:`MAX_RECORD_BYTES` read through
+    ``self``, capped at :data:`_SERVICE_MAX_BYTES`. The request budget is the larger of
+    :attr:`MAX_REQUEST_BYTES` and the record limit, capped there too, so every accepted record
+    fits one request and a default caller's requests are what they were. **The default budget
+    stays 5 MiB** although ``PutRecords`` documents 10 MiB: that figure has not been measured
+    against a stream, and if the service still refused a request over 5 MiB, ``aws_retryable``
+    would read the refusal as final and a whole chunk of up to 10 MiB would fail at once for every
+    default caller. Raising the budget only with a record limit past 5 MiB puts that risk on the
+    caller who configured a large-record stream, and no one else.
 
     The driver requirement satisfied (SPEC-028 FR-002): this sink takes **no** transport
     lock. ``boto3`` clients are documented thread-safe, this one is built once in
@@ -72,6 +106,7 @@ class KinesisSink:
         client: Any = None,
         partition_key_field: str = "trace_id",
         max_retries: int = 3,
+        max_record_bytes: int | None = None,
     ) -> None:
         """Binds the sink to a stream.
 
@@ -83,20 +118,37 @@ class KinesisSink:
             zero as ``Worker._emit`` floors its own (SPEC-021). Anything but an ``int`` is refused
             with ``TypeError`` (SPEC-066 FR-001), before any client is built; a ``bool`` or
             ``int`` subclass is read as the ``int`` it holds.
+          max_record_bytes: The most bytes one record may cost, data and partition key, or
+            ``None`` for :attr:`MAX_RECORD_BYTES` (SPEC-113 FR-006). Pass the stream's
+            ``MaxRecordSizeInKiB`` times 1024. It is judged before any client is built, read
+            through ``exact_int``, so a ``bool`` or ``int`` subclass is judged and stored as the
+            exact ``int`` it holds, and refused outside 1,048,576 to 10,485,760, the range a
+            stream's own limit takes. A limit past 5 MiB raises the request budget with it.
 
         Returns:
           None.
 
         Raises:
-          TypeError: If ``max_retries`` is not an ``int`` (SPEC-066).
+          TypeError: If ``max_retries`` is not an ``int`` (SPEC-066), or ``max_record_bytes`` is
+            neither ``None`` nor an ``int``.
+          ValueError: If ``max_record_bytes`` holds a number below 1,048,576 or above
+            10,485,760; the message names the exact number.
           ImportError: If ``boto3`` is needed and the ``aws`` extra is not installed.
         """
         self.max_retries = floor_count(max_retries, 0, "max_retries", "KinesisSink")
+        if max_record_bytes is not None:
+            max_record_bytes = exact_int(max_record_bytes, "max_record_bytes", "KinesisSink")
+            if max_record_bytes < _LIMIT_FLOOR or max_record_bytes > _SERVICE_MAX_BYTES:
+                raise ValueError(
+                    f"KinesisSink max_record_bytes must be from {_LIMIT_FLOOR} to "
+                    f"{_SERVICE_MAX_BYTES} bytes, got {_int_text(max_record_bytes)}"
+                )
         if client is None:
             client = import_extra("boto3", "aws").client("kinesis")
         self.stream_name = stream_name
         self.client = client
         self.partition_key_field = partition_key_field
+        self.max_record_bytes = max_record_bytes
         self.log_foundry_stop_signal: threading.Event | None = None
         self.log_foundry_counters = SinkCounters()
         self.dropped_oversized = 0
@@ -230,9 +282,12 @@ class KinesisSink:
         """Sends every remaining chunk once and classifies every event of the round.
 
         Every event is encoded once per run (:func:`~log_foundry.sinks._encode.encode_round`),
-        an unencodable one ``DROPPED`` with SPEC-069's line; :meth:`_records` drops an oversized
-        one; the rest are chunked with ``chunk_items`` and each chunk sent once through
-        :meth:`_send`, its reply settled positionally (:func:`settle_positional`).
+        an unencodable one ``DROPPED`` with SPEC-069's line; :meth:`_records` drops one above the
+        run's record limit; the rest are chunked with ``chunk_items`` under the run's request
+        budget and each chunk sent once through :meth:`_send`, its reply settled positionally
+        (:func:`settle_positional`). Both limits come from :meth:`_limits`, read by the run's
+        first round and kept in its notes under ``"limits"``, so a limit changed mid-run reaches
+        no round of it (SPEC-113 FR-006).
 
         Args:
           batch: The events this round is offered.
@@ -244,14 +299,17 @@ class KinesisSink:
           None. A ``BaseException`` from the client propagates.
         """
         context = run_context()
+        record_limit, request_budget = cast(
+            "tuple[int, int]", context.notes(self).setdefault("limits", self._limits())
+        )
         fates = [Outcome.DROPPED] * len(batch)
         pairs = encode_round(self, batch, self._encode, sink=_diag.type_name(self))
-        records = self._records(pairs, context.drops(self))
+        records = self._records(pairs, context.drops(self), record_limit)
         lost = Lost(self)
         for chunk in chunk_items(
             records,
             max_count=self.MAX_RECORDS,
-            max_bytes=self.MAX_REQUEST_BYTES,
+            max_bytes=request_budget,
             size_of=lambda pair: _record_size(pair[1]),
         ):
             positions = [position for position, _ in chunk]
@@ -308,8 +366,35 @@ class KinesisSink:
         data = json.dumps(event).encode("utf-8")
         return data, _partition_key(str(event.get(self.partition_key_field) or "log-foundry"))
 
+    def _limits(self) -> tuple[int, int]:
+        """Returns the run's record limit and request budget, in bytes (SPEC-113 FR-006).
+
+        The record limit is ``max_record_bytes`` when it is not ``None``, otherwise
+        :attr:`MAX_RECORD_BYTES` read through ``self``, so an instance assignment and a subclass
+        override reach it as in 1.x; then the smaller of that and :data:`_SERVICE_MAX_BYTES`. The
+        request budget is the larger of :attr:`MAX_REQUEST_BYTES` and the record limit, capped
+        at :data:`_SERVICE_MAX_BYTES`, so every record the limit admits fits one request, and no
+        request is costed past what ``PutRecords`` documents. The test is ``is None``, never
+        truthiness.
+
+        Args:
+          None.
+
+        Returns:
+          ``(record limit, request budget)``.
+
+        Raises:
+          None.
+        """
+        limit = self.MAX_RECORD_BYTES if self.max_record_bytes is None else self.max_record_bytes
+        record = min(limit, _SERVICE_MAX_BYTES)
+        return record, min(max(self.MAX_REQUEST_BYTES, record), _SERVICE_MAX_BYTES)
+
     def _records(
-        self, encoded: list[tuple[int, tuple[bytes, str]]], pending: Deferral | _Drops
+        self,
+        encoded: list[tuple[int, tuple[bytes, str]]],
+        pending: Deferral | _Drops,
+        limit: int,
     ) -> list[tuple[int, dict[str, Any]]]:
         """Builds the request entries, dropping any record too large to ever fit (FR-011).
 
@@ -326,6 +411,7 @@ class KinesisSink:
           encoded: Each encodable event's position in the round's batch with its data and partition key.
           pending: The run's ``SETTLED`` view, which holds every drop decided here until the run
             is known to settle.
+          limit: The run's record limit, from :meth:`_limits`.
 
         Returns:
           The position and request entry of each record that can be sent.
@@ -337,16 +423,16 @@ class KinesisSink:
         oversized: list[int] = []
         for position, (data, key) in encoded:
             charged = len(data) + len(key.encode("utf-8"))
-            if charged > self.MAX_RECORD_BYTES:
+            if charged > limit:
                 oversized.append(charged)
                 continue
             records.append((position, {"Data": data, "PartitionKey": key}))
         if oversized:
             pending.count("dropped_oversized", len(oversized))
-            pending.announce(lambda: self._announce_oversized(oversized))
+            pending.announce(lambda: self._announce_oversized(oversized, limit))
         return records
 
-    def _announce_oversized(self, sizes: list[int]) -> None:
+    def _announce_oversized(self, sizes: list[int], limit: int) -> None:
         """Writes one line per record dropped for exceeding the per-record limit (FR-011).
 
         Called after the count is committed, outside the counter lock, and only by a run that
@@ -355,6 +441,7 @@ class KinesisSink:
         Args:
           sizes: The charged size of each dropped record, partition key included, in the order
             they were met.
+          limit: The run's record limit, which the line names (SPEC-113 FR-006).
 
         Returns:
           None.
@@ -367,7 +454,7 @@ class KinesisSink:
                 "event",
                 1,
                 f"KinesisSink, {size} bytes with its partition key exceeds the "
-                f"{self.MAX_RECORD_BYTES}-byte per-record limit",
+                f"{limit}-byte per-record limit",
             )
 
     def _retryable_error(self, err: Exception) -> bool:
@@ -489,11 +576,11 @@ def _partition_key(raw: str) -> str:
 def _record_size(record: dict[str, Any]) -> int:
     """Measures one request entry, partition key included (SPEC-038 FR-009).
 
-    ``PutRecords`` charges the partition key against the 5 MiB request limit, and a key may be up
-    to 256 characters at the service (bounded here to 256 bytes), so a 500-record request could
-    understate itself by ~128 KB — enough to have the
-    service reject a chunk this sink believed was inside the budget. ``SQSSink`` charges its FIFO
-    ids for the same reason and records the same rationale.
+    ``PutRecords`` charges the partition key against the request limit (the run's budget, 5 MiB
+    by default, SPEC-113 FR-006), and a key may be up to 256 characters at the service (bounded
+    here to 256 bytes), so a 500-record request could understate itself by ~128 KB — enough to
+    have the service reject a chunk this sink believed was inside the budget. ``SQSSink``
+    charges its FIFO ids for the same reason and records the same rationale.
 
     The charge is the key's **UTF-8 byte length**, not its character count (SPEC-048 FR-003): the
     two differ for any non-ASCII key, and the service bills bytes. No ``errors=`` is needed here,

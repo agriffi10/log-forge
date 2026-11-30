@@ -61,6 +61,7 @@ from log_foundry.sinks.http import (
     HTTPSink,
     merge_headers,
 )
+from log_foundry.sinks.kinesis import KinesisSink
 from log_foundry.sinks.logstash import LogstashSink
 from log_foundry.sinks.loki import LokiSink
 from log_foundry.sinks.newrelic import NewRelicSink
@@ -329,6 +330,9 @@ def _sinks() -> list[object]:
         SQSSink("https://sqs.invalid/q", max_message_bytes=None),
         SNSSink("arn:aws:sns:us-east-1:0:t", max_message_bytes=262144),
         SNSSink("arn:aws:sns:us-east-1:0:t", max_message_bytes=None),
+        # SPEC-113 FR-006: the record limit, an int or None, on KinesisSink.
+        KinesisSink("logs", max_record_bytes=4 * 1024 * 1024),
+        KinesisSink("logs", max_record_bytes=None),
         # SPEC-100 FR-001: a FIFO topic takes the three FIFO arguments, with SNS's own aliases.
         SNSSink(
             "arn:aws:sns:us-east-1:0:t.fifo",
