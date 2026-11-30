@@ -53,7 +53,8 @@ The items, by their bold headlines in §12 (the `#` is the triage page's label, 
   (`KinesisSink`, `FirehoseSink`) and the `_bulk` reader (`ElasticsearchSink`, `OpenSearchSink`)
   (Q14).
 - FR-005: a raise while `RabbitMQSink` gets its channel reads as not landed.
-- FR-006: `KinesisSink` gains `max_record_bytes`, and its request cap rises from 5 MiB to 10 MiB.
+- FR-006: `KinesisSink` gains `max_record_bytes`. Its default request budget stays 5 MiB, and only
+  a record limit above 5 MiB raises the budget with it.
 - FR-007: `ClickHouseSink` binds or repairs a value its typed columns refuse, and a hostile-value
   corpus runs one bad event per kind through every column-projecting sink, derived from the code.
 - Every site the items reach — the list under *Sites each item reaches* — is rewritten or
@@ -125,7 +126,9 @@ After this FR both are `RETRYABLE` in every round, paired with a `When.LAST` lin
 resends them after its backoff and the line appears only if no later round lands them. For Kafka,
 this applies in a round where other messages were produced as well as in one where none were.
 `GooglePubSubSink` reads `FlowControlLimitError` the same way whether it arrives on a future or is
-raised by `publish()`, since both are the same full-queue signal (invariant 6). Nothing else
+raised by `publish()`, since both are the same full-queue signal (invariant 6). google-cloud-pubsub
+itself never raises it from `publish()`: it returns a failed future
+(`publisher/client.py:411-424`), so the raised form covers only a wrapper or a fake. Nothing else
 changes: any other `produce()` raise and any other Pub/Sub error keep today's reading.
 
 A resend of a message the client never sent did not reach the destination, so it counts nothing in
@@ -228,14 +231,18 @@ four times each. All three counted the same `failed`.
   with its implicit transaction, one `commit()` after every chunk, `_rollback()` on a raise, and
   `reached` set only by a raise from `commit()`.
 - `PostgresSink`, autocommit connection: the round's chunks run inside one
-  `with self._conn.transaction():` block, and the sink calls neither `commit()` nor `rollback()`.
-  On an idle connection psycopg issues `BEGIN`, then `COMMIT` or `ROLLBACK` when the block exits.
-  Psycopg refuses a `commit()` inside the block, so this replaces the explicit commit rather than
-  wrapping it. `sending` becomes true after the last chunk, inside the block, so a raise from the
-  block's exit, which is the `COMMIT`, is read as today's commit stage. A raise from a statement
-  inside the block is read as a statement raise, `reached=False`. When the block's `ROLLBACK`
-  raises while a statement's error is already propagating, the result carries the statement's
-  error.
+  `with self._conn.transaction():` block, and the sink never calls `commit()`. On an idle
+  connection psycopg issues `BEGIN`, then `COMMIT` or `ROLLBACK` when the block exits. Psycopg
+  refuses a `commit()` inside the block, so this replaces the explicit commit rather than wrapping
+  it. `sending` becomes true after the last chunk, inside the block, so a raise from the block's
+  exit, which is the `COMMIT`, is read as today's commit stage. A raise from a statement inside the
+  block is read as a statement raise, `reached=False`. On any raise, the sink calls
+  `self._rollback()` once the block has exited, as the non-autocommit path does. The block's own
+  exit swallows a `ROLLBACK` that fails without a word (measured against real PostgreSQL with the
+  backend killed), while `_rollback()` (`postgres.py:735-738`) writes `absorbed a failure while
+  PostgresSink.rollback (OperationalError)`. Calling it keeps that line on both paths. On an idle
+  connection it does nothing, because psycopg's `_rollback_gen` returns early there. The result
+  carries the statement's error, or the `COMMIT`'s, never the rollback's.
 - `SQLiteSink`, `in_transaction` true (Python 3.12's `autocommit=False`, or a transaction the
   caller left open): the code stays `with self._conn: executemany(...)`.
 - `SQLiteSink`, `in_transaction` false (the legacy default, `isolation_level=None`, or
@@ -251,8 +258,9 @@ gone, so `_state_may_have_landed` reads only a raise at the commit stage.
 #### Acceptance Criteria:
 
 - [ ] For each of the six `PostgresSink` failures in the table, an autocommit connection ends with
-      the same rows, `losses()` and stderr lines as a non-autocommit connection. A fake that
-      applies rows only at `COMMIT` shows this (invariants 2, 6 and 7).
+      the same rows, `losses()` and stderr lines as a non-autocommit connection. The fake applies
+      rows only at `COMMIT`. Its `rollback()` raises once the connection is broken, so the
+      `absorbed ... PostgresSink.rollback` line is part of the comparison (invariants 2, 6 and 7).
 - [ ] A non-autocommit `PostgresSink` connection ends each of the six failures as the table's
       non-autocommit column says. The sink calls `commit()` on it and never `transaction()`
       (invariant 6).
@@ -323,8 +331,9 @@ entries to `_unadjudicated` when events were sent. This check runs before the `e
       empty=True)` leaves nothing unadjudicated (invariant 2).
 - [ ] The pins `"empty-items"` in `tests/test_sinks_elasticsearch.py` and
       `("ElasticsearchSink", "ok")` in `tests/test_http_rounds.py` move to the unadjudicated
-      reading. `test_no_errors_flag_skips_item_parsing` uses a non-empty `items`, so it still tests
-      what its name says (invariant 2).
+      reading. `test_no_errors_flag_skips_item_parsing`, which sends `{"errors": False, "items":
+      []}` today, is changed to a non-empty `items`, so it still tests what its name says
+      (invariant 2).
 - [ ] The sites listed under *Sites of FR-004* say what this FR built. Decision A's
       fence and body name the empty array, and its Astra **Do NOT** line forbids routing only a
       non-empty `items` to unadjudicated for want of `errors`, with a dated History entry. §12's
@@ -361,7 +370,7 @@ frame whose connection never opened. Whether it is retryable is unchanged.
       decision's `RabbitMQSink` row puts every raise while getting the channel in its *Not marked*
       column, with a dated History entry (invariant 6).
 
-### FR-006: `KinesisSink` takes a record limit up to 10 MiB, under a 10 MiB request cap
+### FR-006: `KinesisSink` takes a record limit up to 10 MiB, and a request fits its largest record
 
 #### Description:
 
@@ -380,13 +389,22 @@ This FR copies SPEC-096's `max_message_bytes` on `SQSSink` and `SNSSink`:
   refused with `ValueError` outside 1,048,576 to 10,485,760 bytes. The message is
   `"KinesisSink max_record_bytes must be from 1048576 to 10485760 bytes, got <n>"`, with `<n>`
   rendered by `sanitize._int_text`. The judgement is written in `__init__` itself, as SPEC-096's is.
-- `MAX_REQUEST_BYTES` becomes `10 * 1024 * 1024`. `MAX_RECORD_BYTES` keeps 1,048,576, and
-  `MAX_RECORDS` keeps 500.
+- `MAX_REQUEST_BYTES` keeps 5,242,880, `MAX_RECORD_BYTES` keeps 1,048,576, and `MAX_RECORDS`
+  keeps 500.
 - Each run reads its limits once and keeps them in the run's notes for every round, as `SQSSink`
-  does. The request budget is the smaller of `MAX_REQUEST_BYTES` and 10,485,760. The record limit
-  is `max_record_bytes` when it is not `None`, else `MAX_RECORD_BYTES` read through `self`, then
-  capped by 10,485,760 and by the run's request budget. So no record that passes the record limit
-  can fail the request budget.
+  does. The record limit is `max_record_bytes` when it is not `None`, else `MAX_RECORD_BYTES` read
+  through `self`, capped at 10,485,760. The request budget is the larger of `MAX_REQUEST_BYTES`
+  and that record limit, capped at 10,485,760. So every accepted record fits one request, a default
+  caller's requests are what they are today, and a caller who raises the record limit past 5 MiB
+  gets a request budget equal to it, within the 10 MiB `PutRecords` documents.
+
+**Why the default request budget stays 5 MiB.** This is §12's "kept with its reason". The 10 MiB
+request figure comes from a page nobody has measured against a stream. If the service still refused
+a request over 5 MiB, `aws_retryable` (`kinesis.py:390`) would read the refusal as final, and a
+whole chunk of up to 10 MiB would fail at once for every default caller. The decision this FR
+rewrites asks that a whole-call refusal be weighed before a default moves. Raising the budget only
+for a caller who has raised the record limit puts that risk on the caller who configured a
+large-record stream, and no one else.
 - A record is charged its data plus its partition key's UTF-8 bytes, as today, and one above the
   run's record limit is dropped and counted in `dropped_oversized`. Its line names the run's record
   limit, not the class attribute.
@@ -395,9 +413,9 @@ This FR copies SPEC-096's `max_message_bytes` on `SQSSink` and `SNSSink`:
 
 #### Acceptance Criteria:
 
-- [ ] `KinesisSink("s", client=c)` behaves as today on records up to 1 MiB, except that requests
-      are cut at 10 MiB: a record of 1,048,576 bytes with its key is sent and one of 1,048,577 is
-      dropped, with the line naming `1048576` (invariant 2).
+- [ ] `KinesisSink("s", client=c)` behaves as today: requests are cut at 5,242,880 bytes, and a
+      record of 1,048,576 bytes with its key is sent while one of 1,048,577 is dropped, with the
+      line naming `1048576` (invariant 2).
 - [ ] With `max_record_bytes=10_485_760`, a record of exactly 10,485,760 bytes with its key is sent,
       alone in its request, and one of 10,485,761 is dropped and counted in `dropped_oversized`,
       with a line naming `10485760` (invariant 2).
@@ -405,17 +423,20 @@ This FR copies SPEC-096's `max_message_bytes` on `SQSSink` and `SNSSink`:
       `"1048576"` or `1.5e6` raises `TypeError`. In both cases the raise comes before the client
       is built, which `tests/test_numeric_doors.py` holds as it does for
       SPEC-096 (invariant 13).
-- [ ] No request the sink sends sums above 10,485,760 bytes, partition keys included, and an
-      instance whose `MAX_REQUEST_BYTES` is set below its record limit still sends no record larger
-      than its request budget (invariant 2).
+- [ ] With `max_record_bytes=6 * 1024 * 1024`, requests are cut at 6,291,456 bytes, partition keys
+      included. With `max_record_bytes=2 * 1024 * 1024`, they are cut at 5,242,880. No request the
+      sink sends sums above 10,485,760, and an instance whose `MAX_REQUEST_BYTES` is set below its
+      record limit cuts requests at the record limit, so every accepted record fits one request
+      (invariant 2).
 - [ ] The signature is `KinesisSink(stream_name, *, client=None, partition_key_field="trace_id",
       max_retries=3, max_record_bytes=None)`. `tests/typed_consumer/accepts.py`, the `PARAMETERS`
       and `NEUTRAL` rosters in `tests/conformance_classes.py`, and every derived roster that names
       the new parameter pass. No existing name is removed (invariant 10).
 - [ ] The sites listed under *Sites of FR-006* say what this FR built. The sink-delivery
       decision *A destination limit the caller can configure is a constructor argument* names
-      `KinesisSink` in its fence and body, with a dated History entry, and its sentence that
-      Kinesis's limits are open in §12 is gone (invariant 10).
+      `KinesisSink` in its fence and body, with a dated History entry. The body gives the request
+      rule and why the default stays 5 MiB, and its sentence that Kinesis's limits are open in §12
+      is gone (invariant 10).
 
 ### FR-007: One value `ClickHouseSink`'s typed columns refuse costs only that value
 
@@ -482,9 +503,10 @@ The table has two outcomes:
   which its JSONB refuses.
 - **Lands.** Everything else, including a surrogate kind in `duration_ms`, which binds as `None`.
 
-A kind that costs more than its own event on `PostgresSink` or `SQLiteSink` is a defect in that
-sink's projected-column rule, and this FR fixes it there, by the same principle, rather than
-recording it.
+The spec review measured `PostgresSink` and `SQLiteSink` against every kind in every projected
+column. Each kind either lands or is dropped alone, and on `PostgresSink` only NaN, the lone
+surrogate and the pair held as two code points are dropped. So the corpus asks no change of either
+sink. It holds their outcomes in place.
 
 The roster is derived from the code. It is every module under `src/log_foundry/sinks/` that binds a
 module-level `_COLUMNS`, read by AST. A unit test fails when the corpus's roster differs from the
@@ -518,6 +540,13 @@ and `SQLiteSink` runs in the unit suite.
       8's `ClickHouseSink` exception is struck, with a superseded marker naming SPEC-113
       (invariant 8).
 
+**Criteria that need the real services.** FR-003's real-PostgreSQL criterion, and FR-007's
+criteria on real ClickHouse, on the corpus against real ClickHouse and PostgreSQL, and on
+`MODULE_FLOORS`, run only in `tests/integration/`. `integration.yml` is not a required check, so
+each one settles locally against the integration services (Docker is available) before the push.
+Each is also named in the PR body as owed until the PR's integration run is green, and the PR does
+not merge before then.
+
 ---
 
 ## Sites each item reaches
@@ -536,7 +565,9 @@ still reads true after the FR, so it is checked and left alone.
 - **Invariants:** invariant 2 `docs/invariants.md:125-128` ("a refused hand-off beside one that
   worked is `DROPPED`"); invariant 6 `:568-575`, the known difference.
 - **Architecture:** §9 `docs/architecture.md:725-728`, the *Corrected 2026-11-20* sentence, which
-  gets a superseded marker; §12 item `:2122-2133`.
+  gets a superseded marker; §12 item `:2122-2133`; and SPEC-094's *Resolved* entry `:3450-3453`,
+  which points at the open item *Whether a full client queue is retried* and is re-pointed at its
+  *Resolved* entry once FR-001 closes it.
 - **README:** `README.md:1128-1131` (`FlowControlLimitError` counted in `.failed`); `:1513`, the
   `sink.dropped` row's "a saturated buffer" remedy.
 - **Docstrings:** `sinks/kafka.py:256-259` (`rejected`, "a full local queue"); `:514-518`
@@ -548,9 +579,10 @@ still reads true after the FR, so it is checked and left alone.
   `tests/test_sink_losses.py:1128` `test_kafka_raises_only_when_every_produce_was_refused`; and
   `tests/test_sinks_refusal_deferral.py:96-97` (`_refusal`, Kafka's `BufferError`), which feeds
   `:157` and `:173`. Each moves to a non-`BufferError` refusal or to the new reading. The module
-  docstring of `tests/test_pubsub_round_wait.py:5` changes too. No test names
-  `FlowControlLimitError` today, so FR-001's tests are new. Re-run: the conformance gate's
-  `KafkaSink` row (its double raises `BufferError` on `refuse`, `tests/conformance_doubles.py:2233-2256`)
+  docstring of `tests/test_pubsub_round_wait.py:5` changes too. No test asserts a
+  `FlowControlLimitError` reading today. The driver stand-in tree already names the class
+  (`tests/driver_standins.py:75`), and FR-001's new tests raise it through that stand-in.
+  Re-run: the conformance gate's `KafkaSink` row (its double raises `BufferError` on `refuse`, `tests/conformance_doubles.py:2233-2256`)
   and `tests/sink_rigs.py:322-326`.
 
 ### Sites of FR-002 (#65, Q8)
@@ -586,7 +618,9 @@ still reads true after the FR, so it is checked and left alone.
 - **Tests:** `tests/conformance_pins.py:88` (`_FINDING_15`), `:106-117` (both pins), and the PINS
   docstring `:119-120`; `tests/test_conformance_gate.py:844`; `tests/test_resend_marks.py:446-447`;
   the conformance doubles `tests/conformance_doubles.py:1238-1262` and `:1283ff` (`PGConnection`,
-  which gains `transaction()`); and `:1415-1430` and `:1466-1486` (the SQLite proxy).
+  which gains `transaction()`); and `:1415-1430` and `:1466-1486` (the SQLite proxy). Stays: the
+  autocommit variants in `tests/conformance_classes.py:205-278`, which keep running the
+  `autocommit` fault and now read green.
 
 ### Sites of FR-004 (#58, Q14)
 
@@ -685,17 +719,25 @@ def adjudicate_positional[T](
 # src/log_foundry/sinks/kinesis.py
 class KinesisSink:
     MAX_RECORDS = 500
-    MAX_REQUEST_BYTES = 10 * 1024 * 1024          # was 5 MiB
+    MAX_REQUEST_BYTES = 5 * 1024 * 1024           # unchanged
     MAX_RECORD_BYTES = 1024 * 1024                # unchanged
     max_record_bytes: int | None
 _SERVICE_MAX_BYTES: Final = 10_485_760            # record and request ceiling (PutRecords)
 _LIMIT_FLOOR: Final = 1_048_576                   # MaxRecordSizeInKiB's least, 1024 KiB
+# per run:
+record = min(self.MAX_RECORD_BYTES if self.max_record_bytes is None else self.max_record_bytes,
+             _SERVICE_MAX_BYTES)
+request = min(max(self.MAX_REQUEST_BYTES, record), _SERVICE_MAX_BYTES)
 
 # src/log_foundry/sinks/postgres.py — PostgresSink._insert_round, per mode
 if _in_autocommit(conn):
-    with conn.cursor() as cur, conn.transaction():
-        for chunk in chunks: cur.executemany(sql, chunk)
-        sending = True            # the block's exit is COMMIT
+    try:
+        with conn.cursor() as cur, conn.transaction():
+            for chunk in chunks: cur.executemany(sql, chunk)
+            sending = True        # the block's exit is COMMIT
+    except Exception as err:
+        self._rollback()          # after the block exits: a no-op when IDLE, the absorbed line when broken
+        return Called(None, error=err, ..., reached=sending and _state_may_have_landed(err))
 else:
     with conn.cursor() as cur:
         for chunk in chunks: cur.executemany(sql, chunk)
@@ -718,7 +760,8 @@ else:
 KinesisSink(stream_name, *, client=None, partition_key_field="trace_id", max_retries=3,
             max_record_bytes=None)
 
-KinesisSink("logs", max_record_bytes=4 * 1024 * 1024)   # a stream raised to 4 MiB records
+KinesisSink("logs", max_record_bytes=4 * 1024 * 1024)   # 4 MiB records, 5 MiB requests
+KinesisSink("logs", max_record_bytes=8 * 1024 * 1024)   # 8 MiB records, 8 MiB requests
 KinesisSink("logs", max_record_bytes=512 * 1024)        # ValueError at construction
 ```
 
@@ -766,7 +809,7 @@ docs/invariants.md, docs/architecture.md, README.md, docs/release-notes/v1.3.2.m
 
 ### Phase 3: Kinesis limit (FR-006)
 
-- The argument, its judgement, the run's limits, the raised request cap and the oversize line.
+- The argument, its judgement, the run's record limit and request budget, and the oversize line.
 - The numeric-door, signature and typed-consumer rosters, and the Kinesis tests named above.
 
 ### Phase 4: ClickHouse rule and corpus (FR-007)
@@ -808,3 +851,10 @@ docs/invariants.md, docs/architecture.md, README.md, docs/release-notes/v1.3.2.m
 - **Short arrays were found while re-measuring #58.** `{"FailedRecordCount": 0, "Records": [{}]}`
   and `{"items": [{}]}` for three events each read `accepted=3`. They are outside Q14's wording, so
   they are filed rather than fixed here.
+- **2026-11-30, revised after the spec review.** FR-003's autocommit path calls `_rollback()` after
+  the transaction block exits, because the block swallows a failed `ROLLBACK` that today's path
+  announces. FR-006 keeps the 5 MiB default request budget instead of raising it to 10 MiB, for the
+  reason its Description gives. The criteria that need the real services are named as owed until
+  the PR's integration run. The sites list gained SPEC-094's *Resolved* entry, the Pub/Sub stand-in
+  and the conformance autocommit variants. FR-007's open clause on PostgreSQL and SQLite became the
+  review's measurement.
