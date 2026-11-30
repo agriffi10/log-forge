@@ -1060,6 +1060,11 @@ SPEC-045's completion this heading read "**None.**" while §13 carried six such 
 constraints — a register saying it was empty when it was not. Each entry below names what would
 close it.
 
+**Every item open on 2026-11-30 has a disposition.** `docs/audits/2026-11-30-section-12-triage.md`
+sorts each into building or recording, records Andrew's seventeen rulings of that day, and groups the
+work into proposed specs. Read an item's row there before writing a spec that takes it; the item
+itself stays here until a spec resolves it or a change moves it to §13.
+
 ### Open
 
 - **One value `ClickHouseSink`'s typed columns refuse costs its whole insert chunk** (invariant 8;
