@@ -237,18 +237,26 @@ four times each. All three counted the same `failed`.
   it. `sending` becomes true after the last chunk, inside the block, so a raise from the block's
   exit, which is the `COMMIT`, is read as today's commit stage. A raise from a statement inside the
   block is read as a statement raise, `reached=False`. On any raise, the sink calls
-  `self._rollback()` once the block has exited, as the non-autocommit path does. The block's own
-  exit swallows a `ROLLBACK` that fails without a word (measured against real PostgreSQL with the
-  backend killed), while `_rollback()` (`postgres.py:735-738`) writes `absorbed a failure while
-  PostgresSink.rollback (OperationalError)`. Calling it keeps that line on both paths. On an idle
+  `self._rollback()` once the block has exited, as the non-autocommit path does. When the backend
+  is gone, the block's exit writes nothing: psycopg 3.3.9's `Transaction.__exit__` runs no exit
+  step while `pgconn.status` is not `OK` (`psycopg/transaction.py:281-286`), measured against real
+  PostgreSQL 17 with the backend killed mid-round. Only a `ROLLBACK` that fails while the status is
+  still `OK` reaches psycopg's own `logger.warning("error ignored in rollback ...")`. Then
+  `_rollback()` (`postgres.py:735-738`) raises `OperationalError` on both paths and writes
+  `absorbed a failure while PostgresSink.rollback (OperationalError)`. Calling it keeps that line
+  on both paths. On an idle
   connection it does nothing, because psycopg's `_rollback_gen` returns early there. The result
   carries the statement's error, or the `COMMIT`'s, never the rollback's.
 - `SQLiteSink`, `in_transaction` true (Python 3.12's `autocommit=False`, or a transaction the
   caller left open): the code stays `with self._conn: executemany(...)`.
 - `SQLiteSink`, `in_transaction` false (the legacy default, `isolation_level=None`, or
   `autocommit=True`): the sink executes `BEGIN`, then `executemany`, then the SQL statement
-  `COMMIT`. On a raise, if `in_transaction` is true it executes the SQL statement `ROLLBACK`,
-  absorbing an `sqlite3.Error` from it, and the original error propagates. The sink never relies on
+  `COMMIT`. On a raise, if `in_transaction` is true it executes the SQL statement `ROLLBACK`; an
+  `sqlite3.Error` from it is absorbed with the line `absorbed a failure while SQLiteSink.rollback
+  (<Type>)`, as `PostgresSink._rollback` writes its own, and the original error propagates. Only an
+  `in_transaction` that is exactly `False` takes this path: a connection whose attribute is
+  missing, raises or holds anything else is written through `with self._conn`, as today. The sink
+  never relies on
   `conn.rollback()` or `with conn` here, because both do nothing under `autocommit=True`, and
   `BEGIN` raises inside a transaction that is already open.
 
@@ -284,9 +292,9 @@ gone, so `_state_may_have_landed` reads only a raise at the commit stage.
       `tests/conformance_pins.py`, with `_FINDING_15` and the PINS docstring's count. The gate
       shows both rows green.
       `test_a_check_removed_from_judge_frees_the_row_it_holds`'s `duplicate` case is re-pointed
-      at a shipped row whose verdict still includes `duplicate`. If no shipped row does, the case
-      is removed and `duplicate` stays held by a hand-built round through `cb.judge`, as its
-      docstring says `partition` is (invariant 2).
+      at `CallbackSink-taken-then-raised`, a shipped row whose departure
+      (*callable-raises-after-keeping*) still reads `duplicate`. The register's totals in
+      `test_the_register_holds_the_totals_of_fr_004` move with the two pins (invariant 2).
 - [ ] The sites listed under *Sites of FR-003* say what this FR built. The sink-delivery
       decision *A resend after a send that may have landed is counted* has its `PostgresSink` row
       rewritten, with a dated History entry. §12's *Resolved* entry says Q7 superseded the item's
@@ -616,7 +624,11 @@ still reads true after the FR, so it is checked and left alone.
   `sinks/sqlite.py:293-296` (`emit`, "`with connection` opens a transaction"); `:396` (`_insert`)
   and its code `:409-412`; `:200-203` (the `connection` argument) gains the autocommit sentence.
 - **Tests:** `tests/conformance_pins.py:88` (`_FINDING_15`), `:106-117` (both pins), and the PINS
-  docstring `:119-120`; `tests/test_conformance_gate.py:844`; `tests/test_resend_marks.py:446-447`;
+  docstring `:119-120`; `tests/test_conformance_gate.py:844`, whose `duplicate` case is re-pointed
+  at `CallbackSink-taken-then-raised` (the departure *callable-raises-after-keeping* still reads
+  `duplicate`), and `:1118-1126` (`test_the_register_holds_the_totals_of_fr_004`: pinned rows 6 to
+  4, the row total 233 to 235, pinned items 3 to 2, `len(cp.PINS)` 4 to 2, and its docstring);
+  `tests/test_resend_marks.py:446-447`;
   the conformance doubles `tests/conformance_doubles.py:1238-1262` and `:1283ff` (`PGConnection`,
   which gains `transaction()`); and `:1415-1430` and `:1466-1486` (the SQLite proxy). Stays: the
   autocommit variants in `tests/conformance_classes.py:205-278`, which keep running the
@@ -672,9 +684,10 @@ still reads true after the FR, so it is checked and left alone.
   limit"), and the class `Attributes:` (adds `max_record_bytes`).
 - **Tests:** `tests/test_sinks_kinesis.py:1` (module docstring "500/5MB"); `:210-243`
   `test_the_request_budget_charges_the_partition_key_it_sends`; `:348`, `:366`;
-  `tests/conformance_classes.py:490` and `:646`; `tests/test_numeric_doors.py:161-165` and its
-  limit test beside `:441`; `tests/typed_consumer/accepts.py`; `tests/test_sinks_encode.py:641-642`
-  and `:687-688` (`BASE_PUBLIC`).
+  `tests/conformance_classes.py:490` and `:646`, and `tests/test_conformance_gate.py:150` (the
+  parameter total, 176 to 177); a limit test in `tests/test_numeric_doors.py` beside `:441` (its
+  `max_retries` table at `:161-165` needs no change); `tests/typed_consumer/accepts.py`;
+  `tests/test_sinks_encode.py:841` (`LIMIT_GAINED`; `BASE_PUBLIC` stays as SPEC-069 found it).
 
 ### Sites of FR-007 (#1)
 
@@ -744,13 +757,15 @@ else:
     sending = True; conn.commit() # unchanged; _rollback() on a raise
 
 # src/log_foundry/sinks/sqlite.py — SQLiteSink._insert, per state
-if conn.in_transaction:
+if _in_transaction(conn):        # True unless conn.in_transaction is exactly False
     with conn: conn.executemany(sql, rows)                      # unchanged
 else:
     conn.execute("BEGIN")
     try: conn.executemany(sql, rows); conn.execute("COMMIT")
     except BaseException:
-        if conn.in_transaction: absorb_sqlite_error(conn.execute, "ROLLBACK")
+        if _in_transaction(conn):
+            try: conn.execute("ROLLBACK")
+            except sqlite3.Error as err: _diag.absorbed("SQLiteSink.rollback", err)
         raise
 ```
 
@@ -858,3 +873,10 @@ docs/invariants.md, docs/architecture.md, README.md, docs/release-notes/v1.3.2.m
   the PR's integration run. The sites list gained SPEC-094's *Resolved* entry, the Pub/Sub stand-in
   and the conformance autocommit variants. FR-007's open clause on PostgreSQL and SQLite became the
   review's measurement.
+- **2026-11-30, corrected after the plan review.** FR-003's sentence on a failed `ROLLBACK` now
+  says when psycopg writes nothing (a broken backend, `transaction.py:281-286`) and when it logs a
+  warning (a failed `ROLLBACK` while the connection status is still `OK`). The SQLite mechanism
+  names the inlined `ROLLBACK` and its absorbed line in place of a helper that does not exist, and
+  reads only an exact `False` `in_transaction` as outside a transaction. The sites lists gained
+  `test_conformance_gate.py:150` and `:1118-1126`, moved FR-006's encode site to `LIMIT_GAINED`,
+  and re-pointed the `duplicate` gate case at `CallbackSink-taken-then-raised`.
