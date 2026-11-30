@@ -27,7 +27,10 @@ another thread overtook could have its sink closed twice, one close after the ot
 narrow cases a sink held by the one it installed was left unclosed; both are fixed. No signature,
 default or diagnostic line changes. Two other orders of that race can still close a sink
 twice, and a sink held by a wrapper of your own whose `close()` leaves it alone can still be left
-unclosed; the notes' *Known gaps* describes both.
+unclosed. In one narrow order, a log made outside any span during the race now leaves the sink
+written after its last close, where 1.3.0 closed it again by accident, and in the fixed order
+`shutdown()` can still print that the sink may be left open. The notes' *Known gaps* describes
+all four.
 [**Full release notes**](https://github.com/agriffi10/log-forge/blob/v1.3.1/docs/release-notes/v1.3.1.md).
 
 ## 1.3.0 — 2026-11-29

@@ -58,7 +58,9 @@ SPEC-080 and five fixes by PR number, so a spec or a library fix landing before 
 it the same way. `v1.2.0`'s names SPEC-069 – SPEC-079, SPEC-081 and SPEC-083 and nineteen fixes by
 PR number, and is exposed the same way. `v1.3.0`'s names SPEC-082, SPEC-084 – SPEC-105 and
 SPEC-107 and three fixes by PR number, and says SPEC-106 shipped nothing because it was still a
-Draft at the tag, so it was exposed on both counts until the tag was cut. That is not hypothetical: `v1.0.2`'s row was written before #283 and #284 landed,
+Draft at the tag, so it was exposed on both counts until the tag was cut. `v1.3.1`'s names
+SPEC-106, SPEC-108, SPEC-109 and SPEC-110 and says no library fix shipped without a spec, so a
+spec or a library fix with no spec landing before the tag falsifies it. That is not hypothetical: `v1.0.2`'s row was written before #283 and #284 landed,
 was tagged naming two no-spec fixes where the tag carried four, and was corrected after the tag. `docs/specs/index.yaml` (generated from each spec's
 frontmatter; the old `INDEX.md`'s status table moved there, its arcs to `ARCS.md`) is where
 the range actually ends, so re-derive from it either way. **The tag is cut under a different
