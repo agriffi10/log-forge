@@ -2,8 +2,8 @@ name: CI
 
 # Deliberately NOT `push: branches: [main]`. `release.yml` runs on that same push and its first
 # job is `uses: ./.github/workflows/ci.yml` — this identical gate, on the identical tree — so a
-# push trigger here ran the whole matrix a second time for no extra answer. Measured over the two
-# weeks to 2026-09-01: 21 merges, each firing a redundant 2-job matrix at ~155 s a leg.
+# push trigger here ran the whole matrix a second time for no extra answer: `e565e221`'s message
+# counts 21 merges over its measurement window, each firing a redundant 2-job matrix.
 #
 # The gate is not weakened by dropping it. A merge to main is still fully tested, by the copy
 # release.yml calls before it is allowed to publish, and a `v*` tag was only ever covered by that
@@ -117,13 +117,14 @@ jobs:
           python-version: ${{ matrix.python-version }}
 
       # Deliberately uncached, and the measurement is why. Installing Poetry and the dev group
-      # takes ~18 s against ~49 s of tests, so caching is now the smaller half of a ~70 s job
-      # rather than the small corner of a ~166 s one -- a better case than before parallelism,
+      # takes ~18 s (`e565e221`) against ~49 s of tests, so caching is now the smaller half of a
+      # ~70 s job (both from run 33558952018, PR #187's CI) rather than the small corner of a
+      # ~166 s one (`e565e221`) -- a better case than before parallelism,
       # and still not a good one, because the ceiling is a few seconds of a restore that is not
       # free either. Caching would also
       # put a restorable cache into the workflow `release.yml` calls immediately before it
       # publishes to PyPI with `id-token: write` — the cache-poisoning shape zizmor audits for.
-      # Not worth ~5 s on the one path where a poisoned input reaches consumers.
+      # Not worth ~5 s (`e565e221`) on the one path where a poisoned input reaches consumers.
       # The test figures above are from when this was written: the suite has since grown, so the
       # test step is longer (206 s in run 43739925007) and the install a smaller share of the job
       # still, which only strengthens the conclusion.
@@ -143,9 +144,9 @@ jobs:
       # `[tool.pytest.ini_options] addopts` in pyproject.toml, so this is the identical command a
       # developer runs as the pre-push gate — no drift between what CI proves and what a human can
       # reproduce, and the reasoning and measurements for the worker count live beside the setting
-      # rather than here. Measured on this runner: the step fell from 141 s to ~49 s at the
-      # first setting. The suite has grown a great deal since, so do not expect that figure:
-      # run 43739925007 took 206 s for this step.
+      # rather than here. Measured on this runner: the step fell from 141 s (`e565e221`) to ~49 s
+      # (run 33558952018) at the first setting. The suite has grown a great deal since, so do not
+      # expect that figure: run 43739925007 took 206 s for this step.
       #
       # To debug serially, `-n 0` overrides it.
       - name: Test (pytest)

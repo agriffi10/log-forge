@@ -66,8 +66,11 @@ changed diagnostic strings. No public name, argument or default changes.
 
 ## Follow-ups
 
-- **Owed until the PR's CI is green:** FR-002's `VARCHAR(5)` integration case and the extras-leg
-  class-existence check run in `integration.yml`.
+- ~~**Owed until the PR's CI is green:** FR-002's `VARCHAR(5)` integration case and the extras-leg
+  class-existence check run in `integration.yml`.~~ Settled by run 42396295068 (Integration /
+  `sinks against real services`) on `9dad1fa2`, PR #308's head commit: concluded success, the
+  `VARCHAR(5)` case ran in `test_postgres.py` with no skip or xfail, and neither it nor the
+  class-existence check carries a skip condition that fires there.
 - **SPEC-072 onward:** the worker still re-sends a batch that raised for a non-retryable failure,
   one sink attempt per worker attempt; SPEC-072's verdict is where that ends.
 

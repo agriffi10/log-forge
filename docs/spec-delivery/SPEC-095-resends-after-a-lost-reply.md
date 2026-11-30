@@ -80,6 +80,10 @@ export with its `__file__` printed; output in `spec095_build_results.txt` (Pytho
 - **The local MongoDB integration run** of `test_a_resend_after_a_lost_reply_is_read_as_delivered`
   passed with the rest of `tests/integration/test_mongo.py`: 35 passed, exit 0.
 
-**Owed until the PR's CI:** the `integration.yml` run FR-003's last criterion names, against the
+~~**Owed until the PR's CI:** the `integration.yml` run FR-003's last criterion names, against the
 real MongoDB service, triggered by the PR since its path filter includes
-`src/log_foundry/sinks/**`; and the ordinary `CI / test` job on Python 3.12 and 3.13.
+`src/log_foundry/sinks/**`; and the ordinary `CI / test` job on Python 3.12 and 3.13.~~ Settled by
+run 45037431788 (Integration / `sinks against real services`) and run 45037431841 (CI /
+`test (py3.12)` and `test (py3.13)`) on `db9d5130`, PR #414's head commit: both concluded success,
+`test_a_resend_after_a_lost_reply_is_read_as_delivered` ran in `test_mongo.py` with no skip or
+xfail, and it and `tests/test_resend_marks.py` carry no skip condition that fires there.

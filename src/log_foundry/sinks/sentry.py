@@ -363,9 +363,11 @@ class SentrySink:
 
     @property
     def log_foundry_stop_signal(self) -> threading.Event | None:
-        """The worker's shutdown event, forwarded to whatever actually holds the retry loop.
+        """This sink's own stop signal, forwarded to whatever actually holds the retry loop.
 
-        The worker sets this on the configured sink (SPEC-027 FR-002), and a wrapper is not
+        The library sets this on the configured sink (SPEC-027 FR-002), and since SPEC-098 it is
+        the sink's own event, not the worker's: every stop sets it, and a ``configure()`` that
+        installs the sink again clears it. A wrapper is not
         where the waiting happens. Without the forward the attribute is set on an object that
         never waits, and the backoff one level down stays uninterruptible — which is the whole
         defect, moved rather than fixed.
@@ -386,7 +388,9 @@ class SentrySink:
         """Forwards the stop signal to the HTTP fallback, which is what waits.
 
         Args:
-          signal: The worker's shutdown event, or ``None``.
+          signal: The sink's own stop signal, which it forwards (SPEC-098): set when a shutdown
+            starts, staying set for a delivery after it, and cleared when ``configure()``
+            installs the sink again; or ``None``.
 
         Returns:
           None.

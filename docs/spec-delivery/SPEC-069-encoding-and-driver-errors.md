@@ -68,8 +68,11 @@ sinks gain a public `losses()`; no other public name, argument or `configure()` 
 
 ## Follow-ups
 
-- **Owed until the PR's CI is green:** FR-003's real-service criterion settles on the Integration
-  job against the compose PostgreSQL and MongoDB, not before the push.
+- ~~**Owed until the PR's CI is green:** FR-003's real-service criterion settles on the Integration
+  job against the compose PostgreSQL and MongoDB, not before the push.~~ Settled by run
+  42307833132 (Integration / `sinks against real services`) on `044f8193`, PR #307's head commit:
+  concluded success, `tests/integration/test_postgres.py` and `test_mongo.py` ran with no skip or
+  xfail, and their tests carry no skip condition that fires there.
 - ~~**Out of scope, still open:** a partial file or stream write leaves earlier lines for the retry
   to write again; a SQLite column value that cannot be bound (an integer past 64 bits, a `dict`)
   from a direct `emit` still costs the batch; a lone surrogate reaching `PostgresSink` through a

@@ -210,7 +210,7 @@ class _Operation:
       thread: The ident of the thread that built this token.
       grace_spent: Seconds this ``STOP`` spent waiting on swaps to decide, carved from its grace.
       unsettled: The swaps this ``STOP`` gave up waiting on and had not seen decide by its last
-        take, for the one line that says so.
+        take, for the not-decided lines :func:`_announce_unsettled` chooses between per swap.
       publishing_worker: The worker whose unset event made a take of this ``STOP`` decline,
         until the call has stopped it, or ``None``.
       installing: The sink a ``SWAP`` published before its config write installs, until the
@@ -5208,7 +5208,8 @@ def _close_owed(op: _Operation | None = None, *, bystander_wait: bool = True) ->
     same section it drops from :attr:`_Operation.unsettled` every swap the call gave up waiting
     on that has decided since: that swap's arm landed before this take, so the sink it installed
     is closed here (or, withheld, it armed nothing because a take already took that sink), and
-    :func:`_announce_unsettled` must not say it may be left open.
+    :func:`_announce_unsettled` writes no line for it. A swap still undecided here stays, and the
+    announce gives it one of its two lines by the record as it stands then.
 
     **One take is one decision, and its closes carry a keep** (SPEC-087 FR-002). The section
     records every sink it takes in the keep's *closed* map before any close starts, and the sinks
@@ -5453,8 +5454,10 @@ def _await_swap_decisions(op: _Operation, swaps: list[_Operation]) -> None:
     call's take, which closes the sink it installed — measured with a swap stuck in its first
     flush behind a 3 s ``emit``, whose decline armed B in time for the call to close it while a
     line written at this point said B might be left open. :func:`_close_owed` narrows the record
-    at each take and :func:`_announce_unsettled` writes the line after the last. An empty list
-    waits on nothing and records nothing, so an uncontended shutdown is unchanged.
+    at each take and :func:`_announce_unsettled` writes the line for each swap still in it after
+    the last, one of two by whether a take that saw the worker retired took that swap's sink and
+    the record no longer owes it (SPEC-111). An empty
+    list waits on nothing and records nothing, so an uncontended shutdown is unchanged.
 
     **Not the** ``config._sink_lock`` **barrier.** Holding that lock for the shutdown broke six
     shipped tests and regressed a backoff cut short by the stop signal; passing it as a barrier
@@ -5484,22 +5487,93 @@ def _await_swap_decisions(op: _Operation, swaps: list[_Operation]) -> None:
     op.unsettled = [swap for swap in swaps if not swap.decided.is_set()]
 
 
+_NOT_DECIDED = (
+    "shutdown() could not wait for a sink change in flight to take effect; the sink it "
+    "installs may be left open until the process exits"
+)
+"""The not-decided line for every unsettled swap that does not get :data:`_TAKEN_FIRST`.
+
+1.3.1's text, unchanged by SPEC-111.
+"""
+
+_TAKEN_FIRST = (
+    "shutdown() could not wait for a sink change in flight to take effect; the sink that change "
+    "installs was taken for closing; a sink the change keeps from the one it replaces may be left "
+    "open until exit"
+)
+"""The not-decided line for a swap a retired-worker take withheld, its sink no longer owed.
+
+Its "was taken for closing" clause states what :func:`_announce_unsettled` reads, and is passive
+and names no actor, because ``withheld`` and ``withheld_saw`` stay set after the take that marked
+them: a later ``shutdown()``, or the exit drain after one, that gives up on the same change
+writes this line though it took nothing itself. It says "taken for closing", never "closed",
+because the announce runs before the graced wait, so a close the take detached may still be
+running and ``shutdown()`` can return before it ends. Its "a sink the change keeps … may be left
+open until exit" clause is a hedge the condition does not read: whether the change will keep a
+sink is decided after the announce. It stays within ``_diag._MAX_DETAIL``, or ``_diag.pending``
+would cut it.
+"""
+
+
 def _announce_unsettled(op: _Operation) -> None:
-    """Writes the not-decided line, once, if a swap given up on had not decided by the last take.
+    """Writes the not-decided lines, each at most once, for the swaps the last take left unsettled.
 
     Called by :func:`_shutdown_worker` after its last take of the owed record. What is left in
     :attr:`_Operation.unsettled` is a swap that had still not decided when the call last took, in
-    that take's own critical section, so whatever it installs is armed after this call has
-    finished taking and is left for a later ``shutdown()`` or the exit, unless one of this call's
-    takes took that sink and saw the worker it retargets retired, in which case the change arms
-    nothing and the sink is already closed (SPEC-108 FR-001). The line is still written in that
-    case and still says the sink may be left open, which is then false; ``docs/architecture.md``
-    §12 holds that open (*shutdown()'s not-decided line says the sink a change installs may be
-    left open…*). A swap that decided in
-    time for a take was dropped from the record there, and its sink was closed by this call, so
-    no line is written for it. The residual window runs from the end of a swap's decision
-    section to its ``decided.set()``, a few bytecodes with no call in them, and a swap caught
-    there writes a line that was not needed, which is the safe direction.
+    that take's own critical section. A swap that decided in time for a take was dropped from the
+    list there, and its sink was closed by this call, so no line is written for it. The residual
+    window runs from the end of a swap's decision section to its ``decided.set()``, a few
+    bytecodes with no call in them, and a swap caught there writes a line that was not needed,
+    which is the safe direction.
+
+    **Each unsettled swap gets one of two lines** (SPEC-111 FR-002). A swap that a take withheld
+    (:attr:`_Operation.withheld`), whose marking take saw the worker already retired
+    (:attr:`_Operation.withheld_saw` not ``None``), and whose installed sink the owed record no
+    longer holds, gets :data:`_TAKEN_FIRST`: a take, this call's or an earlier or concurrent
+    stop's, took that sink for closing, and since that take saw the worker retired the change arms
+    nothing unless it cedes (SPEC-108 FR-001). The line names no actor, because the marks cannot
+    say which stop made them. Every other swap keeps :data:`_NOT_DECIDED`, unchanged since 1.3.1:
+    one not withheld, one whose take saw no worker or saw it unretired, one whose sink is owed
+    again (put back by a take that passed it over, or armed again), and one whose
+    :attr:`_Operation.installing` is ``None`` because the change has already ended. Up to 1.3.1
+    the one line was written in the first case too, saying the sink may be left open where the
+    change armed nothing and the take had the sink.
+
+    ``withheld_saw is not None`` is enough, rather than matching the worker the change retargets,
+    because a process has one worker: :func:`_get_worker` builds one only while none exists and
+    nothing clears it. The ``withheld`` term never changes the result, since ``withheld_saw`` is set
+    only beside it, and ``installing is not None`` would not either, but only because
+    ``owes(None)`` happens to read ``True`` (``owed.get(id(None)) is None``); both stay so the
+    condition says what it means rather than resting on that accident.
+
+    **The record is read here, at the announce**, not at the take: ``withheld`` only ever becomes
+    true and ``withheld_saw`` stays set once a take saw the worker retired, but ``owes`` moves both
+    ways after the last take, through a put-back, a re-arm or a cede's arm, and the line reports
+    the sink's state when it is written. The reads sit in one ``_state._lock`` section, with
+    ``installing`` read once per swap, and both lines are written after it, today's first; one call
+    writes at most two lines, one of each kind. An empty list returns before any lock, so a stop
+    with no swap given up on takes no more acquisitions than before.
+
+    **What each line can still overstate**, reasoned from the code rather than measured. Today's
+    line, for a withheld swap whose take saw no retired worker: if the change's first section runs
+    after that take and reads no live worker, it arms nothing unless it cedes, and the sink stays
+    closed; that needs the stop's grace to expire while the change sits between its publication
+    and :func:`_swap_sink`'s first section. Today's line, for a swap whose ``installing`` is
+    ``None``: the change decided after the last take, armed nothing and ended before the announce.
+    The new line, where another stop's take entry is put back: between that take and its put-back
+    the sink reads as not owed, so an announce in that window says it was taken for closing and the
+    put-back then returns it to the record. :func:`_close_owed`'s ``finally`` puts back what its
+    take did not hand off, whether it passed the sink over or was interrupted before the hand-off,
+    and a detached release puts back the ordered members it had not closed after a
+    ``BaseException`` (:func:`_release_ordered`, :func:`_release_after`); each needs a concurrent
+    stop. The new line, where a ``GRACED`` close's thread never starts: :func:`_start_closer`
+    finishes the entry without closing the sink and writes its own "left open" line. An earlier
+    stop's take is not an overstatement, since the line names no actor. And the new line,
+    measured in ``test_a_withheld_change_whose_take_saw_the_worker_retired_arms_when_it_cedes``:
+    a change that, released after the announce, keeps a sink from the one it replaces cedes it and
+    arms the sink it installs again, which a later ``shutdown()`` or the exit then closes a second
+    time; the line's "a sink the change keeps" clause names the kept sink, not that re-arm. Whether
+    a change will cede cannot be read here, because it has not decided.
 
     Args:
       op: The ``STOP`` whose wait gave up on some swaps, or on none.
@@ -5510,11 +5584,25 @@ def _announce_unsettled(op: _Operation) -> None:
     Raises:
       None.
     """
-    if op.unsettled:
-        _diag.pending(
-            "shutdown() could not wait for a sink change in flight to take effect; the sink it "
-            "installs may be left open until the process exits"
-        )
+    if not op.unsettled:
+        return
+    kept = taken = False
+    with _state._lock:
+        for swap in op.unsettled:
+            installing = swap.installing
+            if (
+                swap.withheld
+                and swap.withheld_saw is not None
+                and installing is not None
+                and not _state._closes.owes(installing)
+            ):
+                taken = True
+            else:
+                kept = True
+    if kept:
+        _diag.pending(_NOT_DECIDED)
+    if taken:
+        _diag.pending(_TAKEN_FIRST)
 
 
 def _on_stack(frame: FrameType | None, thread: int) -> bool:
@@ -6089,7 +6177,10 @@ def _shutdown_worker(
     displaced sink is still closed once and the installed one may be left for the exit. A swap
     the wait gave up on is announced only after the call's last take, by
     :func:`_announce_unsettled`, and only if it had still not decided by then: one that decides
-    during the drain has its sink closed by this call.
+    during the drain has its sink closed by this call. Each swap announced gets one of two lines:
+    that a take took the sink it installs for closing, where a take withheld it after seeing the
+    worker retired and the record no longer owes that sink, or else that the sink may be left
+    open until the process exits.
 
     **A stop made from inside a running command never waits on it** (SPEC-097 FR-002). At its
     entry :func:`_merged_or_deferred` decides whether this call runs at all: one made on a stop's

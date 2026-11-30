@@ -162,8 +162,8 @@ class TransformSink:
     Attributes:
       log_foundry_counters: The inner sink's own counters when it offers ``deliver``, else
         ``None``, fixed at construction.
-      log_foundry_stop_signal: The worker's shutdown event, stored where the engine reads it
-        statically and forwarded to the inner sink.
+      log_foundry_stop_signal: This wrapper's own stop signal (SPEC-098), stored where the
+        engine reads it statically and forwarded to the inner sink.
       max_retries: The ``max_retries`` the engine reads off the inner sink, copied at
         construction and read-only; ``None`` when this wrapper offers nothing or the engine would
         read the inner sink's as declaring none.
@@ -486,7 +486,8 @@ class TransformSink:
     def _forward_stop_signal(self, signal: threading.Event | None) -> None:
         """Forwards the stop signal to the inner sink, which is where the waiting happens.
 
-        The worker sets ``log_foundry_stop_signal`` on the configured sink (SPEC-027 FR-002).
+        The library sets ``log_foundry_stop_signal`` on the configured sink (SPEC-027 FR-002),
+        and since SPEC-098 it is this wrapper's own event, not the worker's.
         The engine's rounds over this wrapper read it from here, but the inner sink's own
         ``emit`` waits too, on the 1.x path. Without the forward that backoff one level down
         stays uninterruptible — which is the whole defect, moved rather than fixed.
@@ -494,7 +495,9 @@ class TransformSink:
         where the engine's static read finds it.
 
         Args:
-          signal: The worker's shutdown event, or ``None``.
+          signal: The wrapper's own stop signal, which it forwards (SPEC-098): set when a
+            shutdown starts, staying set for a delivery after it, and cleared when
+            ``configure()`` installs the sink again; or ``None``.
 
         Returns:
           None.
