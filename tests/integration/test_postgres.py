@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING
 import psycopg
 import pytest
 
+import column_corpus
 from log_foundry.sinks.base import SinkDeliveryError
 from log_foundry.sinks.postgres import PostgresSink
 
@@ -294,3 +295,31 @@ def test_a_check_refusing_chunk_two_writes_nothing_on_either_connection(
     with psycopg.connect(dsn(endpoint)) as conn, conn.cursor() as cur:
         cur.execute(f"SELECT count(*) FROM {table}")
         assert cur.fetchone()[0] == 0
+
+
+@pytest.mark.parametrize(("kind", "column"), column_corpus.cases("postgres"))
+def test_postgres_corpus(
+    kind: str,
+    column: str,
+    services_are_up: dict[str, Endpoint],
+    table: str,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """SPEC-113 FR-007 AC4 on ``PostgresSink``: each kind lands or drops alone, as the table says.
+
+    The corpus asks no change of this sink; it holds the outcomes the spec review measured, NaN
+    and the two surrogate kinds dropped alone, everything else landed.
+    """
+    endpoint = services_are_up["postgres"]
+    sink = PostgresSink(table, dsn=dsn(endpoint), create_table=True, max_retries=0)
+    capsys.readouterr()
+    sink.emit(column_corpus.chunk(kind, column))
+    losses = sink.losses()
+    sink.close()
+    dropped, failed = (0, 0) if losses is None else (losses.dropped, losses.failed)
+    lost = [line for line in capsys.readouterr().err.splitlines() if "lost" in line]
+    with psycopg.connect(dsn(endpoint)) as conn, conn.cursor() as cur:
+        cur.execute(f"SELECT event FROM {table}")
+        ns = column_corpus.landed_ns(row[0] for row in cur.fetchall())
+    faults = column_corpus.verdict_faults("postgres", kind, column, ns, dropped, failed, lost)
+    assert faults == []

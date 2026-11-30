@@ -15,7 +15,13 @@ from typing import Any, Self
 
 import pytest
 
-from log_foundry.sinks._encode import column_value, refuse_surrogate
+import column_corpus
+from log_foundry.sinks._encode import (
+    column_value,
+    float_column_value,
+    refuse_surrogate,
+    text_column_value,
+)
 from log_foundry.sinks.postgres import PostgresSink
 from log_foundry.sinks.sqlite import SQLiteSink
 from log_foundry.sinks.transform import TransformSink
@@ -235,3 +241,91 @@ def test_postgres_drops_only_the_event_with_a_non_finite_float(
     assert [json.loads(str(row[-1]))["n"] for row in conn.rows] == [1, 3]
     assert (sink.losses().dropped, sink.losses().failed) == (1, 0)
     assert "PostgresSink, encoding raised ValueError" in capsys.readouterr().err
+
+
+# --- SPEC-113 FR-007: ClickHouseSink's typed columns ------------------------------------------
+
+
+_TEXT = {
+    "dict": '{"a": 1}',
+    "mixed-list": '[1, "a"]',
+    "ragged-list": "[[1], [1, 2]]",
+    "list-holding-dict": '[{"a": 1}]',
+    "int": "42",
+    "int-past-int64": "1180591620717411303424",
+    "bool": "true",
+    "float": "1.5",
+    "nan": "NaN",
+    "text": "abc",
+    "numeric-text": "1.5",
+}
+"""``text_column_value`` per corpus kind: JSON text for anything not a ``str``, a ``str`` as is."""
+
+_FLOAT = {
+    "dict": None,
+    "mixed-list": None,
+    "ragged-list": None,
+    "list-holding-dict": None,
+    "int": 42.0,
+    "int-past-int64": float(2**70),
+    "bool": 1.0,
+    "float": 1.5,
+    "text": None,
+    "numeric-text": None,
+    "lone-surrogate": None,
+    "surrogate-pair": None,
+}
+"""``float_column_value`` per corpus kind; NaN is held apart, since NaN equals nothing."""
+
+
+@pytest.mark.parametrize("kind", sorted(column_corpus.KINDS))
+def test_text_column_value_follows_the_rule(kind: str) -> None:
+    """SPEC-113 FR-007 AC1 (invariant 8): an exact ``str``, or a raise for non-UTF-8 text."""
+    value = column_corpus.KINDS[kind]
+    if kind in column_corpus.SURROGATES:
+        with pytest.raises(UnicodeEncodeError):
+            text_column_value(value)
+        return
+    bound = text_column_value(value)
+    assert type(bound) is str
+    assert bound == _TEXT[kind]
+
+
+@pytest.mark.parametrize("kind", sorted(column_corpus.KINDS))
+def test_float_column_value_follows_the_rule(kind: str) -> None:
+    """SPEC-113 FR-007 AC1: an exact ``float`` for a number, ``None`` for anything else."""
+    bound = float_column_value(column_corpus.KINDS[kind])
+    if kind == "nan":
+        assert type(bound) is float and bound != bound
+        return
+    assert bound == _FLOAT[kind]
+    assert type(bound) is (float if _FLOAT[kind] is not None else type(None))
+
+
+def test_the_typed_column_helpers_read_none_and_hostile_subclasses_by_real_type() -> None:
+    """SPEC-113 FR-007 AC1: ``None`` passes; a subclass's own methods never run; builtins return."""
+
+    class Hostile(str):
+        def __str__(self) -> str:
+            raise AssertionError("ran __str__")
+
+        def encode(self, *args: object, **kwargs: object) -> bytes:
+            raise AssertionError("ran encode")
+
+    class Sinking(float):
+        def __float__(self) -> float:
+            raise AssertionError("ran __float__")
+
+    class Big(int):
+        def __int__(self) -> int:
+            raise AssertionError("ran __int__")
+
+    assert text_column_value(None) is None
+    assert float_column_value(None) is None
+    text = text_column_value(Hostile("caf\u00e9"))
+    assert type(text) is str and text == "caf\u00e9"
+    number = float_column_value(Sinking(2.5))
+    assert type(number) is float and number == 2.5
+    big = float_column_value(Big(3))
+    assert type(big) is float and big == 3.0
+    assert float_column_value(2**2000) is None, "an int too large for a float binds as None"

@@ -290,7 +290,9 @@ def column_value(value: object, *, int64: bool) -> object:
     """Returns a projected column's value as the driver can bind it, or as its JSON text.
 
     ``SQLiteSink`` and ``PostgresSink`` project a few top-level values into text columns beside
-    the whole event's JSON, and a value the driver cannot bind used to cost the whole batch:
+    the whole event's JSON (``ClickHouseSink``'s typed columns take :func:`text_column_value` and
+    :func:`float_column_value` instead, SPEC-113 FR-007), and a value the driver cannot bind used
+    to cost the whole batch:
     ``sqlite3`` refuses a ``dict``, a ``list`` and an integer outside the signed 64-bit range
     (that one as a bare ``OverflowError``, nothing counted), and psycopg a ``dict`` and a
     ``list`` that is mixed, ragged or holds a ``dict``, each measured at ``a8e91fac``. A
@@ -333,6 +335,78 @@ def column_value(value: object, *, int64: bool) -> object:
             return value
         return int.__repr__(number)
     return json.dumps(value)
+
+
+def text_column_value(value: object) -> str | None:
+    """Returns a value as a ``Nullable(String)`` column binds it, or raises for non-UTF-8 text.
+
+    ``ClickHouseSink`` provisions seven ``Nullable(String)`` columns, and clickhouse-connect
+    refuses every value there that is neither a ``str`` nor ``None`` (``AttributeError``), and a
+    lone surrogate (``UnicodeEncodeError``), measured at ``b52cd38e`` against clickhouse-connect
+    1.4.2. A refusal failed the chunk's one ``insert``, so one bad value cost every event in it
+    (SPEC-113 FR-007). The rule: ``None`` binds as ``None``; a ``str``, read by its real type, binds
+    as an exact ``str`` through ``str.__str__``, so no method a subclass defines runs; anything
+    else, an ``int``, ``bool``, ``float`` or container, binds as ``json.dumps(value)``, the JSON
+    text the event column already holds for it. The column is a filter beside the record, not the
+    record, so a repair marks nothing, counts nothing and announces nothing (*A projected column
+    the driver cannot bind is bound as its JSON text*).
+
+    A ``str`` that is not UTF-8 — a lone surrogate, or a surrogate pair held as two code points,
+    which only a direct ``emit`` brings — is not repaired: it raises here, and the encode step
+    drops that event alone, counted and announced, as :func:`column_value` does for SQLite and
+    PostgreSQL.
+
+    Args:
+      value: The column's value as the event holds it.
+
+    Returns:
+      ``None``, an exact ``str``, or the value's JSON text.
+
+    Raises:
+      UnicodeEncodeError: If ``value`` is a string that does not encode as UTF-8.
+    """
+    if value is None:
+        return None
+    if _diag.is_a(value, str):
+        text = str.__str__(value)
+        if not str.isascii(text):
+            str.encode(text, "utf-8")
+        return text
+    return json.dumps(value)
+
+
+def float_column_value(value: object) -> float | None:
+    """Returns a value as a ``Nullable(Float64)`` column binds it: a ``float``, or ``None``.
+
+    ``ClickHouseSink``'s ``duration_ms`` column is ``Nullable(Float64)``, where clickhouse-connect
+    refuses ``'abc'`` (``ValueError``), a ``list`` and a ``dict`` (``TypeError``), and accepts
+    ``'1.5'`` by parsing it (SPEC-113 FR-007). The rule: ``None`` binds as ``None``; a ``float``
+    as ``float.__float__(value)``, NaN and the infinities included, which ``Float64`` stores; an
+    ``int``, ``bool`` included and read through ``int.__int__``, as its ``float``, or as ``None``
+    when that conversion overflows; anything else as ``None``, every ``str`` included, a numeric
+    one too, so the rule does not lean on the driver's own parsing (as Andrew chose on 2026-11-13
+    over a rule predicting which lists psycopg adapts). The event column keeps the original value,
+    so nothing is marked, counted or announced.
+
+    Args:
+      value: The column's value as the event holds it.
+
+    Returns:
+      An exact ``float``, or ``None``.
+
+    Raises:
+      None.
+    """
+    if value is None:
+        return None
+    if _diag.is_a(value, float):
+        return float.__float__(value)
+    if _diag.is_a(value, int):
+        try:
+            return float(int.__int__(value))
+        except OverflowError:
+            return None
+    return None
 
 
 def refuse_surrogate(event: dict[str, object], text: str) -> None:
