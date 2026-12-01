@@ -1265,6 +1265,21 @@ itself stays here until a spec resolves it or a change moves it to §13.
   inside the setter, and with the shared lock both hang until killed at 10 s. The same at
   `a92095fc`, so not a regression. **Closed by** the same mark around those two offers, so the
   setter's own `shutdown()` passes the sink over as the orphan route's does.
+- **A late worker can be reported as timed out when nothing is wedged** (the system-frame review
+  of SPEC-116 and SPEC-117 combined; invariants 6 and 11). On `_shutdown_worker`'s no-worker
+  branch the first pass's graced waits, SPEC-116's mark wait and the older bystander wait, spend
+  the call's one closer grace before a late worker is claimed and joined. With
+  `shutdown(timeout=T)` and T at most 2 s that leaves the late worker's join about 0 s, so the call
+  writes `shutdown timed out after 1s; the sink is left open because the worker thread is still
+  using it; N event(s) in flight` and sets `stopped_reason="ShutdownTimeout"`, though the worker
+  finishes milliseconds later with nothing queued and `unaccounted` 0. The worker-path twin joins
+  first and reports nothing. Reproduced 3 of 3 by `probe_bound.py late 1 30` and
+  `probe_bound_spam.py late 1 30`, kept outside the repository with SPEC-116's build notes
+  (`spec-116-build/`). The shape predates SPEC-116: `probe_bystander.py 1` writes the same false
+  line at `c4f5d6ab` through the bystander wait. SPEC-116 adds a trigger, an orphan log on another
+  thread whose `emit` outlasts the budget while a `@trace` starts during the shutdown. **Closed
+  by** deferring the no-worker branch's first-pass graced waits until a registered late worker is
+  claimed and its event set.
 - **`test_concurrent_callers_over_seeds` does not assert its last caller's outcome** (SPEC-116's
   system-frame diff review; invariant 5). The test's `last` thread
   (`tests/test_shared_sink_swap.py`) makes a `configure(sink=graph())` that races `shutdown()`, and

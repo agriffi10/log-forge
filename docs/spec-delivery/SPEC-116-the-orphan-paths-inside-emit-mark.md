@@ -97,3 +97,9 @@
 - `op.exiting` is set in the entry section after `claim_stop`, which must run no sink code on the
   stopping thread.
 
+**Outcome.** SPEC-117 landed first and SPEC-116 second, squashed and rebased onto `c4f5d6ab` as
+`0323292c`. All three notes were re-checked there and hold. The second was measured benign at T
+of 0.5, 1, 3 and none: 0.505, 1.001, 2.002 and 2.005 s, with `unaccounted` 0. The combined sequence's system-frame review filed one item under §12, *A late
+worker can be reported as timed out when nothing is wedged*. Combined gates at `0323292c`: full
+pytest 14272 passed, and a model soak at seeds 0-499 ran 1500 of 1500 clean.
+

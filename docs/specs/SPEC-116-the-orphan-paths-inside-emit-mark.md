@@ -130,6 +130,9 @@ Every decision this spec makes that changes what a caller sees, with its cost:
   any mark closes its own sink from inside the setter*), and not fixed here.
 - **The concurrent-callers test's unasserted refusal**, filed under §12's `### Open` the same day
   (*`test_concurrent_callers_over_seeds` does not assert its last caller's outcome*), for Spec C.
+- **A late worker reported as timed out when nothing is wedged**, filed under §12's `### Open` by
+  the system-frame review of SPEC-116 and SPEC-117 combined (*A late worker can be reported as
+  timed out when nothing is wedged*): the shape predates this spec, which adds a trigger.
 - **The double announcement this spec files.** It is filed under `### Open`, measured and with a
   closer, and fixed by a later spec. Nothing in FR-001 to FR-006 needs it.
 - **The worker path's own guard.** A drain thread inside a sink is answered by

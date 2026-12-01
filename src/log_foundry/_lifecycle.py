@@ -1967,8 +1967,10 @@ class Runtime:
         swap then left that sink owed and open after the shutdown returned, where the swap's own
         no-worker branch releases it. The one exception is a sink an orphan log first reached
         after the call's first take and the call did not take, which the final pass takes (SPEC-116
-        FR-005), so the call is not drained before that pass. The
-        caller holds ``_lock``; each flag is written under it.
+        FR-005). A no-worker stop is not drained before that pass; on the worker branch the first
+        pass sets ``drained`` in the same section that sets ``first_take``, so a stop there reads
+        as drained while that pass is still ahead. The caller holds ``_lock``; each flag is
+        written under it.
 
         A stop whose take declined for a worker built since its entry (:func:`_take_declines`)
         is not drained until its final pass, after that worker's join, so this stays true
