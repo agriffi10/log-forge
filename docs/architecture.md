@@ -2614,19 +2614,25 @@ an item leaves this list when a spec closes it, not because the arc names it.
   difference. **Closed by** a later spec giving the two shapes the bare sink's exit, or a decision
   recording the split as final.
 - **A child forked from inside a round on the drain thread retries, idly, until the parent's
-  deadline** (SPEC-120 FR-004, an accepted trade; invariants 3 and 12; reasoned from the code, not
-  measured). A caller's opener, hook or callback that forks inside a round of an exit run to the
-  deadline leaves the child a copy of the drain thread that returns into the engine run. That copy
-  holds the parent's `ToDeadline`, whose `wake` is the pre-fork event nothing in the child sets,
-  and a retired child keeps the parent's `_exit_deadline` (`Worker._reinit_after_fork`). So the
-  child goes on retrying, idle, until the room against the parent's deadline is spent, and then
-  ends declined; a sink that refuses in a forked child with its final refusal ends it at the next
-  round instead. Before SPEC-120 the same copy finished the budget's zero-wait rounds at once.
-  Accepted rather than guarded: the wait is bounded by the parent caller's deadline and idle, and
-  only caller code forking inside a library round reaches it. The guard rejected: a pid recorded by
-  `claim_stop` and checked by `Worker._exit_room`, which adds state to the claim for a shape no
-  shipped sink produces. **Closed by** that guard, if a shipped sink or a caller's report produces
-  the shape, or by moving it to §13 as a stated constraint.
+  deadline, and a destination that recovers takes the batch from both processes** (SPEC-120 FR-004,
+  an accepted trade; invariants 2, 3 and 12). A caller's opener, hook or callback that forks inside
+  a round of an exit run to the deadline leaves the child a copy of the drain thread that returns
+  into the engine run. That copy holds the parent's `ToDeadline`, whose `wake` is the pre-fork event
+  nothing in the child sets, and a retired child keeps the parent's `_exit_deadline`
+  (`Worker._reinit_after_fork`). So the child goes on retrying, idle, until the room against the
+  parent's deadline is spent, and then ends declined; a sink that refuses in a forked child with its
+  final refusal ends it at the next round instead. Measured in the system-frame diff review
+  (`fork_in_round.py`, a fork inside an `HTTPSink` round of the exit run): against a dead
+  destination the child retried until the parent's deadline (its last call at 2.67 s, reaped at 2.9
+  s against `timeout=3`), ended declined, and wrote the loss lines a second time on the shared
+  stderr; against a destination recovering at 1.0 s the child delivered the parent's batch too, so
+  its 50 events landed twice. Before SPEC-120 the same copy finished the budget's zero-wait rounds
+  at once, so the window in which both processes could deliver the batch was about 0 s; the trade
+  widens it to the whole timeout. Accepted rather than guarded: the wait is bounded by the parent
+  caller's deadline and idle, and only caller code forking inside a library round reaches it. The
+  guard rejected: a pid recorded by `claim_stop` and checked by `Worker._exit_room`, which adds
+  state to the claim for a shape no shipped sink produces. **Closed by** that guard, if a shipped
+  sink or a caller's report produces the shape, or by moving it to §13 as a stated constraint.
 
 ### Resolved
 

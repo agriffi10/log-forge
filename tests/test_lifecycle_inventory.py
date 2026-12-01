@@ -1240,6 +1240,9 @@ INVENTORY: dict[Key, Row] = {
         "the private event an exit run past its budget waits on, set by claim_stop's takeover "
         "(SPEC-120 FR-002)",
     ),
+    _wk("_exit_retry_announced"): Row(
+        "Worker", (_REBUILD,), "the exit drain's one retrying line is written (SPEC-120)"
+    ),
     _wk("_exit_past_budget"): Row(
         "Worker", (_REBUILD,), "the batch _emit just ran went past its budget (SPEC-120 FR-001)"
     ),

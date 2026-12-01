@@ -89,3 +89,34 @@ shutdown. **Tests past the
 budget elsewhere:** only the four `test_exit_drain_batches.py` rows above, with and without extras;
 none at teardown. **Integration:** all nine services, `--all-extras`, `tests/integration -n 0`:
 229 passed; the unit suite with `LOG_FOUNDRY_EXTRAS=1`: 14,346 passed, 18 skipped, exit 0.
+
+**The pending line (system-frame diff review, invariant 2).** A supervisor that kills the process
+inside the past-budget wait left the exit backlog unannounced: the reviewer's probe, a 30 s exit
+drain against a dead `HTTPSink` holding 900 events, killed at 5 s, wrote only the steady batch's 30
+events' lines, where `11508cdd` announced all 900 in 0.04 s. The first exit run of a drain that
+passes its budget now writes one pending line at once, outside the exit fold
+(`Worker._announce_retrying`, through `ToDeadline.passing`): `retrying N event(s) to <Sink> until
+the shutdown() deadline, X.Xs away`, with `; M submission(s) still queued`. Re-run with that probe
+against this branch, killed at 5 s: `retrying 30 event(s) to HTTPSink until the shutdown()
+deadline, 30.0s away; 280 submission(s) still queued`, the only record of the 870 held. It is a
+pending line, never a loss, so each loss is still announced once by the line that settles it.
+Tests: the line once across three exit batches that each pass their budget, and on stderr before
+the first wait ends; none for a run delivered within its budget. The mutant that drops the write
+turned the first red on the line count.
+
+**A worker built during a shutdown that has spent its deadline** (probed for the system frame).
+A shutdown that found no worker parks inside the orphan sink's close; a `@trace` then builds the
+late worker over a dead bare `HTTPSink`, five spans are logged just before the close is released
+with 0.05, 0.1 or 0.2 s of the 2.0 s budget left, and `_shutdown_worker` stops that worker with
+what remains (the same `stopping_worker.stop(...)` call stops an `_Operation.publishing_worker`).
+At 0.05 and 0.1 s its exit batch made one round and was declined inside its budget, 15 events in
+`batch_lost` with the declined line; at 0.2 s it made its four budget rounds and one past them,
+wrote the pending line (`0.2s away`), and was declined. Every run: the shutdown returned in 1.90
+to 1.95 s against 2.0, the late worker's thread had ended, `unaccounted == 0`. So such a worker's
+events are counted and announced (declined), and the bound holds.
+
+**A coverage limit: no model or soak cell reaches the new wait.** The model's HTTP family is
+`HTTPRecorder(HTTPSink)`, a subclass, so `_sink_arg.package_graph` answers `None` and its exit
+keeps the 1.x budget; every other model sink is the test's own class. The run to the deadline is
+covered by `tests/test_exit_to_deadline.py` and the suite's shipped-sink tests only. Adding a model
+family for it is out of this spec's scope.

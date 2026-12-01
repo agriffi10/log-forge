@@ -146,15 +146,21 @@ class ToDeadline:
     ends and is sized again from the new one; the engine clears it when it sees it set, since a
     wake left set would end every later wait at once and spin the drain thread to the deadline.
 
+    ``passing`` is called once per run, when the run first passes its budget and before its first
+    wait, so the caller can say that it is still retrying: a supervisor that kills the process
+    inside the wait leaves no other record of the batch.
+
     Attributes:
       room: Asked with the run's longest round, answers the seconds before the caller's decline
         predicate would refuse a round of that length, or ``None`` when the deadline has been
         replaced by none, which ends the run abandoned.
       wake: The caller's private event, set when the deadline is replaced.
+      passing: Called once when the run first passes its budget, or ``None``.
     """
 
     room: Callable[[float], float | None]
     wake: threading.Event
+    passing: Callable[[], None] | None = None
 
 
 _SETTLED_EMPTY: Final = Delivery(
@@ -1979,6 +1985,7 @@ def _run(
         extended = False
         bare = False
         waited = 0.0
+        passed = False
 
         def escape(exc: Exception) -> list[int]:
             """Fails the round's events as SPEC-072's rule for an escaped exception says.
@@ -2014,6 +2021,9 @@ def _run(
                             cycle_backoff(cycle - 1) if position == 0 else _backoff(position - 1)
                         )
                     if to_deadline is not None and attempts >= rounds_allowed:
+                        if not passed and to_deadline.passing is not None:
+                            to_deadline.passing()
+                        passed = True
                         spent, ending = _wait_to_deadline(delay, longest, to_deadline)
                         waited += spent
                         if ending == "declined":

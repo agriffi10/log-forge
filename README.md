@@ -288,6 +288,15 @@ of your own or a subclass of a built-in one, or to `shutdown(timeout=None)`, whi
 deadline to retry until and keeps the 1.x exit. If your
 exit cannot afford the wait, pass `shutdown()` a shorter `timeout`.
 
+When the exit first starts retrying past its budget it writes one line to stderr at once,
+`log-foundry: retrying N event(s) to <Sink> until the shutdown() deadline, X.Xs away` (with
+`; M submission(s) still queued` when more is waiting). It reports what is pending, not a loss:
+the lines that settle the batch later carry the counts. **A supervisor whose stop grace is shorter
+than `timeout` cuts the drain short** — `docker stop` sends `SIGKILL` after 10 s, against the 30 s
+the interpreter's exit waits — and then that pending line is the only record of what was still
+held. Pass `shutdown(timeout)` a value below your supervisor's grace (for `docker stop`, under
+10 s) so the exit ends, and counts what it lost, before the kill.
+
 Once one batch
 of the exit has been abandoned, the stderr lines a sink writes for each later batch are folded:
 each distinct line is written once more at the end of the exit, with its summed count and

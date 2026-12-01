@@ -384,17 +384,23 @@ land inside a past-budget wait:
   child with no drain thread (`_reinit_after_fork(resume=False)`), with its own `_exit_wake`;
   nothing in it waits.
 - **A fork from inside a round, on the drain thread: an accepted trade, recorded.** A caller's
-  opener, hook or callback that forks inside a round of an eligible exit run leaves the child a
-  copy of the drain thread that returns into the engine run. That copy holds the parent's
-  `ToDeadline`, whose `wake` is the pre-fork event nothing in the child sets, and a retired child
-  keeps the parent's `_exit_deadline` (`Worker._reinit_after_fork`: "that child's record is left
-  as it stands"). So the child goes on retrying, idle, until the room against the parent's
-  deadline is spent, and then ends declined; a sink that refuses in a forked child with its final
-  refusal ends it at the next round instead. Today the same copy finishes the budget's zero-wait
-  rounds at once. Accepted rather than guarded: the child's wait is bounded by the parent's
-  caller's deadline and idle, it is reachable only by caller code forking inside a library round,
-  and a guard (a pid recorded by `claim_stop` and checked by `_exit_room`) adds state to the claim
-  for a shape no shipped sink produces. FR-005 records it as a §12 *Open* item.
+  opener, hook or callback that forks inside a round of an eligible exit run leaves the child a copy
+  of the drain thread that returns into the engine run. That copy holds the parent's `ToDeadline`,
+  whose `wake` is the pre-fork event nothing in the child sets, and a retired child keeps the
+  parent's `_exit_deadline` (`Worker._reinit_after_fork`: "that child's record is left as it
+  stands"). So the child goes on retrying, idle, until the room against the parent's deadline is
+  spent, and then ends declined; a sink that refuses in a forked child with its final refusal ends
+  it at the next round instead, and a destination that recovers takes the batch from both processes.
+  Measured in the system-frame diff review (`fork_in_round.py`, a fork inside an `HTTPSink` round of
+  the exit run): against a dead destination the child retried until the parent's deadline (its last
+  call at 2.67 s, reaped at 2.9 s against `timeout=3`), ended declined, and wrote the loss lines a
+  second time on the shared stderr; against a destination recovering at 1.0 s the child delivered
+  the parent's batch too, so its 50 events landed twice. Today the same copy finishes the budget's
+  zero-wait rounds at once, so that window is about 0 s; the trade widens it to the whole timeout.
+  Accepted rather than guarded: the child's wait is bounded by the parent's caller's deadline and
+  idle, it is reachable only by caller code forking inside a library round, and a guard (a pid
+  recorded by `claim_stop` and checked by `_exit_room`) adds state to the claim for a shape no
+  shipped sink produces. FR-005 records it as a §12 *Open* item.
 
 #### Acceptance Criteria:
 
@@ -572,6 +578,8 @@ class ToDeadline:
         # None when the deadline has been replaced by none (FR-002)
     wake: threading.Event
         # the caller's private event, set when the deadline is replaced; never a sink's
+    passing: Callable[[], None] | None = None
+        # called once when the run first passes its budget: the worker's one pending line
 
 @dataclass(frozen=True, kw_only=True)
 class Delivery:
@@ -681,3 +689,11 @@ docs/                        # FR-005's sites
   census said `KafkaSink` and `GooglePubSubSink` gain nothing. That holds for a down broker's
   unconfirmed batch only: a full local queue answers `RETRYABLE` and is retried until the
   deadline, as Q5 and Q6 together have it, and FR-003 gains a test row for each.
+- 2026-12-01, after the system-frame diff review: a supervisor that kills the process inside the
+  past-budget wait left the exit backlog with no line, so the first exit run of a drain that
+  passes its budget writes one pending line at once (`retrying N event(s) to <Sink> until the
+  shutdown() deadline, X.Xs away`, never a loss), carried by a third `ToDeadline` field,
+  `passing`; the README, release notes and the exit-drain decision tell callers to keep
+  `shutdown(timeout)` below a supervisor's grace. FR-004's in-round fork trade now carries the
+  review's measurements, including that a recovering destination takes the batch from both
+  processes.

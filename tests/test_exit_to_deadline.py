@@ -571,11 +571,12 @@ def test_a_dead_destination_costs_the_timeout_once_not_per_batch(
 def test_more_rounds_write_no_more_lines(
     timeout: float, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """FR-001 *Lines do not grow with rounds*: two lines, whatever the timeout.
+    """FR-001 *Lines do not grow with rounds*: three lines, whatever the timeout.
 
-    The declined line and ``HTTPSink``'s own ``lost 1 request(s)`` line, which it registers for
-    the run's last round only. Each parameter is compared with the same count, so a timeout three
-    times longer, with several times the rounds, writes the same lines.
+    The pending ``retrying`` line written as the run first passes its budget, the declined line,
+    and ``HTTPSink``'s own ``lost 1 request(s)`` line, which it registers for the run's last round
+    only. Each parameter is compared with the same count, so a timeout three times longer, with
+    several times the rounds, writes the same lines.
     """
     door = _Door()
     sink = _http(door)
@@ -583,8 +584,72 @@ def test_more_rounds_write_no_more_lines(
     capsys.readouterr()
     retire_process(None, timeout)
     lines = _LOG_LINE.findall(capsys.readouterr().err)
-    assert len(lines) == 2, lines
+    assert len(lines) == 3, lines
     assert len(door.calls) > 2
+
+
+_RETRYING = re.compile(
+    r"^log-foundry: retrying (\d+) event\(s\) to HTTPSink until the shutdown\(\) deadline, "
+    r"(\d+\.\d)s away",
+    re.MULTILINE,
+)
+
+
+def test_one_pending_line_names_what_an_exit_drain_is_still_retrying(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Invariant 2's announcement survives a kill inside the wait: one pending line, at once.
+
+    Three exit batches of ten each pass their budget (the door refuses the first request of each
+    and takes the next), yet the drain writes the ``retrying`` line once, naming the first
+    batch's ten events and the deadline about 5 s away, and it is on stderr before the first
+    past-budget wait ends, which is what a supervisor's kill would leave.
+    """
+    monkeypatch.setattr(worker_mod, "_BACKLOG_BATCH_CAP", 10)
+    door = _Door()
+    door.opens_at = 0.0
+    seen_in_wait: list[str] = []
+
+    def on_call(count: int) -> None:
+        if count % 2 == 1:
+            door.opens_at = None
+        else:
+            door.opens_at = 0.0
+
+    door.on_call = on_call
+    worker, wake = _worker(_http(door), spans=30, batch_size=10)
+    real_wait = wake.wait
+
+    def wait(timeout: float | None = None) -> bool:
+        if not seen_in_wait:
+            seen_in_wait.append(capsys.readouterr().err)
+        return real_wait(timeout)
+
+    monkeypatch.setattr(wake, "wait", wait)
+    capsys.readouterr()
+    retire_process(None, 5.0)
+    err = seen_in_wait[0] + capsys.readouterr().err
+    assert worker._exit_batches == 3 and worker._delivered == 30, (worker._exit_batches, err)
+    assert len(wake.waits) >= 3, wake.waits
+    found = _RETRYING.findall(err)
+    assert len(found) == 1, err
+    assert found[0][0] == "10" and 4.0 <= float(found[0][1]) <= 5.0, found
+    assert _RETRYING.search(seen_in_wait[0]), "the line was not written before the wait"
+    assert "lost" not in err, err
+
+
+def test_a_run_delivered_within_its_budget_writes_no_pending_line(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """The pending line is only for a run that passes its budget: a healthy exit writes none."""
+    door = _Door()
+    door.opens_at = 0.0
+    worker, wake = _worker(_http(door))
+    capsys.readouterr()
+    retire_process(None, 5.0)
+    assert worker._delivered == _SPANS
+    assert wake.waits == []
+    assert _LOG_LINE.findall(capsys.readouterr().err) == []
 
 
 def _refused_port() -> int:

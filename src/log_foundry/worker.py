@@ -955,7 +955,8 @@ class Worker:
         waits on, never handed to a sink, set only by :meth:`claim_stop`'s takeover when it
         replaces the deadline, cleared by the engine; ``_exit_past_budget`` records whether the
         batch :meth:`_emit` just ran went past its budget, drain thread only, read by
-        :meth:`_emit_pending`.
+        :meth:`_emit_pending`; ``_exit_retry_announced`` that :meth:`_announce_retrying` has
+        written its one line for this exit drain, drain thread only.
 
         **``_drain_accounted`` is the third drain event** (SPEC-089 FR-003). It is set once the
         drain has debited everything it will ever debit: by :meth:`_terminal_failure` right after
@@ -1057,6 +1058,7 @@ class Worker:
         self._exit_fold = _diag.FoldTable()
         self._exit_wake = threading.Event()
         self._exit_past_budget = False
+        self._exit_retry_announced = False
         self._sweep = sweep
         if offer_signal:
             _lifecycle.offer_once(sink)
@@ -1257,6 +1259,7 @@ class Worker:
         self._exit_fold.reopen()
         self._exit_wake = threading.Event()
         self._exit_past_budget = False
+        self._exit_retry_announced = False
         if not resume:
             self._queue.fix_bound()
             self._drain_finished.set()
@@ -3668,6 +3671,61 @@ class Worker:
         deadline = self._exit_deadline
         return deadline is not None and time.monotonic() + longest + _JOIN_MARGIN > deadline
 
+    def _announce_retrying(self, sink: Sink, *, fold: bool) -> None:
+        """Writes the one pending line of an exit drain whose run first passes its budget.
+
+        A run past its budget can wait until the ``shutdown()`` deadline, and a supervisor whose
+        stop grace is shorter than that (``docker stop``'s 10 s against the 30 s default) kills
+        the process inside the wait. Before this line the exit backlog then vanished with nothing
+        on stderr: the losses are announced only when the run ends. So the first exit run that
+        passes its budget writes, at once,
+        ``retrying N event(s) to <Sink> until the shutdown() deadline, X.Xs away``, with
+        ``; M submission(s) still queued`` when the exit bound still holds some. ``N`` is
+        ``_in_flight`` and ``M`` the queued submissions, read as :meth:`stop`'s expiry line
+        reads them, without the lock. It is written once per exit drain, whatever later exit
+        batches do, so a dead destination's exit costs one line here.
+
+        **It is a pending line, never a loss line** (``_diag.pending``): what it names may still
+        be delivered, and whichever line settles the batch later carries the count, so
+        invariant 2's announcement of each loss exactly once is unchanged. It is written
+        **outside** the exit fold window (SPEC-103) even when this batch's run is inside one,
+        because a folded line is written only when the exit ends, which is exactly what a killed
+        process never reaches; the window is withdrawn on this thread for the write and
+        restored after it. With no deadline left (a takeover recorded none) it writes nothing,
+        since the run is about to end abandoned.
+
+        Args:
+          sink: The sink the run delivers to, named by its stored type name.
+          fold: Whether this batch's run is inside the exit fold window.
+
+        Returns:
+          None.
+
+        Raises:
+          None.
+        """
+        if self._exit_retry_announced:
+            return
+        self._exit_retry_announced = True
+        deadline = self._exit_deadline
+        if deadline is None:
+            return
+        left = max(0.0, deadline - time.monotonic())
+        detail = (
+            f"retrying {self._in_flight} event(s) to {_diag.type_name(sink)} until the "
+            f"shutdown() deadline, {left:.1f}s away"
+        )
+        queued = self._queued_submissions()
+        if queued:
+            detail += f"; {queued} submission(s) still queued"
+        if fold:
+            _diag.fold_into(None)
+        try:
+            _diag.pending(detail)
+        finally:
+            if fold:
+                _diag.fold_into(self._exit_fold)
+
     def _exit_room(self, longest: float) -> float | None:
         """Returns the seconds before :meth:`_retry_declined` would refuse a round (SPEC-120).
 
@@ -3753,7 +3811,9 @@ class Worker:
         read such a run less its waits: ``_exit_longest`` takes the run's time less
         ``Delivery.waited``, since the waits are not the sink's work and a late recovery timed
         whole would decline every later exit batch, and ``_exit_past_budget`` tells
-        :meth:`_emit_pending` not to record the batch's rate.
+        :meth:`_emit_pending` not to record the batch's rate. The first such run of an exit
+        drain writes one pending line as it passes its budget (:meth:`_announce_retrying`), so a
+        process killed inside the wait leaves a record of what it was still retrying.
 
         **The sink holds its stop signal before the batch reaches it** (SPEC-098 FR-001): the
         batch first offers the worker's current sink its own signal through
@@ -3887,7 +3947,11 @@ class Worker:
         fold = exit_batch and self._exit_abandoned_seen
         sink = self.sink
         to_deadline = (
-            _engine.ToDeadline(room=self._exit_room, wake=self._exit_wake)
+            _engine.ToDeadline(
+                room=self._exit_room,
+                wake=self._exit_wake,
+                passing=lambda: self._announce_retrying(sink, fold=fold),
+            )
             if exit_batch and self._exit_deadline is not None and package_graph(sink) is not None
             else None
         )
