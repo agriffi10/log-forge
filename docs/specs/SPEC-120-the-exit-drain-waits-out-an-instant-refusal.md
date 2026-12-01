@@ -85,7 +85,8 @@ alternative, gets the retry.
   prediction can outrun the deadline*, a RECORD row Spec R moves to §13). This spec builds no
   guard for it and FR-005 records the case beside #26.
 - **A wait for anything a sink holds.** No exit wait is interrupted by a sink's `close()` or by
-  any sink event; a caller's own `close()` during a wait is seen at the next round (FR-004).
+  any sink event; a caller's own `close()` during a wait is seen at the next round, by a sink
+  whose closed `deliver` refuses (FR-004).
 - **No public knob, signature, field or result changes** (no retry budget on `configure()` or
   `shutdown()`, for the reason *The exit drain declines a retry, or a later batch…* rejects one).
 
@@ -121,15 +122,21 @@ So a destination that comes back before the deadline takes the batch. One that n
 with `Delivery.declined`, counted and announced with today's declined wording; `_exit_declining`
 is then set and every later exit batch is declined unattempted (SPEC-090 FR-003), so a dead
 destination costs the timeout once, not once per batch. A refusal no retry can cure ends the run
-at once as today: a shipped sink that is closed, closing or a forked child's refuses `REJECTED`
-with its final refusal, which nothing resends.
+at once as today: a shipped sink whose closed `deliver` raises a final refusal
+(`sinks/_refusal.final_refusal`) refuses `REJECTED`, which nothing resends. A TCP `SyslogSink`
+does (measured at `9f212b92`: closed, one round, `rejected=1`). `HTTPSink` does not: its `close()`
+does nothing, since `urllib` opens a connection per request, so a closed `HTTPSink` still
+answers `RETRYABLE` (measured the same way: `unresolved=1`) and its run goes on to the deadline as
+a dead destination's does.
 
 **What the worker measures from a run that went past its budget** (`Delivery.past_budget > 0`).
 Two of the exit drain's measurements read the batch's time, and that time now includes waits that
 are not the sink's work:
 
 - `_exit_longest`, the estimate of a later batch's first round, takes `elapsed −
-  Delivery.waited` (the run's time less its past-budget waits) instead of `elapsed`. Timed whole,
+  Delivery.waited` (the run's time less its past-budget waits) instead of `elapsed`, for every
+  exit run; `waited` is zero for a run that took no past-budget wait, and is subtracted too for a
+  run declined after a wait and before the round it waited for (`past_budget == 0`). Timed whole,
   a run that recovered late would decline every later exit batch; less the waits it is still at
   least what today's whole-run timing of the same rounds reads, so it stays conservative.
 - `_exit_rate` and the size target: such a batch is treated as a **failed** exit batch is
@@ -147,7 +154,9 @@ A run that stays within its budget is measured as today.
 - [ ] **The budget is today's.** An `SQSSink` over a fake client whose one entry is `RETRYABLE`
       for three rounds and then accepted, at exit under `shutdown(timeout=0.4)`: the entry is
       delivered in round 4, the four rounds' timestamps (recorded by the fake client) lie within
-      0.05 s of each other, and `batch_lost == 0`, as at `11508cdd`.
+      0.35 s of each other, and `batch_lost == 0`, as at `11508cdd`. The defect this guards, the
+      budget's rounds waiting `SQSSink`'s backoff, spreads them by 0.1 + 0.2 + 0.4 = 0.7 s; the
+      bound is half of that, so preemption on a loaded runner cannot reach it.
 - [ ] **Recovers.** An `HTTPSink(max_retries=0, opener=double)` under a worker with
       `max_retries=0` (a budget of one round), whose double raises `URLError` from the stop until
       0.5 s after it and then answers `200`, with 50 spans queued and `shutdown(timeout=5)`: every
@@ -163,9 +172,9 @@ A run that stays within its budget is measured as today.
       batch after the first is declined unattempted.
 - [ ] **Lines do not grow with rounds.** The dead case at `timeout=1` and at `timeout=3` writes the
       same number of `log-foundry` stderr lines.
-- [ ] **A final refusal ends it.** The sink closed by the test before the exit batch's first
-      round: the run makes one round, waits nothing, and `shutdown(timeout=5)` returns in under
-      0.5 s.
+- [ ] **A final refusal ends it.** A TCP `SyslogSink` against a refused local port, closed by the
+      test before the exit batch's first round: the run makes one round, waits nothing, and
+      `shutdown(timeout=5)` returns in under 0.5 s.
 - [ ] **A late recovery does not decline the rest.** With the double recovering 1.0 s after the
       stop and two exit batches, under `shutdown(timeout=1.8)`, the second exit batch is attempted
       rather than declined unattempted; with `_exit_longest` fed `elapsed` instead (planted once
@@ -242,13 +251,20 @@ today.
       `log_foundry.shutdown()` from inside an `HTTPSink` round of a steady batch (the drain thread,
       so the join is owed), then refuses for good; during a past-budget wait of the exit batch,
       `shutdown(timeout=1)` is called from the test thread. It returns in under 1.3 s with
-      `stopped_reason` `None` and `close()` run once, the exit run makes at most 30 rounds past
-      its budget, and the process spends under 0.2 s of CPU across that call (`cpu_window`).
-      With the takeover's `_exit_wake.set()` removed (planted once and reverted) the join expires;
-      with the engine's `wake.clear()` removed (planted once and reverted) the round count and the
-      CPU bound fail. Each mutant turns the test red.
+      `stopped_reason` `None` and `close()` run once, and the process spends under 0.2 s of CPU
+      across that call (`cpu_window`); the CPU bound is the assertion that keeps the wait idle.
+      As a sanity check only, the exit run makes at most 30 rounds past its budget. With the
+      takeover's `_exit_wake.set()` removed (planted once and reverted) the join expires and the
+      test goes red. With the engine's `wake.clear()` removed (planted once and reverted) the CPU
+      bound fails and the test goes red; the round count need not, since a wait left with its
+      event set spins until its delay's end and the rounds keep about their pace.
 - [ ] **A takeover with no deadline.** The same with the takeover passing `timeout=None`: the run
-      makes no further round past its wake and ends abandoned, and the call returns.
+      makes no further round past its wake and ends abandoned, and the call returns. With
+      `Worker._exit_room`'s `None` answer replaced by a large room (planted once and reverted) the
+      run makes a round past its wake and the test goes red. This is the deadline-`None` guard's
+      killable site: removing `_emit`'s `self._exit_deadline is not None` check alone is an
+      equivalent mutant, because `_exit_room` then answers `None` at the first past-budget wait
+      and the run ends abandoned with today's rounds and wording.
 - [ ] **Never a sink's event.** During the rounds past the budget the engine calls no `wait`,
       `set` or `clear` on the sink's `log_foundry_stop_signal` nor on the worker's `_stop` (an
       `Event` subclass recording calls by thread), and both read set at every round.
@@ -305,7 +321,9 @@ shipped sink does (*No shipped sink declares itself idempotent*). So `KafkaSink`
 - [ ] **The package's own wrappers are its own.** A dead `HTTPSink` under `FilteringSink` and under
       `TransformSink` retries to the deadline as FR-001's dead case does.
 - [ ] **No deadline.** FR-001's dead case under `shutdown(timeout=None)`: the budget's rounds, no
-      wait, under 0.5 s.
+      wait, under 0.5 s. Its mutation is FR-002's *takeover with no deadline* (`_exit_room`'s
+      `None` branch); this test reddens only with that mutant and the eligibility's deadline
+      check removed together.
 - [ ] **Unchanged elsewhere.** `emit_via_deliver`, the orphan path and a steady-drain batch in
       flight at the stop make the rounds and waits they make at `11508cdd`, each against a dead
       `HTTPSink`.
@@ -330,8 +348,10 @@ land inside a past-budget wait:
   stop, and `retarget` refuses a retired worker, so the swap cannot reassign the exit run's sink
   (*The exit drain declines a retry…*: "During a `shutdown()`'s exit drain no `retarget` can
   reassign at all"). The call returns within its own swap budget and the run goes on.
-- **A caller's own `close()` of the sink.** The sink refuses its next round `REJECTED` with its
-  final refusal, so the run ends at that round, after the wait in progress.
+- **A caller's own `close()` of the sink.** A sink whose closed `deliver` raises a final refusal (a
+  TCP `SyslogSink`, FR-001) refuses its next round `REJECTED`, so the run ends at that round,
+  after the wait in progress. A caller's `close()` of an `HTTPSink` does nothing (FR-001), so its
+  run goes on to the deadline as the dead case's does.
 - **A log outside a span, on another thread.** It is an orphan-path delivery, inline on that
   thread, to the same sink at the same time as the exit run, which the sink contract already
   allows (*A sink tolerates concurrent callers*). Its run is the orphan path's own: its budget,
@@ -350,22 +370,37 @@ land inside a past-budget wait:
   caller's deadline stands. A takeover is FR-002's case.
 - **The close-only `atexit` handler.** It cannot overlap: `atexit` runs handlers one after another
   on one thread, and it runs after the drain handler (SPEC-112 FR-002).
-- **A fork.** A child forked from another thread during the wait is a retired child with no drain
-  thread (`_reinit_after_fork(resume=False)`), with its own `_exit_wake`; nothing in it waits.
+- **A fork from another thread.** A child forked from another thread during the wait is a retired
+  child with no drain thread (`_reinit_after_fork(resume=False)`), with its own `_exit_wake`;
+  nothing in it waits.
+- **A fork from inside a round, on the drain thread: an accepted trade, recorded.** A caller's
+  opener, hook or callback that forks inside a round of an eligible exit run leaves the child a
+  copy of the drain thread that returns into the engine run. That copy holds the parent's
+  `ToDeadline`, whose `wake` is the pre-fork event nothing in the child sets, and a retired child
+  keeps the parent's `_exit_deadline` (`Worker._reinit_after_fork`: "that child's record is left
+  as it stands"). So the child goes on retrying, idle, until the room against the parent's
+  deadline is spent, and then ends declined; a sink that refuses in a forked child with its final
+  refusal ends it at the next round instead. Today the same copy finishes the budget's zero-wait
+  rounds at once. Accepted rather than guarded: the child's wait is bounded by the parent's
+  caller's deadline and idle, it is reachable only by caller code forking inside a library round,
+  and a guard (a pid recorded by `claim_stop` and checked by `_exit_room`) adds state to the claim
+  for a shape no shipped sink produces. FR-005 records it as a §12 *Open* item.
 
 #### Acceptance Criteria:
 
 - [ ] **`configure()`.** During a wait of FR-001's dead case, `configure(sink=MemorySink())`
       returns within `DEFAULT_SWAP_TIMEOUT` plus 1 s, the `MemorySink` receives no exit event,
       and the shutdown still ends within FR-001's bounds with the `HTTPSink` closed once.
-- [ ] **A caller's `close()`.** During a wait, the test closes the `HTTPSink`: the run makes at
-      most one more round, and `shutdown(timeout=5)` returns in under 1.5 s with every remaining
-      exit event counted and announced.
+- [ ] **A caller's `close()`.** A TCP `SyslogSink` against a refused local port, under a worker
+      with `max_retries=0`: during its first past-budget wait the test closes it, the run makes
+      at most one more round, and `shutdown(timeout=5)` returns in under 1.5 s with every
+      remaining exit event counted and announced.
 - [ ] **An orphan log.** During a wait, `log_foundry.info()` with no open span on another thread
       returns in under 0.5 s; the shutdown still ends within FR-001's bounds with the `HTTPSink`
       closed once; and once it has returned `health().events.unaccounted == 0`.
 - [ ] **`flush()`.** During a wait, `flush(timeout=1)` returns falsy with `reason == "retired"` in
-      under 0.2 s, and the shutdown still ends within FR-001's bounds with the `HTTPSink` closed
+      under 0.5 s (half the `timeout=1` the defect would wait, and the floor
+      `tests/test_timing_floors.py` holds every ceiling to), and the shutdown still ends within FR-001's bounds with the `HTTPSink` closed
       once.
 - [ ] **A second `shutdown()`.** During a wait of FR-001's recovering case lengthened to recover
       at 2 s under `shutdown(timeout=5)`, a second `shutdown(timeout=0.3)` from another thread
@@ -374,15 +409,17 @@ land inside a past-budget wait:
       main thread joins FR-001's dead case under `shutdown(timeout=2)` returns, and the main call
       ends within FR-001's bounds; run in a fresh interpreter under a watchdog, as
       `tests/test_signal_handler_calls.py` runs its rows.
-- [ ] **A fork.** A child forked during a wait calls `shutdown(timeout=1)` and exits within 2 s
+- [ ] **A fork.** A child forked from another thread during a wait calls `shutdown(timeout=1)` and exits within 2 s
       (bounded and ending in `os._exit`); the parent's run then delivers on recovery as FR-001's
       recovering case does.
-- [ ] **No lock held.** While the drain thread is in a past-budget wait,
+- [ ] **No lock held.** While the drain thread is in a past-budget wait of at least 1 s (the
+      double answering `503` with `Retry-After: 2` past the budget, under `shutdown(timeout=5)`),
       `_lifecycle._state._lock`, `Worker._lock` and the queue's mutex are each acquired by another
-      thread with `acquire(timeout=0.1)`.
+      thread with `acquire(timeout=0.5)`: half the wait a lock held across it would cost, and no
+      tighter than the 0.5 s floor `tests/test_timing_floors.py` sets for a ceiling.
 - [ ] Serves invariants 2, 3, 5 and 12: each overlapping call returns within its own budget with
-      its events delivered or counted once, the sink the exit drained is closed once, and a forked
-      child neither hangs nor waits.
+      its events delivered or counted once, the sink the exit drained is closed once, and a child
+      forked from another thread neither hangs nor waits.
 
 ### FR-005: The record says what FR-001 to FR-004 made true
 
@@ -401,7 +438,8 @@ Decisions:
 - `docs/decisions/sink-lifecycle/the-exit-drain-declines-only-a-retry-predicted-to-end-past-the-shutdown-deadline.md`:
   carries the scope and the rulings. The decline is the only end of a run to the deadline; the
   past-budget wait and its cap; `_exit_longest` and the rate from a run past its budget; the
-  takeover's wake; the late-recovery overrun beside its existing limits; and in "What stays out",
+  takeover's wake; the late-recovery overrun and the in-round fork (FR-004) beside its existing
+  limits; and in "What stays out",
   the 1.x loop, `sink_factory=` and `MultiSink` by the ruling of 2026-12-01 ("Keep the split"),
   and the other routes FR-003 fences.
 - `docs/decisions/sink-lifecycle/a-sinks-wait-is-bounded-interruptible-and-never-taken-on-a-destinations-word.md`:
@@ -429,10 +467,12 @@ Invariants, architecture, README, audits, release notes:
   `MultiSink` and a caller's sink keep the 1.x budget.
 - `docs/architecture.md`: §12 #30; the delivery-engine paragraph ("within the 1.x total of attempts
   … every wait cut short by the stop event"); the stop-signal paragraph's "The worker's own retry
-  and its drain loop wait on the worker's stop event"; two new §12 *Open* items, written at
-  completion: the late-recovery overrun, beside #26, and **the parity gap the ruling of
+  and its drain loop wait on the worker's stop event"; three new §12 *Open* items, written at
+  completion: the late-recovery overrun, beside #26; **the parity gap the ruling of
   2026-12-01 leaves** between a bare shipped engine sink and the same sink built by
-  `sink_factory=` or under `MultiSink`, for a later spec; and, under §12's *Two timing tests fail
+  `sink_factory=` or under `MultiSink`, for a later spec; and **a child forked from inside a
+  round on the drain thread** retrying, idle, until the parent's deadline (FR-004's accepted
+  trade, with the guard it rejected); and, under §12's *Two timing tests fail
   `test (py3.12)` on a loaded 4-CPU runner*, a sighting: on PR #451, run 46719938352 attempt 1,
   py3.13, `tests/test_invariants_model.py::test_the_accounting_identity_holds_under_every_interleaving[emit-seed15]`
   failed with `Stalled:span, own time 1.952 s` at load 10.2 / 4.3 / 1.6 on 4 CPUs. Measured on
@@ -482,8 +522,9 @@ No test or docstring names item #30 (`git grep -n -E "#30\b"` over `tests/` and 
 
 - [ ] §12 *Open* carries #30's headline only struck, ending "→ **closed by SPEC-120**; struck and
       moved under *Resolved*", and *Resolved* carries its text with a dated paragraph naming
-      FR-001 and FR-002; *Open* carries the late-recovery overrun and the parity gap as new items,
-      each naming SPEC-120 and the promise of the invariants page it touches; the timing item
+      FR-001 and FR-002; *Open* carries the late-recovery overrun, the parity gap and the child
+      forked inside a round as new items, each naming SPEC-120 and the promise of the invariants
+      page it touches; the timing item
       carries the sighting above.
 - [ ] Each decision file listed carries, at the top of its History, an entry dated on the build
       day naming SPEC-120 and the ruling it carries (Q5, Q17 or 2026-12-01), and its fence no
@@ -524,7 +565,8 @@ class ToDeadline:
 class Delivery:
     ...                       # unchanged fields
     past_budget: int = 0      # FR-001: rounds made past (s + 1) * (w + 1)
-    waited: float = 0.0       # FR-001: seconds waited before those rounds
+    waited: float = 0.0       # FR-001: seconds of past-budget waits, including one the run
+                              #   was declined after
 
 # src/log_foundry/worker.py
 class Worker:
@@ -607,3 +649,14 @@ docs/                        # FR-005's sites
 
 - The sweep re-run, every site above, §12, the triage page and the release notes, through the
   completion ritual.
+
+## Revision history
+
+- 2026-12-01, after the implementation plan (In Progress, no code written): FR-004's `flush()`
+  ceiling rose from 0.2 s to 0.5 s and its lock-acquire timeout from 0.1 s to 0.5 s over a wait
+  of at least 1 s, to meet `tests/test_timing_floors.py`'s 0.5 s floor; FR-001's budget spread
+  rose from 0.05 s to 0.35 s; FR-002's takeover criterion binds on CPU, not the round count; the
+  deadline-`None` mutation moved to `Worker._exit_room`'s `None` branch; FR-004 records a fork
+  inside a round on the drain thread as an accepted trade and FR-005 files it in §12; and the
+  final-refusal criteria moved from `HTTPSink`, whose `close()` does nothing, to a TCP
+  `SyslogSink`.
