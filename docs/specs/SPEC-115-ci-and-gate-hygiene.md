@@ -598,7 +598,7 @@ reopening this is his call."
 
 **The floors today and what the runner passes.** `MODULE_FLOORS` (`tests/integration/conftest.py:360`
 at `b52cd38e`) holds the least each integration module may contribute to a full run. Two runs give
-the same per-module pass counts, read from the `-n 0` step's progress line for each file in
+the same per-module pass counts, read from the `-n 0` step's progress output for each file in
 `gh run view <id> --log`: the scheduled run 46373485816 on `main` at `ca654edf`, and the
 `pull_request` run 46471621898 on SPEC-111's branch at `d5226499`. No integration file changed
 between `ca654edf` and `b52cd38e`.
@@ -616,10 +616,25 @@ between `ca654edf` and `b52cd38e`.
 | `test_redis` | 2 | 2 |
 
 Four floors are below what their module passes. Each floor is set to the module's count in the
-newest successful `integration.yml` run on `main` before the push, read the same way, or to the
-*Passed* column above if that is higher. Two other sessions (SPEC-113 and SPEC-114) may add
-integration tests in parallel. A floor set to an earlier count stays correct if they do, because a
-floor is a minimum, and the PR's own run shows that no floor is set above what the module passes.
+newest successful `integration.yml` run of the tree `main` holds before the push, or to the
+*Passed* column above if that is higher. A count is read from the status characters of the
+module's progress output on the `-n 0` step, and that output includes the continuation lines a long
+module wraps onto: pytest prints one line per file only while the file's characters fit the
+terminal width, then continues on lines that carry no file name, so counting only the line with the
+file name under-counts. Two other sessions (SPEC-113 and SPEC-114) may add integration tests in
+parallel. A floor set to an earlier count stays correct if they do, because a floor is a minimum,
+and the PR's own run shows that no floor is set above what the module passes.
+
+**The floors after SPEC-113 landed.** SPEC-113 merged to `main` as `a1d27663` while this spec
+waited to land, and it raised `test_postgres` to 89 and `test_clickhouse` to 107 for its
+hostile-value corpus. No `main` run of that tree exists before this spec's push, so the run of that
+tree is the `pull_request` run 46544080719 on SPEC-113's head `2da7bfc3`, whose tree is
+`a1d27663`'s (227 passed). Its counts are the floors: `test_postgres` 89 and `test_clickhouse` 107
+come from SPEC-113, and the other seven are the counts this spec first set from 46373485816, which
+46544080719 repeats (`test_kafka` 4, `test_logstash` 2, `test_mongo` 3, `test_nats` 13,
+`test_pubsub` 2, `test_rabbitmq` 5, `test_redis` 2). In 46544080719 the first line of
+`test_clickhouse`'s output shows 35 characters and `test_postgres`'s 37; the rest are on their
+continuation lines.
 
 **The docstring.** "The numbers are what each module ships today, not a target" becomes false the
 first time a module gains a test. It is replaced by a sentence that stays true: each number is what
@@ -643,9 +658,12 @@ runs on every pull request, and the integration suite's own run is not needed to
 #### Acceptance Criteria:
 
 - [ ] Every `MODULE_FLOORS` value equals the higher of two counts: that module's passed count in
-      the newest successful `integration.yml` run on `main` before the push, read from its `-n 0`
-      step's progress lines, and the *Passed* column above. The delivery doc names that run's id
-      and quotes each module's progress line from it.
+      the newest successful `integration.yml` run of the tree `main` holds before the push, read
+      from the status characters of its `-n 0` step's progress output, continuation lines
+      included, and the *Passed* column above. While that tree has no `main` run, the run is the
+      successful `pull_request` run on the head whose tree it is. The delivery doc names the run
+      ids and which module's count came from which, quotes each progress line that fits on one
+      line, and gives the count for a module whose output wraps.
 - [ ] `MODULE_FLOORS`' docstring no longer contains "what each module ships today". It says a floor
       is the module's passed count in a full run when last raised, and that adding a test does not
       require raising it.
@@ -659,8 +677,8 @@ runs on every pull request, and the integration suite's own run is not needed to
       to `b52cd38e`'s.
 - [ ] **Owed until the PR's green CI run:** the PR's `integration.yml` run (path-triggered by
       `tests/integration/**`) concludes `success` with no `INTEGRATION FLOOR` line in its log, and
-      each module's progress line shows at least its floor. The comment on this spec's PR cites the
-      run id.
+      each module's progress output, continuation lines included, shows at least its floor. The
+      comment on this spec's PR cites the run id.
 - [ ] This FR serves no invariant: it concerns the integration harness, not the library.
 
 ### FR-006: `_unadjudicated_writers` reads the keyword spelling and every function it misses
@@ -726,7 +744,7 @@ def reference_findings(name: str, text: str) -> list[str]:
     """Rule 4: a `uses:` that starts with `./`, by file and line."""
 
 # tests/integration/conftest.py: only the values and the docstring change
-MODULE_FLOORS: dict[str, int]  # the newest successful main run's count, or the Passed column if higher
+MODULE_FLOORS: dict[str, int]  # the newest successful run of main's tree, or the Passed column if higher
 ```
 
 ## API / Interface Contract
@@ -782,9 +800,9 @@ docs/architecture.md                     # completion: four items to Resolved
 - Write FR-006's three planted cases, watch each fail against `b52cd38e`'s predicate, then widen the
   predicate. Diff the collected test ids against `b52cd38e`.
 - Write FR-005's floor test against today's floors, then mutate the comparison and the append and
-  revert each. Rewrite the docstring. Raise the floors to the newest successful `main` integration
-  run's counts, or the *Passed* column where higher, and confirm them against the PR's integration
-  run before the merge.
+  revert each. Rewrite the docstring. Raise the floors to the counts of the newest successful
+  integration run of the tree `main` holds, continuation lines included, or the *Passed* column
+  where higher, and confirm them against the PR's integration run before the merge.
 
 ### Phase 2: Coverage (FR-001)
 
@@ -909,3 +927,16 @@ docs/architecture.md                     # completion: four items to Resolved
   and a parallel run fails whichever lander comes first in its worker. The stop-and-ask rule's
   allowance now requires the premise to have been stated before the change and a planted library
   mutant to redden the test under coverage after it, as that review showed for the warm-up.
+- **2026-12-01, corrected after the rebase onto SPEC-113.** SPEC-113 landed on `main` as
+  `a1d27663` while this spec waited in the PR queue, raising `test_postgres` from 4 to 89 and
+  `test_clickhouse` from 1 to 107 and adding a sentence to the floors docstring. This spec was
+  rebased onto it, and the merged floors keep SPEC-113's two values and this spec's other seven.
+  FR-005 now ties the floors to the newest successful run of the tree `main` holds rather than to a
+  run on `main`, because that tree had no `main` run: the run is the `pull_request` run 46544080719
+  on SPEC-113's head `2da7bfc3`, whose tree is `a1d27663`'s, and its per-module counts equal the
+  merged floors exactly, the seven repeating 46373485816's. Reading it showed a counting trap: once
+  a module's status characters pass the terminal width, pytest continues them on lines that carry
+  no file name, so the line with the file name showed 35 for `test_clickhouse` and 37 for
+  `test_postgres` against 107 and 89 passed. The rule that a count is read from the status
+  characters now includes the continuation lines, in FR-005, its criteria, Phase 1 and the
+  docstring.

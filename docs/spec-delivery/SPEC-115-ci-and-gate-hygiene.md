@@ -34,12 +34,19 @@ owed.
   identical caller job under `workflow_call`, so it is the evidence for the tag path too.
 - **The record (FR-004).** The working-rules decision *CI measures coverage and bounds every job; a
   required status check and free-threaded builds were declined*.
-- **The integration floors (FR-005).** Each `MODULE_FLOORS` value is its module's count in run
-  46373485816 (`main`, `ca654edf`, scheduled), read from the status characters of the `-n 0`
-  step's progress lines, none below the spec's *Passed* column: `test_clickhouse.py .`,
-  `test_kafka.py ....`, `test_logstash.py ..`, `test_mongo.py ...`, `test_nats.py .............`,
-  `test_postgres.py .........`, `test_pubsub.py ..`, `test_rabbitmq.py .....` and
-  `test_redis.py ..`. The docstring now says what a floor is and how it is raised. Two
+- **The integration floors (FR-005).** Each `MODULE_FLOORS` value is its module's count in the
+  newest successful run of `a1d27663`'s tree, the `pull_request` run 46544080719 on SPEC-113's head
+  `2da7bfc3` (227 passed), since that tree had no `main` run before this push; none is below the
+  spec's *Passed* column. Counts are read from the status characters of the `-n 0` step's
+  progress output, continuation lines included. `test_postgres` 89 and `test_clickhouse` 107 came
+  from SPEC-113, which landed while this spec was in the queue. The other seven were first set from
+  the scheduled run 46373485816 (`main`, `ca654edf`), and 46544080719 repeats them:
+  `test_kafka.py ....`, `test_logstash.py ..`, `test_mongo.py ...`,
+  `test_nats.py .............`, `test_pubsub.py ..`, `test_rabbitmq.py .....` and
+  `test_redis.py ..`. `test_clickhouse` and `test_postgres` wrap: their lines with the file name
+  show 35 and 37 characters and the rest are on continuation lines with no file name, so counting
+  only the named line under-counts them. The docstring now says what a floor is, how it is raised
+  and that continuation lines count. Two
   default-suite tests in `tests/test_sink_integration_roster.py` call `pytest_sessionfinish` over a
   stubbed session: `test_the_floor_check_fires_one_test_short_of_each_floor` (one per module) and
   `test_the_floor_check_is_silent_at_every_floor`.
@@ -140,7 +147,8 @@ run…*; it did not recur. No coverage run printed `Can't use core=sysmon`,
 - **SPEC-022** left `release.yml`'s call of `ci.yml` workspace-relative; it is now `$/`, and
   `zizmor.yml`'s comment that declined the finding is rewritten.
 - **SPEC-099's `check_pins`** accepts `$/` and no longer `./`.
-- **SPEC-041's floors** rose in four modules, and `MODULE_FLOORS`' docstring was replaced.
+- **SPEC-041's floors** rose in three modules (`test_kafka`, `test_mongo`, `test_rabbitmq`), and
+  `MODULE_FLOORS`' docstring was replaced, keeping SPEC-113's sentence on its two raised floors.
 - **SPEC-081's fixture** `dead_entry_and_lander` runs a throwaway landing first.
 - **SPEC-106's roster** `_unadjudicated_writers` takes its predicate and walk from
   `test_settlement_shape_roster.py`.
