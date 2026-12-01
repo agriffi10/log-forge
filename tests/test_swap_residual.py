@@ -31,6 +31,7 @@ from test_fork_lifecycle import run_in_child
 from test_shutdown_mid_swap import (
     GATE_WAIT,
     Sink,
+    _Choreo,
     _last_close_after_last_write,
     _ParkAfterRetarget,
     _ParkStaleOrphan,
@@ -1059,6 +1060,44 @@ def test_a_withheld_change_whose_take_saw_no_worker_closes_its_sink_once(
     log_foundry.shutdown(timeout=5.0)
     assert _counts(r) == [r.events], r
     assert _no_repeat(s0), s0
+
+
+def test_a_settle_marks_the_change_that_installs_the_settled_sink(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """FR-003: a settle at `_close_owed` marks a change in flight that installs the settled sink.
+
+    The second diff review's order. R is under a withheld arm; a change to R is held before its
+    retarget; a stop's take settles R. Marked, the change records a withheld arm with R's own
+    marking entry, which reads as a close that ran, and the last `shutdown()` settles R again: R
+    is closed once. Unmarked, the change armed R ordinarily and the last `shutdown()` closed it a
+    second time at one write count. It needs an R `configure()` never stamped, since SPEC-112's
+    refusal blocks the real route.
+    """
+    _worker_on(_Watched("W"))
+    r = _Watched("R")
+    _written_and_owed(r)
+    _withhold(r)
+    choreo = _Choreo(monkeypatch)
+    choreo.record_ops()
+    choreo.record_retargets(park_before="change-C")
+    change = threading.Thread(
+        target=lambda: log_foundry.configure(sink=r), name="change-C", daemon=True
+    )
+    change.start()
+    try:
+        choreo.arrive("in-retarget", "the change never reached its retarget")
+        _lifecycle._close_owed(_lifecycle._Operation(_lifecycle._Op.STOP, None))
+        op = choreo.op("change-C")
+        assert op is not None and op.withheld, getattr(op, "withheld", None)
+        assert op.withheld_entry is not None and not op.withheld_entry.unclosed
+    finally:
+        choreo.release_all()
+    change.join(GATE_WAIT)
+    assert not change.is_alive()
+    assert _entry(r) is not None and _owed(r), (_entry(r), _owed(r))
+    log_foundry.shutdown(timeout=5.0)
+    assert _counts(r) == [r.events], r
 
 
 def test_a_withheld_arm_is_not_closed_by_a_settle_with_nothing_recorded() -> None:

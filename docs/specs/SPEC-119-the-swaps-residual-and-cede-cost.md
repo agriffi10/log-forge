@@ -402,7 +402,9 @@ log would arm it on its own. Returning as a root strips the member from every wi
 stale loop's section, not ceded there, since a cede is made only in the section that arms its
 holder. On the worker branch that section's `joins` then cedes it. On the no-worker branch, where
 the stale loop and the arm are one section, it joins `joining`. A settled R is not counted in the
-stop's `took`.
+stop's `took`. A settle at `_close_owed` still marks a change in flight that installs R, as a
+take of R would, recording R's own last marking entry rather than the settle's discharged one, so
+that change records a withheld arm and does not read it as unclosed.
 
 **Put-backs.** Two put-backs differ:
 - A put-back of a **later** take's entry, made before that take settles R (a mark, or an interrupt
@@ -910,3 +912,7 @@ docs/
   - **F5.** An unmatched `Settle` reports under `unpaired-put-back`.
   - **P12, the engine path's probe.** The worker's top-read check asks `read_deliver` on a miss,
     so it arms only a sink `run_delivery` will write, with a criterion.
+- **2026-12-01, revised from diff review frame 2.** The reviewer reproduced a change in flight that
+  installs a withheld R, left unmarked by `_close_owed`'s settle of R, arming R ordinarily, so the
+  next `shutdown()` closed R a second time at one write count (it needs an R `configure()` never
+  stamped). FR-003 now has a settle mark that change with R's own marking entry.

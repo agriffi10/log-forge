@@ -6899,7 +6899,12 @@ def _close_owed(
     members recorded with it are taken in its place. Those members' marks are then read by the
     same rule as the second read, and a marked one is put back as a root; the rest pass through
     the pass-over, the order and the keep as any taken sink does. A settled sink is not counted in
-    ``took`` and marks no change. The block has its own interrupt handler, which puts back every
+    ``took``, but it **marks a change that installs it** as a take of it would, so that change
+    records a withheld arm rather than an ordinary one (the second diff review: unmarked, a change
+    in flight armed the sink ordinarily and the next ``shutdown()`` closed it a second time at one
+    write count). The entry recorded on the change is the sink's own last marking entry, not the
+    settle's discharged one: the sink's close was performed by that marking take, and the settle
+    performs none, so the change must not read the arm as unclosed. The block has its own interrupt handler, which puts back every
     entry the section has not yet handed off, so an interrupt after a settle finds the settled sink
     neither owed nor in flight and its members owed as roots; it is reached only when the record
     holds a withheld arm, so the common path pays one truthiness test.
@@ -6975,12 +6980,14 @@ def _close_owed(
             back = {id(sink) for sink, _ in marked}
             entries = [(sink, close) for sink, close in entries if id(sink) not in back]
             taken = [sink for sink in taken if id(sink) not in back]
+        settled: list[tuple[Sink, _Close | None]] = []
         if _state._closes.withheld:
             try:
                 for sink, close in list(entries):
                     standing = _state._closes.withheld.get(id(sink))
                     if standing is None or standing[0] is not sink:
                         continue
+                    settled.append((sink, standing[2][-1] if standing[2] else None))
                     _state._closes.settle(
                         sink,
                         close,
@@ -7028,11 +7035,11 @@ def _close_owed(
             installing = swap.installing
             if installing is None:
                 continue
-            for sink, close in entries:
+            for sink, marking in (*entries, *settled):
                 if sink is installing:
                     swap.withheld = True
                     swap.withheld_saw = saw
-                    swap.withheld_entry = close
+                    swap.withheld_entry = marking
         keep = _Keep({}, list(_state._closes.owed.values()), {})
         for sink in taken:
             keep.took(sink)

@@ -71,6 +71,16 @@
      (`test_a_no_worker_withheld_cede_attaches_a_member_armed_after_the_graph_read`); the
      lock-count test makes 1,000 real batches and counts `_state._lock` on the drain thread; and
      the last caller's refusal is compared against literal messages.
+  11. Diff review frame 2 found the change sound, with one minor finding, hardened rather than
+     filed. `_close_owed`'s settle of a withheld R left a change in flight that installs R
+     unmarked, so that change armed R ordinarily and the next `shutdown()` closed R a second time
+     at one write count (it needs an R `configure()` never stamped, since SPEC-112's refusal blocks
+     the real route; `main` behaves the same). A settle now marks that change as a take of R would,
+     with R's own last marking entry, so the change records a withheld arm and does not read it as
+     unclosed (`test_a_settle_marks_the_change_that_installs_the_settled_sink`). The stale loop and
+     the fenced branch mark nothing, since only a stop's take marks a change; a settle there of an
+     R that another change in flight installs needs that change to run beside the swap past
+     `config._sink_lock`'s wait and the refusal patched out, and behaves as `main` did.
 
 ## What changed from earlier specs?
 
