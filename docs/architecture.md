@@ -3001,9 +3001,10 @@ an item leaves this list when a spec closes it, not because the arc names it.
   collected, without the floor firing. **Closed by** raising each floor to what a full run of its
   module passes, read from the runner, or rewording the sentence to say a floor may sit below it.
   → **closed by SPEC-115** (2026-11-30), by raising the floors. FR-005 set each to its module's
-  passed count in integration run 46373485816 on `main` (`ca654edf`), read from the runner's
-  progress lines: `test_postgres` 9, `test_kafka` 4, `test_mongo` 3 and `test_rabbitmq` 5, the
-  other five unchanged. The docstring now says each number is what its module passed in a full
+  passed count read from the runner's progress output, continuation lines included:
+  `test_kafka` 4, `test_mongo` 3 and `test_rabbitmq` 5 from integration run 46373485816 on `main`
+  (`ca654edf`), with `test_postgres` 89 and `test_clickhouse` 107 as SPEC-113 had raised them, and
+  every value equal to run 46544080719 on the tree that landed as SPEC-113. The docstring now says each number is what its module passed in a full
   run when the floor was last raised, which a new test does not make false, and two default-suite
   tests in `tests/test_sink_integration_roster.py` show the check firing one test short of each
   floor and silent at it.
