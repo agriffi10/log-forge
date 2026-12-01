@@ -259,9 +259,45 @@ a batch of the exit has been delivered, each later batch is also held to what th
 fits in the time left before the deadline, less a 0.1 s margin, so a tight budget hands the sink
 fewer events and still closes it, and a healthy sink's batch does not outgrow the time left. The
 prediction still assumes no call runs much longer than the sink's recent pace: a first batch that
-alone takes longer than the budget, a retry after a call that failed at once, or a sink that turns
-much slower partway through the exit can still run past the deadline, and then `shutdown()`
-returns at its timeout and leaves the sink open. Once one batch
+alone takes longer than the budget, a retry after a call that failed at once, a sink that turns
+much slower partway through the exit, or a destination that comes back just before the deadline
+after refusing at once can still run past the deadline, and then `shutdown()`
+returns at its timeout and leaves the sink open.
+
+**A destination that refuses every send holds `shutdown()` for its whole `timeout`.** When a batch
+of the exit still fails after its retries and the sink is one of the library's own that reports
+per event (a built-in sink with a `deliver` method, passed to `configure(sink=…)` itself or inside
+`FilteringSink` or `TransformSink`), the exit does not give up there: it keeps retrying, with
+growing waits, until the `shutdown()` deadline, so a destination that comes back within your
+timeout still takes the backlog. The cost is that a destination that is down for good holds
+`shutdown(timeout)` for the whole of `timeout`, and the interpreter's exit, which shuts down with
+the default, for 30 seconds. It is paid once: every later batch of that exit is then counted and
+announced without being tried. In AWS Lambda a handler or extension that calls
+`shutdown(timeout)` pays that timeout against a dead destination; a frozen environment never runs
+the exit, and `flush()` is unchanged. It does **not** apply to a sink built by
+`configure(sink_factory=…)` or placed under `MultiSink`, which keep the 1.x exit (their retries at
+once, then counted and announced), so a deployment that follows the gunicorn, uWSGI and Celery
+advice under *Forking* (in *Sinks*, below) and uses `sink_factory=` keeps the 1.x exit, while one that calls
+`configure()` from gunicorn's `post_fork` hook gets the retry. `KafkaSink` and `GooglePubSubSink`
+are built-in sinks like the rest, with one difference in what they retry: a batch a broker that
+is down leaves unconfirmed is settled as unknown in one round and never sent again, so that case
+gains no wait; but a full local queue (librdkafka's `BufferError`, Pub/Sub's
+`FlowControlLimitError`) is retried until the deadline like any refusal, so a long outage that
+fills the client's queue makes the exit wait its full timeout. The retry does not apply to a sink
+of your own or a subclass of a built-in one, or to `shutdown(timeout=None)`, which has no
+deadline to retry until and keeps the 1.x exit. If your
+exit cannot afford the wait, pass `shutdown()` a shorter `timeout`.
+
+When the exit first starts retrying past its budget it writes one line to stderr at once,
+`log-foundry: retrying N event(s) to <Sink> until the shutdown() deadline, X.Xs away` (with
+`; M submission(s) still queued` when more is waiting). It reports what is pending, not a loss:
+the lines that settle the batch later carry the counts. **A supervisor whose stop grace is shorter
+than `timeout` cuts the drain short** — `docker stop` sends `SIGKILL` after 10 s, against the 30 s
+the interpreter's exit waits — and then that pending line is the only record of what was still
+held. Pass `shutdown(timeout)` a value below your supervisor's grace (for `docker stop`, under
+10 s) so the exit ends, and counts what it lost, before the kill.
+
+Once one batch
 of the exit has been abandoned, the stderr lines a sink writes for each later batch are folded:
 each distinct line is written once more at the end of the exit, with its summed count and
 `; <k> line(s) folded at exit`, so a sink that died while the process ran writes a few lines at
@@ -1142,7 +1178,9 @@ Each needs its own extra (lazy-imported). All publish within a bound and close c
 bound lives differs, and it was measured rather than assumed** (SPEC-041 FR-004, SPEC-047): the
 Redis, RabbitMQ and Event Hubs sinks retry through the library's delivery engine, one attempt per
 pipeline, message or pack per round, so their backoff is bounded *and* cut short by a shutdown, and
-none holds its lock across a wait.
+none holds its lock across a wait. The one exception is the exit: once a batch's retries are
+spent there, a dead destination is retried until the `shutdown()` deadline (*When the worker
+flushes*, above).
 
 **`RabbitMQSink` can ask the broker to confirm each publish**, with `confirm=True`, for a connection
 it opened or one you passed in. Each channel it opens is then put in confirm mode and each publish
@@ -1528,7 +1566,9 @@ class MyBatchSink:
   seconds if you declare none). An exception escaping `deliver` fails that call's events and is
   resent only if you declare `log_foundry_idempotent = True` *and* the sink's `_retryable_error(exc)`
   — the retry predicate a subclass of a shipped sink inherits — returns `True`; catch your client's
-  transient errors inside `deliver` and return `RETRYABLE` instead.
+  transient errors inside `deliver` and return `RETRYABLE` instead. This holds for a sink of yours
+  at exit too: the retry until the `shutdown()` deadline described under *When the worker flushes* is
+  for the library's own sinks only.
 - **Counted once, by the library.** Never write to `SinkCounters` yourself: the engine adds each
   run's losses at the end of the run, and `losses()` returning `log_foundry_counters.losses()`
   makes `health().sink` read them, `resent` included. `resent` counts the events the engine sent

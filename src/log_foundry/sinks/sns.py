@@ -58,7 +58,9 @@ class SNSSink:
     **It delivers through SPEC-072's engine** (SPEC-074 FR-002): :meth:`deliver` is one round,
     every chunk published once and its reply read through the keyed reader SQS shares, and the
     engine resends only the entries that may land. The worst-case delay (SPEC-027 FR-005) is
-    ``max_retries`` waits per run, 0.7 s at the defaults, each interruptible by ``shutdown()``.
+    ``max_retries`` waits per run, 0.7 s at the defaults, each interruptible by ``shutdown()`` —
+    within the budget; configured bare, an exit batch then retries past it, its waits bounded by
+    the ``shutdown()`` deadline rather than cut short (SPEC-120).
 
     The driver requirement satisfied (SPEC-028 FR-002): this sink takes **no** transport
     lock. ``boto3`` clients are documented thread-safe, this one is built once in

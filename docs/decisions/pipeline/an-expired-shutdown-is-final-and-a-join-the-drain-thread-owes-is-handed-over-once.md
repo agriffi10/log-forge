@@ -40,6 +40,14 @@ join has expired. The flag is cleared in the decision that takes it, so only one
 The takeover queues no shutdown sentinel: since SPEC-117 FR-001 the sentinel is queued by the
 claim that wins the gate fresh, the drain-thread winner's here, so a takeover has none to add and
 the flag that once told `stop()` to skip a second put (`_join_taken_over`) is gone.
+**The takeover wakes the exit run's wait** (SPEC-120 FR-002). Since SPEC-120 an exit batch of a
+bare shipped engine sink waits past its retry budget, capped to the room the recorded deadline
+leaves, and a drain-thread winner's deadline is its own `timeout`, 30 s by default; a wait sized
+from it would hold the drain thread past the shorter deadline the takeover records, expire that
+caller's join and leave the sink open. So the takeover sets `Worker._exit_wake` once it has
+recorded its deadline, after `_lock` is released, and the engine clears it and sizes the rest of
+the wait again from the new deadline, or ends the run abandoned when the takeover recorded none.
+The fresh win sets nothing, since no exit run has started before it.
 A losing caller on the drain thread never waits on its own thread and never takes the owed join
 over. Neither drain-thread caller is spared the rest of `shutdown()`: the closer and its grace
 still run there, as for any caller.
@@ -67,6 +75,10 @@ final drain's bound, which nothing will take (§12, *Resolved*).
 
 ### 2026-12-01
 
+- **Refined** by SPEC-120 FR-002 (Andrew's rulings Q5 and Q17 of 2026-11-30 and of 2026-12-01
+  set the run it serves): the takeover also sets `Worker._exit_wake` after recording its deadline,
+  so an exit run waiting past its budget against the drain-thread caller's deadline is woken and
+  waits no later than the new one. The handover and the fence are unchanged.
 - **Marked by SPEC-117**: the after-shutdown submission line no longer stays out, since FR-002
   writes it only for a submission nothing will take; struck in place. FR-001 moved the sentinel's
   put to the winning claim, so the takeover's skip flag is deleted; the handover itself is

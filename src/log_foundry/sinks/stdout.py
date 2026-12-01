@@ -128,7 +128,8 @@ class StdoutSink:
 
     Attributes:
       log_foundry_counters: The engine's counters for this sink, which :meth:`losses` reads.
-      log_foundry_stop_signal: The event the engine's waits are cut short by, set by the library.
+      log_foundry_stop_signal: The event the budget's waits are cut short by, set by the
+        library; no wait past an exit batch's budget reads it (SPEC-120).
     """
 
     def __init__(self, stream: TextIO | None = None) -> None:
@@ -435,7 +436,8 @@ class StderrSink(StdoutSink):
 
     Attributes:
       log_foundry_counters: The engine's counters for this sink, inherited from ``StdoutSink``.
-      log_foundry_stop_signal: The event the engine's waits are cut short by, set by the library.
+      log_foundry_stop_signal: The event the budget's waits are cut short by, set by the
+        library; no wait past an exit batch's budget reads it (SPEC-120).
     """
 
     def __init__(self, stream: TextIO | None = None) -> None:

@@ -8,7 +8,7 @@ import threading
 import time
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
-from typing import TYPE_CHECKING, Final, NamedTuple, cast
+from typing import TYPE_CHECKING, Final, Literal, NamedTuple, cast
 
 from log_foundry import _diag
 from log_foundry.sinks import _retry
@@ -106,6 +106,10 @@ class Delivery:
       resent: Offers of an event made after a round that marked it as possibly landed
         (:meth:`RunContext.may_have_landed`, SPEC-095); an event marked and offered again twice
         counts two. Set on a settled run and on a failed one alike.
+      past_budget: Rounds made past the budget's ``(s + 1) * (w + 1)``, by a run to the
+        deadline (:class:`ToDeadline`, SPEC-120); zero for every other run.
+      waited: Seconds the run spent in its past-budget waits, including one it was declined
+        after, before the round it waited for (SPEC-120); zero for every other run.
     """
 
     attempts: int
@@ -122,6 +126,41 @@ class Delivery:
     refused: Exception | None = None
     raise_on_failure: Exception | None = None
     resent: int = 0
+    past_budget: int = 0
+    waited: float = 0.0
+
+
+@dataclass(frozen=True, kw_only=True)
+class ToDeadline:
+    """What a run to the deadline needs from its caller: the room left and a private wake.
+
+    Only ``Worker._emit`` builds one (SPEC-120 FR-001), for an exit batch of a sink graph that is
+    the package's own, run under a ``shutdown()`` deadline. Past its budget such a run goes on,
+    waiting before each further round the delay the budget's schedule continues with, capped to
+    the room (FR-002). The budget's own rounds are unchanged: their waits are on the run's
+    ``stop``, which is set for the whole exit drain, so they are zero.
+
+    ``wake`` is the caller's own event and never a sink's ``log_foundry_stop_signal`` nor the
+    worker's stop event, both of which are set for the whole exit and belong to the public stop
+    protocol. The caller sets it when it replaces the deadline, so a wait sized from the old one
+    ends and is sized again from the new one; the engine clears it when it sees it set, since a
+    wake left set would end every later wait at once and spin the drain thread to the deadline.
+
+    ``passing`` is called once per run, when the run first passes its budget and before its first
+    wait, so the caller can say that it is still retrying: a supervisor that kills the process
+    inside the wait leaves no other record of the batch.
+
+    Attributes:
+      room: Asked with the run's longest round, answers the seconds before the caller's decline
+        predicate would refuse a round of that length, or ``None`` when the deadline has been
+        replaced by none, which ends the run abandoned.
+      wake: The caller's private event, set when the deadline is replaced.
+      passing: Called once when the run first passes its budget, or ``None``.
+    """
+
+    room: Callable[[float], float | None]
+    wake: threading.Event
+    passing: Callable[[], None] | None = None
 
 
 _SETTLED_EMPTY: Final = Delivery(
@@ -622,7 +661,9 @@ class RunContext:
         detached run keeps no send counts across calls, so an ``SQSSink`` FIFO hold there does
         not release over a caller's own loop of ``deliver`` calls. This is the budget's last
         round, not :attr:`When.LAST`'s sense, under which a detached round commits as its own
-        last.
+        last. In a run to the deadline (SPEC-120) every round from the budget's last on answers
+        True, since each could be the last and none is promised a successor: a FIFO hold sends
+        there, and a torn line settles.
 
         Args:
           None.
@@ -1703,7 +1744,10 @@ def _wait(delay: float, stop: threading.Event | None) -> threading.Event | None:
 
     The event is the sink's or the worker's; a subclass whose ``wait`` raises is announced once
     and dropped for the rest of the run, so no ``Exception`` escapes the engine and no round
-    spins without its wait.
+    spins without its wait. This is every wait of a budget's rounds. A round past the budget of
+    a run to the deadline waits through :func:`_wait_to_deadline` instead, on the caller's
+    private event, and its wait is bounded by the deadline rather than cut short by the stop
+    (SPEC-120).
 
     Args:
       delay: Seconds to wait.
@@ -1724,6 +1768,56 @@ def _wait(delay: float, stop: threading.Event | None) -> threading.Event | None:
     return stop
 
 
+def _wait_to_deadline(
+    delay: float, longest: float, to_deadline: ToDeadline
+) -> tuple[float, Literal["go", "declined", "abandoned"]]:
+    """Waits before a round past the budget, capped to the room the deadline leaves (SPEC-120).
+
+    Before each wait the room is asked with the run's longest round: ``None`` ends the run
+    abandoned, since the deadline was replaced by none and an unbounded retry would hold the
+    process for good; a room of zero or less ends it declined without waiting; otherwise it waits
+    the delay or the room, whichever is less, and the caller then asks its decline predicate as
+    for every round, which refuses a round after a wait the room capped. So a wait never carries
+    the next round's start past the instant the predicate would refuse it. When the wait ends
+    with the wake set, the caller has replaced its deadline: the event is cleared, since one left
+    set would end every later wait at once and spin the drain thread to the deadline, and the
+    room is asked again, so what is left of the delay is waited under the new cap. A wait that
+    ends unwoken is taken as complete, which also keeps a clock a test has frozen from holding
+    the run in one wait. Nothing here takes a lock.
+
+    Args:
+      delay: The seconds the budget's schedule continues with before the next round.
+      longest: The run's longest round so far, in seconds.
+      to_deadline: The caller's room and wake.
+
+    Returns:
+      The seconds waited, and ``"go"`` when the delay is spent and the next round may be asked
+      for, ``"declined"`` when the room is spent, or ``"abandoned"`` when the deadline is gone.
+
+    Raises:
+      None.
+    """
+    wake = to_deadline.wake
+    left = delay
+    waited = 0.0
+    while True:
+        room = to_deadline.room(longest)
+        if room is None:
+            return waited, "abandoned"
+        if left <= 0:
+            return waited, "go"
+        if room <= 0:
+            return waited, "declined"
+        started = time.monotonic()
+        _retry.wait(min(left, room), wake)
+        spent = time.monotonic() - started
+        waited += spent
+        if not wake.is_set():
+            return waited, "go"
+        wake.clear()
+        left -= spent
+
+
 def _run(
     sink: object,
     deliver: Deliver,
@@ -1736,6 +1830,7 @@ def _run(
     decline: Callable[[float], bool] | None,
     resent_into: SinkCounters | None = None,
     further: Callable[[RunContext], bool] | None = None,
+    to_deadline: ToDeadline | None = None,
 ) -> Delivery:
     """Runs the rounds for one batch, resending only what may land, and commits once.
 
@@ -1752,6 +1847,18 @@ def _run(
     ceiling; else :func:`cycle_backoff` at a cycle boundary; else the sinks' backoff, restarting
     each cycle. After the wait the decline predicate is asked with the run's longest round, and a
     ``True`` ends the run. The first round is never declined.
+
+    **Past the budget, a run to the deadline goes on** (SPEC-120). With ``to_deadline``, which
+    only the worker's exit drain passes, a run whose budget is spent with events still to send
+    does not end: before each further round it computes the delay as above, the schedule simply
+    continuing past the budget, and waits it through :func:`_wait_to_deadline`, capped to the
+    room the caller's deadline leaves and on the caller's private event rather than ``stop``;
+    then it asks the decline predicate as for every round. The run ends when a round is
+    declined, when the room is spent (declined), when the caller replaces its deadline by none
+    (abandoned), or when nothing is left to send. The budget's own rounds are unchanged, so a
+    set ``stop`` still makes their waits zero. Each round from the budget's last on is the run's
+    last (:attr:`RunContext.last`), since none is promised a successor. ``Delivery.past_budget``
+    and ``Delivery.waited`` report the rounds and the waits past the budget.
 
     **One further round, for an inline** ``emit`` **only** (SPEC-114 FR-005). When the budget's
     rounds are spent and events are still to send, ``further`` is asked with the run's context;
@@ -1834,11 +1941,13 @@ def _run(
       batch: The events.
       sink_retries: The sink's ``max_retries`` as read statically.
       worker_retries: The worker's ``max_retries``, or zero/``None`` for one cycle.
-      stop: The event every wait is cut short by, or ``None`` to sleep.
+      stop: The event every wait of the budget's rounds is cut short by, or ``None`` to sleep.
       decline: Asked before each further round with the run's longest round; True ends the run.
       resent_into: The counters the run's ``resent`` is committed to, when not ``counters``.
       further: Asked once the budget's rounds are spent with events still to send; True grants
         one further round with no wait. ``None`` grants none.
+      to_deadline: The caller's room and wake, for a run that goes on past its budget until the
+        deadline (SPEC-120); ``None`` for a run whose budget is its end.
 
     Returns:
       What the run did.
@@ -1875,6 +1984,8 @@ def _run(
         declined = False
         extended = False
         bare = False
+        waited = 0.0
+        passed = False
 
         def escape(exc: Exception) -> list[int]:
             """Fails the round's events as SPEC-072's rule for an escaped exception says.
@@ -1909,7 +2020,19 @@ def _run(
                         delay = (
                             cycle_backoff(cycle - 1) if position == 0 else _backoff(position - 1)
                         )
-                    stop = _wait(delay, stop)
+                    if to_deadline is not None and attempts >= rounds_allowed:
+                        if not passed and to_deadline.passing is not None:
+                            to_deadline.passing()
+                        passed = True
+                        spent, ending = _wait_to_deadline(delay, longest, to_deadline)
+                        waited += spent
+                        if ending == "declined":
+                            declined = True
+                            break
+                        if ending == "abandoned":
+                            break
+                    else:
+                        stop = _wait(delay, stop)
                     if decline is not None and decline(longest):
                         declined = True
                         break
@@ -1971,6 +2094,8 @@ def _run(
             if not pending:
                 break
             if attempts >= rounds_allowed:
+                if to_deadline is not None:
+                    continue
                 asked = further is not None and further(context)
                 if extended or not asked:
                     break
@@ -1987,6 +2112,10 @@ def _run(
         )
         if resent:
             delivery = replace(delivery, resent=resent)
+        if attempts > rounds_allowed or waited:
+            delivery = replace(
+                delivery, past_budget=max(0, attempts - rounds_allowed), waited=waited
+            )
         lost_fates = (Outcome.REJECTED, Outcome.RETRYABLE, Outcome.UNKNOWN, _RAISED, _UNREAD)
         excluded = sum(
             1
@@ -2181,6 +2310,7 @@ def run_delivery(
     worker_retries: int | None,
     stop: threading.Event | None,
     decline: Callable[[float], bool] | None = None,
+    to_deadline: ToDeadline | None = None,
 ) -> Delivery | None:
     """Delivers a batch through the sink's ``deliver`` when it offers one, else returns ``None``.
 
@@ -2192,8 +2322,10 @@ def run_delivery(
       sink: The sink, of any type.
       batch: The events.
       worker_retries: The worker's ``max_retries``, or ``None`` on the orphan path.
-      stop: The event every wait is cut short by.
+      stop: The event every wait of the budget's rounds is cut short by.
       decline: The worker's prediction, asked before each further round.
+      to_deadline: The worker's room and wake, for an exit batch that goes on past its budget
+        until the ``shutdown()`` deadline (SPEC-120); ``None`` everywhere else.
 
     Returns:
       What the run did, or ``None`` when the sink does not offer ``deliver``.
@@ -2214,6 +2346,7 @@ def run_delivery(
         worker_retries=worker_retries,
         stop=stop,
         decline=decline,
+        to_deadline=to_deadline,
     )
 
 

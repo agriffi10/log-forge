@@ -748,6 +748,23 @@ def test_a_dead_engine_sink_at_exit_is_handed_batches_at_the_cap(
     assert worker.failed_batches == sink.calls - 1
 
 
+class _CallersHTTPSink(HTTPSink):
+    """An ``HTTPSink`` subclass, so the exit drain keeps the 1.x budget for it (SPEC-120).
+
+    A bare shipped engine sink retries an exit batch past its budget until the ``shutdown()``
+    deadline, which makes a dead destination's first exit batch one long run and declines every
+    later one. A subclass is not the package's own (``_sink_arg.package_graph`` answers ``None``),
+    so its exit batches are each one budget, which is the shape the batch-cut tests here measure.
+    """
+
+
+class _CallersSQSSink(SQSSink):
+    """An ``SQSSink`` subclass, kept to the 1.x exit budget for :class:`_CallersHTTPSink`'s reason.
+
+    Its exit batches are each one budget, as the batch-cut tests here measure.
+    """
+
+
 def test_a_refused_http_sink_at_exit_is_handed_batches_at_the_cap(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
@@ -758,7 +775,8 @@ def test_a_refused_http_sink_at_exit_is_handed_batches_at_the_cap(
     answers the pre-stop batch once the stop is claimed, so the target is the cap, then refuses
     every request. With no retries at either level, each exit batch is one request, so the
     opener calls are bounded as the engine twin's are, where a reset target made them about 150,
-    and the lines, an upper bound the fold only lowers, likewise.
+    and the lines, an upper bound the fold only lowers, likewise. The sink is a subclass, so its
+    exit batches keep the 1.x budget rather than the first retrying to the deadline (SPEC-120).
     """
     calls = [0]
     stop: list[threading.Event] = []
@@ -770,7 +788,7 @@ def test_a_refused_http_sink_at_exit_is_handed_batches_at_the_cap(
             return FakeResponse(200)
         raise ConnectionRefusedError(61, "refused")
 
-    sink = HTTPSink("http://127.0.0.1:1/x", opener=opener, max_retries=0)
+    sink = _CallersHTTPSink("http://127.0.0.1:1/x", opener=opener, max_retries=0)
     worker = Worker(sink, batch_size=10, flush_interval=3_600.0, max_retries=0)
     stop.append(worker._stop)
     install_worker(worker)
@@ -1580,13 +1598,16 @@ def test_a_sqs_sink_that_turns_slow_mid_exit_ends_before_the_deadline(
     fake now, which is real seconds, so a loaded runner (``-n 12``) can expire it while the drain
     is still well inside the fake budget. The worker thread's ``join`` is therefore given 30 real
     seconds more, which changes no fake-clock arithmetic: a drain that overran the fake deadline
-    still fails the first assertion, however long the real join waited for it.
+    still fails the first assertion, however long the real join waited for it. The sink is a
+    subclass, so its exit batches keep the 1.x budget (SPEC-120): bare, its first exit batch
+    would retry past its budget to the deadline and no later batch would be attempted, which is
+    not the growth this test measures.
     """
     clock = _SlowdownClock()
     monkeypatch.setattr(time, "monotonic", clock)
     monkeypatch.setattr(_lifecycle, "monotonic", clock)
     client = _SlowdownClient(clock, slow_at)
-    sink = SQSSink("https://sqs/q", client=client, max_retries=0)
+    sink = _CallersSQSSink("https://sqs/q", client=client, max_retries=0)
     closes = [0]
     monkeypatch.setattr(sink, "close", lambda: closes.__setitem__(0, closes[0] + 1))
     worker = Worker(sink, batch_size=10, flush_interval=1.0, max_retries=0)

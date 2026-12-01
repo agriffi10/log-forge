@@ -87,7 +87,11 @@ class GooglePubSubSink:
     reads false. ``FlowControlLimitError``, the client's full queue, set on a future the client
     never sent or raised by ``publish()``, is ``RETRYABLE`` in every round and resent after the
     engine's backoff, counting nothing in ``resent``; one still refused when the rounds run out is
-    counted once in ``failed`` (SPEC-113 FR-001, Andrew's ruling Q6). Any other
+    counted once in ``failed`` (SPEC-113 FR-001, Andrew's ruling Q6). Configured bare, an exit
+    batch refused this way goes on past the worker's rounds until the ``shutdown()`` deadline, as
+    every ``RETRYABLE`` refusal does, so an outage that fills the client's queue makes the exit
+    wait its full timeout; an ``UNKNOWN`` future left by a down server is never resent, so that
+    case gains no wait (SPEC-120). Any other
     exception, ``PermissionDenied``, ``NotFound`` and ``DeadlineExceeded`` among them, since the
     publish retry can end in one after an attempt the server kept, and no result by the deadline
     or the stop, is ``UNKNOWN``, counted in ``failed`` with one may-have-landed line and never

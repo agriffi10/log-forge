@@ -248,9 +248,18 @@ def shutdown(timeout: float | None = DEFAULT_SHUTDOWN_TIMEOUT) -> None:
         blocked in a network call inside ``close()`` holds this call, and the process, open for
         as long as it blocks, whatever ``timeout`` says (measured 6.01 s against
         ``timeout=2.0``; ``architecture.md`` §13). Bounding it needs ``Sink.close`` to be
-        interruptible, which the sink contract does not require. ``None`` waits indefinitely
-        for the parts that are bounded, which is what this did unconditionally before and is
-        still available on request. An expired shutdown reports a ``stopped_reason`` of
+        interruptible, which the sink contract does not require. **A destination that refuses
+        every send can hold this call for the whole of** ``timeout`` (SPEC-120): an exit batch of
+        a shipped engine sink configured bare (not one built by ``sink_factory=`` or placed under
+        ``MultiSink``, not a sink of your own) keeps retrying past its retry budget, with spaced
+        waits, until the deadline, so a destination back in time takes the backlog and one that
+        is dead costs the timeout once; the interpreter's exit pays its 30 s default, and in AWS
+        Lambda a handler or extension that calls this pays its own ``timeout``. ``KafkaSink`` and
+        ``GooglePubSubSink`` settle a batch a down broker leaves unconfirmed as unknown in one
+        round, which gains no wait, but retry a full local queue until the deadline like any
+        refusal. ``None`` keeps the 1.x exit. ``None`` waits indefinitely for the parts that are
+        bounded, which is what this did unconditionally before and is still available on
+        request. An expired shutdown reports a ``stopped_reason`` of
         ``"ShutdownTimeout"`` and leaves the sink open, since the drain thread may still be
         inside ``emit``. ``inf``, or any value above ``threading.TIMEOUT_MAX``, waits as ``None``
         does (SPEC-066 FR-004); zero or a negative does not wait. A bad ``timeout`` is refused at

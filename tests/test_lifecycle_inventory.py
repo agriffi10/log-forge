@@ -940,6 +940,12 @@ INVENTORY: dict[Key, Row] = {
     _c("worker.py", "Worker.__init__", "self._drain_accounted", "Event"): Row(
         "Worker", _W, "the drain loop's third event: its last debit is made (SPEC-089)"
     ),
+    _c("worker.py", "Worker.__init__", "self._exit_wake", "Event"): Row(
+        "Worker", _W, "an exit run's private wake, set by a takeover (SPEC-120 FR-002)"
+    ),
+    _c("worker.py", "Worker._reinit_after_fork", "self._exit_wake", "Event"): Row(
+        "Worker", (_REBUILD,), "a child's own exit wake, built on both branches (SPEC-120)"
+    ),
     _c("worker.py", "Worker.__init__", "self._lock", "RLock"): Row(
         "Worker", _W, "guards the worker's counters, markers and _stopped"
     ),
@@ -1227,6 +1233,18 @@ INVENTORY: dict[Key, Row] = {
     ),
     _wk("_exit_fold"): Row(
         "Worker", (_REBUILD,), "the exit fold's table, emptied and reopened in place (SPEC-103)"
+    ),
+    _wk("_exit_wake"): Row(
+        "Worker",
+        ("walk", _REBUILD),
+        "the private event an exit run past its budget waits on, set by claim_stop's takeover "
+        "(SPEC-120 FR-002)",
+    ),
+    _wk("_exit_retry_announced"): Row(
+        "Worker", (_REBUILD,), "the exit drain's one retrying line is written (SPEC-120)"
+    ),
+    _wk("_exit_past_budget"): Row(
+        "Worker", (_REBUILD,), "the batch _emit just ran went past its budget (SPEC-120 FR-001)"
     ),
     _wk("_sweep"): Row(
         "Worker",

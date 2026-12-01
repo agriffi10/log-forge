@@ -89,7 +89,9 @@ class SQSSink:
     every chunk is sent once, its reply read per entry through the keyed reader, and the engine
     resends only the entries that may land, waiting the 1.x backoff between rounds. The
     worst-case delay (SPEC-027 FR-005) is therefore ``max_retries`` waits per run, 0.7 s at the
-    defaults, every one interruptible by ``shutdown()``.
+    defaults, every one interruptible by ``shutdown()`` — within the budget; configured bare, an
+    exit batch then retries past it, its waits bounded by the ``shutdown()`` deadline rather than
+    cut short (SPEC-120).
 
     The driver requirement satisfied (SPEC-028 FR-002): this sink takes **no** transport
     lock. ``boto3`` documents that clients — unlike Sessions and Resources — are
@@ -354,7 +356,8 @@ class SQSSink:
         the first exception. Otherwise :func:`~log_foundry.sinks._fifo.send_round`, the one
         round loop ``SNSSink`` runs too (SPEC-100 FR-004), sends each chunk once through
         :meth:`_send`, its FIFO holds decided at send time in every round but the run's last
-        (:attr:`RunContext.last`), where every send is final and so nothing is held: a held
+        (:attr:`RunContext.last`, which in a run past its budget is every round from the
+        budget's last on, SPEC-120), where every send is final and so nothing is held: a held
         message then follows its predecessor's final send in the same round, chunks going out in
         batch order, as 1.x sent it after giving up on that predecessor (SPEC-074 Q4). Each
         entry's outcome is set from the reply: a sender fault ``REJECTED`` and marked a final
