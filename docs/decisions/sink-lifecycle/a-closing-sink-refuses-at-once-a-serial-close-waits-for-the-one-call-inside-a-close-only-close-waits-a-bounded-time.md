@@ -25,7 +25,9 @@ with a bus error (*A sink tolerates concurrent callers*). A close killed partway
 write `architecture.md` §13 ranks below a leaked handle. The wait is bounded by **one** section: one
 engine round, bounded by the driver call's own timeout where it has one, or one batch's write.
 Where the driver call has no timeout the wait has none either, which is invariant 3's recorded
-exception for `Sink.close()`, still bounded for the exit by `DEFAULT_CLOSER_GRACE`.
+exception for `Sink.close()`. `DEFAULT_CLOSER_GRACE` bounds that wait for the exit only where
+the close is a swapped-out sink's, running detached on a closer thread; the live sink's close runs
+inline on the thread that called `shutdown()`, or on the exit drain's, and is unbounded.
 
 **`CLOSE_ONLY` waits at most `CLOSE_OVERLAP_WAIT`, then releases.** `MongoDBSink`, the Redis sinks
 and `KafkaSink` keep their clients' parallelism (SPEC-028), so a section takes no lock across its
@@ -70,6 +72,13 @@ NOT let a refused section hold a lock or reach the transport; do NOT bound the r
 SPEC-061's and the orphaned-future count. (SPEC-076 FR-001 to FR-003)
 
 ## History
+
+### 2026-11-30
+
+- **Corrected** by SPEC-112 FR-005, under Andrew's ruling Q13 of 2026-11-30: the body said a
+  close's wait is still bounded for the exit by `DEFAULT_CLOSER_GRACE`. The grace bounds only a
+  swapped-out sink's detached close; the live sink's close runs inline and is unbounded, as
+  invariant 3's recorded exception now says. The closing rule itself is unchanged.
 
 ### 2026-11-20
 

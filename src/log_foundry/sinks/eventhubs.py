@@ -89,6 +89,7 @@ class AzureEventHubsSink:
             producer,
             {"connection_str": connection_str, "eventhub": eventhub},
         )
+        self._owns_producer = producer is None
         if producer is None and connection_str is None:
             raise ValueError(
                 "AzureEventHubsSink requires connection_str when no producer is injected"

@@ -89,6 +89,7 @@ class FirehoseSink:
           ImportError: If ``boto3`` is needed and the ``aws`` extra is not installed.
         """
         self.max_retries = floor_count(max_retries, 0, "max_retries", "FirehoseSink")
+        self._owns_client = client is None
         if client is None:
             client = import_extra("boto3", "aws").client("firehose")
         self.delivery_stream = delivery_stream

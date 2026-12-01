@@ -325,6 +325,7 @@ class KafkaSink:
             producer,
             {"bootstrap_servers": bootstrap_servers, "producer_config": producer_config},
         )
+        self._owns_producer = producer is None
         if producer is None:
             if bootstrap_servers is None:
                 raise ValueError(

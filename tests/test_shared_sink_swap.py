@@ -14,6 +14,7 @@ that reaches a seam SPEC-087 added names it inside its body.
 
 from __future__ import annotations
 
+import contextlib
 import gc
 import importlib
 import os
@@ -802,6 +803,32 @@ def test_a_passed_over_sink_is_owed_and_not_in_flight_when_shutdown_returns(
     assert a.closes == 1, a
 
 
+def test_a_passed_over_sink_handed_back_after_the_put_back_is_accepted(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """SPEC-112 FR-001 AC-5: a sink a take passed over and put back is not released.
+
+    The take that passed A over performed no close of it, and once it is put back A is owed and
+    not in flight, so ``configure(sink=A)`` accepts it, and a later event is delivered to it.
+    """
+    a, b = Shared("A"), Shared("B")
+    _straddle_with_worker(monkeypatch, a, b)
+    a.park_emit = threading.Event()
+    _span()
+    assert a.parked.wait(GATE)
+    log_foundry.shutdown(timeout=0.3)
+    assert _lifecycle._state._closes.owes(a), "the premise: the passed-over sink was put back"
+    assert not _lifecycle.released(a)
+    log_foundry.configure(sink=a)
+    _leave(a)
+    before = a.events
+    _write("orphan")
+    assert a.events > before and a.refused == 0, a
+    log_foundry.shutdown(timeout=5.0)
+    join_graced()
+    assert a.closes == 1, a
+
+
 def test_the_straddling_log_at_a_later_swap(monkeypatch: pytest.MonkeyPatch) -> None:
     """FR-003 AC4: the swap's stale take passes over the root its drain thread is inside."""
     a, b, c = Shared("A"), Shared("B"), Shared("C")
@@ -1023,7 +1050,15 @@ def test_a_shutdown_during_a_swap(direction: str) -> None:
 
 @pytest.mark.parametrize("direction", ["forward", "reverse"])
 def test_a_swap_during_a_shutdown(direction: str) -> None:
-    """FR-003 AC9: a `shutdown()` parked in another sink's close while the swap runs."""
+    """FR-003 AC9: a swap made while a `shutdown()` closes its graph is refused or races; A closes once.
+
+    The shutdown's take has already taken the configured graph, so its close of A is in flight or
+    done when the swap is made. Since SPEC-112 FR-001, in ``forward`` that swap is refused, its
+    graph holding A, which the take took. In ``reverse`` the take took the wrapper, and A is in
+    flight only once the wrapper's close has forwarded it, so whether the hand-back of A is refused
+    is decided by which comes first, the race FR-001 leaves to its order. Either way A is closed
+    once.
+    """
     a, b, d = Shared("A"), Shared("B"), Shared("D")
     wrapper = MultiSink(a, b)
     first, second = (a, wrapper) if direction == "forward" else (wrapper, a)
@@ -1034,7 +1069,13 @@ def test_a_swap_during_a_shutdown(direction: str) -> None:
     stop = threading.Thread(target=lambda: log_foundry.shutdown(timeout=5.0), name="stopper")
     stop.start()
     assert _wait(lambda: d.closing == 1), "the shutdown is inside D's close"
-    log_foundry.configure(sink=second)
+    refused = r"closed by the library, or is being closed|the library has already closed"
+    if direction == "forward":
+        with pytest.raises(ValueError, match=refused):
+            log_foundry.configure(sink=second)
+    else:
+        with contextlib.suppress(ValueError):
+            log_foundry.configure(sink=second)
     d.close_gate.set()
     stop.join(GATE)
     assert not stop.is_alive()

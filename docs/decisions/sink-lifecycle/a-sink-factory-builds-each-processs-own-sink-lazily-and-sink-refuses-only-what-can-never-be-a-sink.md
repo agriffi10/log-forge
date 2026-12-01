@@ -1,7 +1,7 @@
 ---
 type: Decision
-title: "A sink factory builds each process's own sink lazily, and sink= refuses only what can never work"
-description: "`configure(sink_factory=f)` never calls `f`: the first emit in each process does, through a private wrapper, and a forked child is handed a new wrapper and builds its own — never in the at-fork handler. A failed build is a counted delivery failure the next emit retries. `sink=` and the wrappers' inner sinks are refused only when exactly one of a closed list of builtin types, or when the graph loops back through a package wrapper; a missing `close` is never refused. (SPEC-079, sink-loop fix; arch §13; invariants §13)"
+title: "A sink factory builds each process's own sink lazily, and sink= refuses only what can never work or the library has closed"
+description: "`configure(sink_factory=f)` never calls `f`: the first emit in each process does, through a private wrapper, and a forked child is handed a new wrapper and builds its own — never in the at-fork handler. A failed build is a counted delivery failure the next emit retries. `sink=` and the wrappers' inner sinks are refused only when exactly one of a closed list of builtin types, or when the graph loops back through a package wrapper; `sink=` is also refused when the ownership record marks it, or a sink in its graph, released (SPEC-112, Q1); a missing `close` is never refused. (SPEC-079, sink-loop fix, SPEC-112; arch §13; invariants §13)"
 ---
 
 **`sink_factory=` is where a process's sink comes from when each process must build its own**
@@ -35,7 +35,20 @@ callable, or whose signature cannot bind zero arguments (`config._require_factor
 must build a new sink on each call; one returning an object that existed before the fork is not
 detected.
 
-**`sink=` is refused only when it can never be a sink** (Andrew's decisions of 2026-11-05).
+**`sink=` is refused only when it can never be a sink** (Andrew's decisions of 2026-11-05),
+**or when the library has closed it or is closing it** (SPEC-112 FR-001, Andrew's rulings Q1 of
+2026-11-30): the ownership record marks the sink, or a sink its graph reaches as the library reads
+what a sink holds, released, so `configure(sink=…)` raises `ValueError`. That refusal reads the
+graph beneath the sink with `_walk_beneath`, the bounded static read SPEC-087's `_installed_graph`
+already makes at the swap, which enters a third-party holder's namespace and its containers one
+level and runs none of the sink's code, and judges each sink it finds by the ownership record's
+entry for that very object. **Every released sink is refused, including one that keeps
+accepting after `close()`** (`BufferingSink`, `MemorySink`, `NullSink`, `CallbackSink`): Andrew's
+sub-ruling of 2026-11-30 on the question Q1 left open, so the rule is the record's mark and never
+what the sink would do with a later event. Released means a close this process performed, finished
+or in flight (`_lifecycle.released`, `refuse_released`); a sink released outside the record — closed
+by the caller, by a caller's wrapper's own `close()`, or by a forked child's parent — is accepted,
+and every event it then refuses is counted and announced (`architecture.md` §12).
 `_sink_arg.require_sink` refuses a value whose type is exactly one of `object`, `str`, `bytes`,
 `bytearray`, `int`, `float`, `complex`, `bool`, `list`, `tuple`, `dict`, `set`, `frozenset` and
 `range`, at `configure(sink=…)` and in `FilteringSink`, `TransformSink` and `MultiSink`, naming the
@@ -77,12 +90,21 @@ and a `MemorySink` wrote the batch 998 times, and every `flush()` raised `Recurs
   `_LOOP_CEILING` (10,000 visits) are not found, and recurse as before.
 
 **Do NOT** call the factory in `configure()` or in any fork handler. **Do NOT** refuse a sink for a
-missing `close`, or by a rule rather than the closed list. **Do NOT** test the sink argument with
-`isinstance` or read any of its attributes at `configure()` other than statically, through the
-package forwarding positions. **Do NOT** follow a third-party sink's attributes when looking for a
+missing `close`, or by a rule rather than the closed list and the ownership record's released mark
+(SPEC-112). **Do NOT** test the sink argument with
+`isinstance` or read any of its attributes at `configure()` other than statically: through the
+package forwarding positions, and, for the released check alone, through `_walk_beneath`'s static
+read of the graph beneath it, the read `_installed_graph` makes at the swap (SPEC-112). **Do NOT** follow a third-party sink's attributes when looking for a
 loop. (SPEC-079 FR-005, FR-006; the sink-loop fix)
 
 ## History
+
+### 2026-11-30
+
+- **Widened** by SPEC-112 FR-001, under Andrew's ruling Q1 of 2026-11-30 and his ruling the same
+  day that a sink which keeps accepting after `close()` is refused too: `sink=` is also refused
+  when the ownership record marks it, or a sink in its graph, released. The title, the fence, the
+  body and the **Do NOT** say so.
 
 ### 2026-11-12
 

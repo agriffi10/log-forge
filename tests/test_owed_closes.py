@@ -16,11 +16,15 @@ from __future__ import annotations
 import os
 import threading
 import time
+from typing import TYPE_CHECKING
 
 import pytest
 
 import log_foundry
 from log_foundry import _fork, _lifecycle, api
+
+if TYPE_CHECKING:
+    import pathlib
 
 pytestmark = pytest.mark.usefixtures("no_close_left_in_flight")
 
@@ -365,34 +369,58 @@ def test_the_record_holds_more_than_one_sink_at_a_time() -> None:
 # --------------------------------------------------------------------------- FR-002
 
 
+@pytest.mark.parametrize("kind", ["buffering", "file"])
 @pytest.mark.parametrize("build_worker", [False, True], ids=["orphan", "worker"])
-def test_a_sink_written_to_after_its_close_is_owed_another(build_worker: bool) -> None:
-    """FR-002 AC-1/AC-2. Pinned as correct, not fixed — and it is why the record cannot veto.
+def test_a_sink_a_swap_closed_is_refused_when_handed_back(
+    build_worker: bool, kind: str, tmp_path: pathlib.Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """SPEC-112 FR-001 AC-1: the hand-back is refused, and the refusal changes nothing.
 
-    A sink closed by a swap and then written to again has something new to flush, so a second
-    close is owed rather than spurious. An earlier draft of this spec had `release()` refuse the
-    repeat close; measured, that stranded 2 of 3 events on this exact shape, and 31 of 80 seeds
-    on a lifecycle fuzz against 0 on the tree before it.
+    Before SPEC-112 this test pinned SPEC-045 FR-002 AC-1/AC-2: a sink closed by a swap and handed
+    back took an event and was owed a second close. A sink that released its transport refuses
+    every later event (invariant 7), so for a ``FileSink`` that hand-back lost every event written
+    after it; ``configure(sink=…)`` now refuses it (Andrew's ruling Q1 of 2026-11-30), including a
+    sink that keeps accepting after ``close()``, as the ``BufferingSink`` double does. After the
+    refusal the config, the worker, the owed record and A's entry are as before, at its old epoch,
+    ``config._sink_lock`` is free and nothing was written to stderr. A sink written to after its
+    close is still owed a second close where it is written without a hand-back, by an orphan log
+    after a ``shutdown()`` (invariant 5).
     """
-    first, second = BufferingSink("A"), BufferingSink("B")
-    log_foundry.configure(service="t", sink=first)
+    from log_foundry import config
+    from log_foundry.sinks.file import FileSink
+
+    first: object = BufferingSink("A") if kind == "buffering" else FileSink(str(tmp_path / "a.log"))
+    second = BufferingSink("B")
+    log_foundry.configure(service="t", sink=first)  # type: ignore[arg-type]
     _emit(build_worker, "before")
     log_foundry.configure(sink=second)
-    assert first.closes == 1, f"the swap closed A, got {first!r}"
+    log_foundry.flush(timeout=5.0)
+    capsys.readouterr()
+    with _lifecycle._state._owned_lock:
+        entry = _lifecycle._entry_for(first)
+        assert entry is not None and entry.closed, "the premise: the swap closed A"
+        epoch = entry.epoch
+    owed = set(_lifecycle._state._closes.owed)
+    worker = _lifecycle._state.worker_exists()
 
-    log_foundry.configure(sink=first)
-    _emit(build_worker, "after A came back")
-    log_foundry.shutdown()
+    with pytest.raises(ValueError) as refused:
+        log_foundry.configure(sink=first)  # type: ignore[arg-type]
 
-    assert first.closes == 2, (
-        f"A took an event after its close, so a second one is owed — got {first!r}"
+    assert str(refused.value) == (
+        "sink has already been closed by the library, or is being closed; build a new sink, "
+        "or pass sink_factory= to build one in each process"
     )
-    assert first.buffered == 0 and first.delivered == first.events, (
-        f"and it delivered everything, both times — got {first!r}"
-    )
-    assert first.events_at_close[1] > first.events_at_close[0], (
-        f"the second close came after that event — closes saw {first.events_at_close}"
-    )
+    assert log_foundry.get_config().sink is second
+    with _lifecycle._state._owned_lock:
+        after = _lifecycle._entry_for(first)
+        assert after is entry and after.closed and after.epoch == epoch
+    assert set(_lifecycle._state._closes.owed) == owed
+    assert _lifecycle._state.worker_exists() is worker
+    if worker is not None:
+        assert worker.sink is second
+    assert config._sink_lock.acquire(False), "config._sink_lock was left held"
+    config._sink_lock.release()
+    assert capsys.readouterr().err == ""
 
 
 @pytest.mark.parametrize("direction", ["forward", "reverse"])

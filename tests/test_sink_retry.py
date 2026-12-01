@@ -806,7 +806,7 @@ def test_the_atexit_path_forwards_a_bounded_timeout(monkeypatch) -> None:
 
     monkeypatch.setattr(_lifecycle._state, "_worker", SpyWorker())
 
-    _lifecycle._shutdown_worker()  # what atexit calls: no argument
+    _lifecycle._shutdown_worker()  # what the exit drain calls: no timeout argument
     log_foundry.shutdown()  # and what a caller gets by default
     log_foundry.shutdown(timeout=None)  # None is still available on request
 

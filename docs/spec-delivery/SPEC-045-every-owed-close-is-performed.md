@@ -49,6 +49,11 @@ installed sink.
   release receiver needed a local annotation to keep resolving.
 - `configure()`'s docstring no longer forbids handing the previous sink back, and `README.md`
   states the close guarantee where it states the thread-safety caveat.
+  > **Superseded by SPEC-112 FR-001:** handing back a sink the library has closed, or is
+  > closing, is now refused at `configure(sink=…)` with a `ValueError`, since a sink that released
+  > its transport lost every later event. The decision lives in `docs/decisions/sink-lifecycle/`
+  > (*A sink factory builds each process's own sink lazily, and sink= refuses only what can never
+  > work or the library has closed*).
 
 ## Verification
 

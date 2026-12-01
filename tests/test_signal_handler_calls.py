@@ -366,12 +366,14 @@ def test_a_held_configure_is_never_left_after_the_drain_it_would_race(
     arms ``other``, and the exit closes it once; the first prototype left ``other`` named and
     unclosed.
 
-    Held during a stop, ``other`` is named but never closed, because nothing was written to it:
-    the change runs after the stop retired the worker and took what was owed, so it finds no live
-    worker and nothing owed and arms nothing. That is the existing no-worker arming rule: at
-    ``9ee07a88`` a plain ``configure(sink=other)`` made after ``shutdown()``, with no writes, leaves
-    ``other`` unclosed at exit too (measured ``other_closes=0 other_writes=0``). The spec's
-    criterion reads ``other_closes=0`` for this row since the build (Andrew's decision, 2026-11-18).
+    Held during a stop, ``other`` is named and nothing is written to it: the change runs after the
+    stop retired the worker and took what was owed, so it finds no live worker and nothing owed and
+    arms nothing, the existing no-worker arming rule. SPEC-097's criterion read ``other_closes=0``
+    for this row (Andrew's decision of 2026-11-18), because a sink never written to was then never
+    closed at exit. SPEC-112 FR-002 closes such a sink at exit only when it is the package's own
+    (Andrew's ruling of 2026-11-30), and ``other`` is a sink of the caller's own class, so it stays
+    open as in 1.3.1 and ``other_closes=0`` again, now for that reason. The arming rule is
+    unchanged.
     """
     result = _run(["-c", _SIG_EXIT, where], timeout=30)
     lines = [line for line in result.stdout.splitlines() if line.startswith("held=")]
@@ -599,7 +601,10 @@ def test_a_handler_that_raises_system_exit_has_its_held_stop_run(where: str, exp
     that arms the sink, and its first traced call (sync or async), in the worker's build, before
     the library has
     registered its exit drain. The held stop runs as that call unwinds, so the process retires, and
-    nothing is owed a close, since nothing was written to the sink. Before the stop ran on the
+    nothing is owed a close, since nothing was written to the sink. SPEC-112 FR-002 closes a sink
+    handed and never written at exit only when it is the package's own (Andrew's ruling of
+    2026-11-30); this one is of the caller's own class, so neither the exit nor ``shutdown()``
+    closes it: ``closes=0``. Before the stop ran on the
     unwinding path these two rows read ``retirements=0 held_left=1``: nothing ran the held stop at
     all. The ledger balances in every row; the orphan log's accepted event is counted lost.
     """
@@ -669,7 +674,7 @@ _IN_EXIT_DRAIN = textwrap.dedent(
 def test_a_call_held_during_the_exit_drain_runs_before_the_process_ends() -> None:
     """FR-004: the exit drain runs the calls held during it once it is over.
 
-    The exit drain binds the stop directly, not through ``shutdown()``, so the stop's own
+    The exit drain runs the stop directly, not through ``shutdown()``, so the stop's own
     ``finally`` is the only place its held calls run. A handler holds ``configure(service=...)``
     inside the exit drain's owed-close section; the probe, registered first with ``atexit`` and so
     run last, reads the handler's service and nothing left held.

@@ -18,7 +18,10 @@ claim to.
 
 **The sequential driver** (SPEC-077 FR-004) is one thread, seeded, drawing ``configure(sink=…)``,
 an orphan ``info()``, a span, ``flush()``, ``shutdown()``, the exit drain
-(``_lifecycle._shutdown_worker()`` with no argument, what ``atexit`` calls) and a fork through
+(``_lifecycle._shutdown_worker()`` with no argument, the drain half of what ``atexit`` runs:
+SPEC-112's closes of handed sinks nothing wrote to are held out of the model, because they run
+once per process while the driver's exit step recurs within one sequence, and
+``tests/test_handed_sink_exit_close.py`` pins them) and a fork through
 ``run_in_child``. With one caller the state after a step is determined, so it carries its own
 **state table** (:data:`TABLE`), independent of ``Runtime.state``, and checks the library against
 it after every step, together with the facts the table is keyed by — whether something is owed
@@ -2764,10 +2767,22 @@ def test_the_install_draw_leaves_every_seeds_steps_unchanged() -> None:
 
 _INSTALL_LINE = re.compile(r"model-install seed=(\d+) Leaves=(\d+) Mine=(\d+)")
 
+MINE_SEEDS_FLOOR = 8
+"""How many default seeds must install ``Mine`` over a written recorder; SPEC-101 set it at 12.
+
+Re-derived at SPEC-112, not lowered to whatever passed. FR-001 refuses ``configure(sink=…)`` of a
+graph holding a sink the library closed, so the install draw no longer wraps a recorder a
+``shutdown()`` or the exit drain closed, and those were most of ``Mine``'s draws: measured at the
+SPEC-112 FR-001 commit, ``Leaves`` reaches 17 seeds and ``Mine`` 9. The floor sits one below the
+measurement, so the next legitimate change to the draw has a seed to spend, and a change that
+loses two seeds of ``Mine`` fails here.
+"""
+
 
 def test_the_install_draw_reaches_both_wrappers_in_half_the_seeds() -> None:
     """SPEC-101 FR-004 AC1: over the 24 default seeds the driver passes, and ``Leaves`` and
-    ``Mine`` are each installed over a written recorder in at least 12 of them.
+    ``Mine`` are each installed over a written recorder in at least 12 of them; ``Mine`` in at
+    least ``MINE_SEEDS_FLOOR`` since SPEC-112, which says why.
 
     The counts come from a child pytest of the driver alone, read from the per-seed line each
     seed prints, as whole lines of its captured output (``-s -n 0``), never from a substring
@@ -2803,7 +2818,7 @@ def test_the_install_draw_reaches_both_wrappers_in_half_the_seeds() -> None:
     assert sorted(seeds) == list(DEFAULT_SEQ_SEEDS), result.stdout[-4000:]
     leaves = sum(1 for n, _ in seeds.values() if n)
     mine = sum(1 for _, n in seeds.values() if n)
-    assert leaves >= 12 and mine >= 12, seeds
+    assert leaves >= 12 and mine >= MINE_SEEDS_FLOOR, seeds
 
 
 def test_an_unconfirmed_swap_into_mine_is_closed_in_sequence(
@@ -2948,14 +2963,22 @@ class _Run:
         SPEC-101 FR-004. One draw of three from a stream of its own, keyed on the seed and
         consumed on every ``configure`` step whatever the state, so the seed's list of steps,
         drawn from ``sequential:<seed>``, is unchanged. A wrapper is installed only over a
-        configured recorder the library has written to; any other draw installs a fresh one.
+        configured recorder the library has written to and has not closed; any other draw installs
+        a fresh one. A recorder the library closed, by a ``shutdown()`` or the exit drain, is one
+        ``configure(sink=…)`` refuses inside any graph since SPEC-112 FR-001, so wrapping it would
+        test the refusal rather than the wrapper; before SPEC-112 it was wrapped all the same.
         """
         if self.draws is None:
             self.draws = random.Random(f"install:{self.seed}")  # noqa: S311
         kind = self.draws.choice(("fresh", "Leaves", "Mine"))
         current = _lifecycle._live_config_sink()
         recorder = next((sink for sink in self.sinks if sink is current), None)
-        if kind == "fresh" or recorder is None or recorder.record.closes().writes == 0:
+        if (
+            kind == "fresh"
+            or recorder is None
+            or recorder.record.closes().writes == 0
+            or _lifecycle.released(recorder)
+        ):
             return self.recorder()
         self.installs[kind] += 1
         self.history.append(f"install:{kind}")

@@ -743,6 +743,13 @@ specs:
     spec_status: "Completed"
     depends_on: ["SPEC-098", "SPEC-100", "SPEC-108"]
     path: "docs/specs/SPEC-111-caller-facing-prose.md"
+  - id: "SPEC-112"
+    title: "What configure() and shutdown() Promise About Closes"
+    description: "Closes five open items in architecture.md §12 about what configure() and shutdown() promise about closing a sink: a sink the library has closed is refused when it is handed back, a sink handed over and never written to is closed once at exit, a shutdown() that found no worker is documented as not terminal, a refused frame read no longer makes configure() raise, and invariant 3 stops saying the closer grace bounds the live sink's close."
+    spec_status: "Completed"
+    depends_on: ["SPEC-045", "SPEC-081", "SPEC-097", "SPEC-101", "SPEC-111"]
+    arc: "section-12-triage"
+    path: "docs/specs/SPEC-112-what-configure-and-shutdown-promise-about-closes.md"
   - id: "SPEC-113"
     title: "Sink-Side Delivery Fixes from the Section 12 Triage"
     description: "Closes seven open items in architecture.md §12 where a shipped sink loses, holds, duplicates or miscounts events: a full client queue is resent, a FIFO group waits only behind a message that will be resent, an autocommit database connection writes all-or-nothing, an empty per-record reply is unadjudicated, a RabbitMQ channel that never opened is not a resend, KinesisSink takes a record limit up to 10 MiB, and one bad ClickHouse column value costs only itself."
@@ -802,7 +809,7 @@ arcs:
   - name: "robustness"
     order: ["SPEC-017", "SPEC-018", "SPEC-019", "SPEC-020", "SPEC-021"]
   - name: "section-12-triage"
-    order: ["SPEC-113", "SPEC-114", "SPEC-115"]
+    order: ["SPEC-112", "SPEC-113", "SPEC-114", "SPEC-115"]
   - name: "serverless-usability"
     order: ["SPEC-013"]
   - name: "sink-delivery-correctness"

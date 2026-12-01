@@ -53,7 +53,7 @@ does avoids it.
 | # | Item (short) | Disposition | Where it goes |
 |---|---|---|---|
 | 1 | One value `ClickHouseSink`'s typed columns refuse costs its chunk | BUILD | Spec G; its fence says "after 1.3.1" |
-| 2 | A released sink handed back loses every later event | BUILD (ruled, Q1) | Spec A |
+| 2 | A released sink handed back loses every later event | BUILD (ruled, Q1) | Spec A; landed by SPEC-112 |
 | 3 | Whether the predicate roster earns its weight | RECORD | Close as kept; already at the pipeline decision on worker guards |
 | 4 | `worker.py` and `_lifecycle.py` are unsplit | RECORD | Decision file: split when a spec needs it |
 | 5 | A forked child's `NATSSink` refuses rather than reconnects | RECORD | §13: build a child's NATS sink with `sink_factory=` |
@@ -97,7 +97,7 @@ does avoids it.
 | 43 | An interrupt between `_swap_sink`'s take and release loses a close | RECORD | §13 (interrupt) |
 | 44 | An interrupt on `_sink_lock`'s release or the holder clear | FOLD | Into #45 |
 | 45 | An interrupt can skip a `with` statement's `__exit__` | RECORD | §13: a handler raising into library code can leave a library lock held (gh-74174) |
-| 46 | An audit hook refusing `sys._getframe` makes `configure()` raise | BUILD | Spec A, by the item's cheap closer (a refused frame read is read as no frame), which keeps `configure()`'s `Raises:` true |
+| 46 | An audit hook refusing `sys._getframe` makes `configure()` raise | BUILD | Spec A, by the item's cheap closer (a refused frame read is read as no frame), which keeps `configure()`'s `Raises:` true; landed by SPEC-112 |
 | 47 | A deferred stop on a library thread runs with timeout 0 | RECORD | §13: do not call `shutdown()` from a sink or factory during `configure()` |
 | 48 | A child forked mid-swap misroutes spans and orphan logs | RECORD | §13: do not fork during `configure()`, or use `sink_factory=` |
 | 49 | A fork inside `close()` in a no-worker `shutdown()` leaves the count at −1 | RECORD | §13 |
@@ -110,7 +110,7 @@ does avoids it.
 | 56 | Four delivery docs carry unstruck "Owed until CI" lines | SPEC-111 | |
 | 57 | Three comments give stale suite times | SPEC-111 | |
 | 58 | Reply shapes beside decision A's read as full delivery | BUILD (ruled, Q14) | Spec G |
-| 59 | `DEFAULT_CLOSER_GRACE` does not bound the live sink's close | RECORD (ruled, Q13) | Already at §13 ("`shutdown()`'s timeout bounds the drain, not the sink's `close()`"); Spec A corrects invariant 3's sentence |
+| 59 | `DEFAULT_CLOSER_GRACE` does not bound the live sink's close | RECORD (ruled, Q13) | Already at §13 ("`shutdown()`'s timeout bounds the drain, not the sink's `close()`"); Spec A corrects invariant 3's sentence; landed by SPEC-112 |
 | 60 | A RabbitMQ publish whose channel never opened counts as a resend | BUILD | Spec G |
 | 61 | SPEC-101's overlap returns in the swap's unlocked read window | BUILD if Spec C's design reaches it, otherwise RECORD | Spec C; else §13 |
 | 62 | `_CloseRegistry` holds sinks strongly when it cannot weakly reference them | RECORD | Already at §13 (the bounded ownership record's residual 1); extend it to `_written` and `_after` |
@@ -128,8 +128,8 @@ does avoids it.
 | 74 | The harness probes RabbitMQ with a bare TCP connect | RECORD | Already at `docs/process/operational-traps.md`; add RabbitMQ to that trap |
 | 75 | `MODULE_FLOORS` sit below what the modules ship | BUILD | Spec I |
 | 76 | Four tests failed once under a loaded local run | RECORD | Decision file (working-rules): local-only flakes are recorded, reopened if seen on CI |
-| 77 | A sink that never receives an event is closed in some orders only | BUILD (ruled, Q2) | Spec A |
-| 78 | A `shutdown()` before anything is logged is not terminal | BUILD, docs only (ruled, Q3) | Spec A |
+| 77 | A sink that never receives an event is closed in some orders only | BUILD (ruled, Q2) | Spec A; landed by SPEC-112 |
+| 78 | A `shutdown()` before anything is logged is not terminal | BUILD, docs only (ruled, Q3) | Spec A; landed by SPEC-112 |
 | 79 | The sanitize performance test failed once under load | RECORD | The same working-rules decision as #76 |
 | 80 | A sink written from `atexit` after the exit drain is never closed | RECORD (ruled, Q15) | §13, with an exception in invariant 5; the README already names it |
 | 81 | `_unadjudicated_writers` misses the keyword spelling | BUILD | Spec I, by the item's own closer: read the keyword spelling too |
@@ -257,7 +257,7 @@ touch the take and the swap; Spec D and Spec E both touch the exit drain; and Sp
 
 | Spec | Items | Size | Notes |
 |---|---|---|---|
-| A — what `configure()` and `shutdown()` promise about closes | #2, #77, #78, #46, #59's invariant-3 sentence | M | Rulings Q1–Q3, Q13 and Q16 |
+| A — what `configure()` and `shutdown()` promise about closes | #2, #77, #78, #46, #59's invariant-3 sentence | M | Rulings Q1–Q3, Q13 and Q16. Landed as SPEC-112: all five items are under §12's *Resolved*, and five gaps are new open items there: three the spec stated, and two its build found |
 | B — the orphan path's inside-emit mark | #22, #20, #21 | L | Ruling Q4; retires a soak `KNOWN` row |
 | C — the swap's residual and cede cost | #37, possibly #38 and #61 | L | Ruling Q12; not yet designed |
 | D — shutdown accounting | #17, #19, #34 | S–M | |

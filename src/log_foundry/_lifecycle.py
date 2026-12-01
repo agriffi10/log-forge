@@ -445,8 +445,19 @@ class _CloseRegistry:
     entry is dropped lazily once its sink is collected, and no method here calls :meth:`finish`
     or :meth:`put_back` while holding it.
 
+    **A latch beside them, ``foreign``** (SPEC-112 condition 5): set, under the leaf, the first
+    time this process begins a close of a sink that is not the package's own
+    (:func:`_the_packages_own`, :meth:`note_release`). Such a sink's ``close()`` is the caller's
+    code, which may reach a handed sink through a closure, a bound method or a helper object no
+    read can see, and it may
+    have run and its sink been collected long before the exit, so the exit's closes of handed
+    sinks cannot rely on finding it alive; they fail closed on the latch instead. It is never
+    cleared but by a forked child and the test isolation reset.
+
     Attributes:
       owed: Every sink the library owes a close, by ``id``; guarded by ``_state._lock``.
+      foreign: Whether this process has begun closing a sink that is not the package's own;
+        written under :attr:`_lock`.
     """
 
     _FORK_SKIP = ("owed", "_written", "_after")
@@ -486,6 +497,7 @@ class _CloseRegistry:
         self._written: dict[int, object] = {}
         self._after: dict[int, tuple[object, list[_Member]]] = {}
         self._lock = threading.RLock()
+        self.foreign = False
 
     def arm(self, sink: Sink) -> None:
         """Records that the library owes *sink* a close; the caller holds ``_state._lock``.
@@ -513,6 +525,30 @@ class _CloseRegistry:
                 if _referent(ref) is None:
                     del self._written[key]
             self._written[id(sink)] = _weak_or_strong(sink)
+
+    def note_release(self, sink: object) -> None:
+        """Sets :attr:`foreign` when a release about to close *sink* finds it not the package's own.
+
+        :func:`release` calls this once :func:`releasable` has passed and before the sink's
+        ``close()`` runs, inline or on a closer thread, so a close this process makes of a sink
+        whose ``close()`` is not entirely the package's sets the latch, and a forked child's
+        refused take of an inherited one does not. Arming does not set it: a written sink of the
+        caller's that the library never closes runs none of its code, and one still owed at exit is
+        a live holder the selection reads.
+
+        Args:
+          sink: The sink about to be closed.
+
+        Returns:
+          None.
+
+        Raises:
+          None.
+        """
+        if self.foreign or not _not_the_packages_own(sink):
+            return
+        with self._lock:
+            self.foreign = True
 
     def was_written(self, sink: object) -> bool:
         """Whether this process has armed *sink* as a root since it last forked (SPEC-101).
@@ -1067,24 +1103,36 @@ class _Entry:
     object dies, so an entry whose :meth:`referent` is gone, or is not the object asked about, is
     read as absent by every reader and overwritten by every writer, and pruned by ``_repin``.
 
+    **``closing`` counts the releases of the sink under way** (SPEC-112 FR-001): raised by
+    :func:`_begin_close` in the section that reads the epoch, before the close is registered in
+    flight, and lowered by :func:`_settle_close` in the section that sets ``closed``. So from a
+    release's epoch read to its settle the entry reads as released, and a hand-back in either
+    window is refused (:func:`_released_at`). A count rather than a flag, because two releases of
+    one sink can be under way at once, a forward joining a detached close.
+
     Attributes:
       pid: ``os.getpid()`` at the write, or ``_FOREIGN``.
       strong: The sink while the record pins it, otherwise ``None``.
       weak: A weak reference to the sink, or ``None`` when it cannot be weakly referenced.
       closed: Whether a close this process performed on the sink has finished, returned or raised.
+      closing: How many performed releases of the sink have read its epoch and not yet settled.
       captured: Whether the capture before a demotion wrote this entry, rather than a stamp, a
         reclaim or the fork walk.
       epoch: ``Runtime._owned_clock`` at this entry's last stamp or reclaim.
+      given: Whether ``configure(sink=…)`` was given the sink as its root (SPEC-112 FR-002); not
+        ``handed``, which names a ledger count.
     """
 
-    __slots__ = ("captured", "closed", "epoch", "pid", "strong", "weak")
+    __slots__ = ("captured", "closed", "closing", "epoch", "given", "pid", "strong", "weak")
 
     pid: int
     strong: object | None
     weak: weakref.ReferenceType[object] | None
     closed: bool
+    closing: int
     captured: bool
     epoch: int
+    given: bool
 
     def __init__(
         self, sink: object, pid: int, epoch: int, *, strong: bool, captured: bool = False
@@ -1115,7 +1163,9 @@ class _Entry:
         self.pid = pid
         self.epoch = epoch
         self.closed = False
+        self.closing = 0
         self.captured = captured
+        self.given = False
 
     def referent(self) -> object | None:
         """Returns the recorded sink while it is alive, the strong reference first.
@@ -1148,15 +1198,19 @@ class Runtime:
     named. SPEC-040's four ownership states are the settled three of these, by the same fields:
 
     - ``UNCONFIGURED`` (SPEC-040's **cold**) — ``_worker is None``, nothing owed and nothing
-      retired. Nothing has been logged, no thread exists, no sink is owed a close. ``configure()``
+      retired. Nothing has been logged, no thread exists, no sink is owed a close; a sink handed
+      to ``configure(sink=…)`` and never written to is still closed at exit, though never owed
+      (SPEC-112 FR-002). ``configure()``
       alone does not leave it as far as the runtime is concerned: it runs ``_ensure_sink()``
       unconditionally, so a resolved sink is not evidence anything was written to it (SPEC-031
       FR-006). :attr:`state` reports such a process as ``RUNNING``, because the config has a sink
       to deliver to; the stored value and the dispatch column stay ``UNCONFIGURED``, because the
       config is not the runtime's to read under its lock.
     - ``RUNNING`` — either **orphan-only** (the owed record names every sink a level call with no
-      span reached, and ``_worker`` is still ``None``; the ``atexit`` handler is armed by the emit
-      that landed rather than by the sink existing), or **worker-backed** (``_worker`` holds a
+      span reached, and ``_worker`` is still ``None``; the ``atexit`` drain handler is armed by
+      the emit that landed rather than by the sink existing, and ``configure(sink=…)`` registers a
+      close-only handler only while no library handler exists, SPEC-112 FR-002), or
+      **worker-backed** (``_worker`` holds a
       live process worker, which owns the drain; the sink's close and the stop signal are this
       owner's on both paths, SPEC-054). A mixed process passes through orphan-only first, and one
       record is what keeps that exactly one ``close()``.
@@ -1175,7 +1229,8 @@ class Runtime:
     arms a sink. ``_swap_sink`` retargets within whichever state holds and re-points the record
     rather than clearing it, because clearing leaks the new sink in a process that swaps and
     exits; during a drain with no live worker it declines, because the drain owns every owed close.
-    ``_shutdown_worker`` takes any state to ``CLOSED`` and is idempotent on both paths. A forked
+    ``_shutdown_worker`` takes any state to ``CLOSED``; a later call closes what was armed since
+    and stops a worker built since, so it is repeatable rather than idempotent. A forked
     child re-enters in the state its parent held — a retired parent forks a retired child.
     :attr:`_current` is moved by :meth:`_move` alone, at the end of the four critical sections
     that can change it.
@@ -1288,6 +1343,8 @@ class Runtime:
         self._worker: Worker | None = None
         self._lock = threading.RLock()
         self._atexit_registered = False
+        self._exit_closes_registered = False
+        self._handed_closes_ran = False
         self._stop = threading.Event()
         self.retirements = 0
         self._shutdown_running = 0
@@ -1468,8 +1525,11 @@ class Runtime:
 
         ``_repin`` reads it when it begins and demotes only an entry whose epoch is no later, so a
         sink handed over while a re-pin is walking is never demoted by it; :func:`release` compares
-        an entry's epoch across a close, so a sink handed over again during its own close is left
-        unclosed in the record (SPEC-081 FR-001). Inherited by a child as it stands.
+        an entry's epoch across a close, so a sink stamped again during its own close is left
+        unclosed in the record (SPEC-081 FR-001). Since SPEC-112 a ``configure(sink=…)`` hand-back
+        of a sink whose release has begun is refused (:func:`_begin_close` marks it), so that guard
+        now covers a stamp the library makes of a sink it built and :func:`reclaim` in a child.
+        Inherited by a child as it stands.
         """
         self._stamp_refusal_announced = False
         """Whether the line for a ``sink=`` a last-resort child refused was written (FR-006).
@@ -1928,7 +1988,10 @@ def _clear_after_fork() -> None:
     section that clears the in-flight half, so the fork roster gains no lock. A child never runs
     an after-holder close for an inherited holder, since :func:`releasable` refuses that holder
     first; an ordered member's entry is in the in-flight half dropped here, and the sinks the
-    child itself arms from now on are the only ones it has written.
+    child itself arms from now on are the only ones it has written. It clears the ``foreign``
+    latch in the same section (SPEC-112): the latch records closes this process makes of a
+    caller's sink, and the child makes none of the parent's, since it never releases an inherited
+    sink; it sets the latch again the first time it closes a caller's sink of its own.
 
     **A child inherits no command** (SPEC-097 FR-006). The deferred stops would wait for a sink
     change whose other half, the parent's drain and closers, is not in the child, and the forking
@@ -1952,6 +2015,7 @@ def _clear_after_fork() -> None:
             _state._closes._in_flight.clear()
             _state._closes._written.clear()
             _state._closes._after.clear()
+            _state._closes.foreign = False
             _state._swaps_running.clear()
             _state._stops_running.clear()
         _state._shutdown_running = 0
@@ -1959,6 +2023,7 @@ def _clear_after_fork() -> None:
         _state._releasing_here = threading.local()
         _state._calls_here = _CallsHere()
         _state._deferred_taker = None
+        _state._handed_closes_ran = False
         from log_foundry import config
 
         config._sink_holder = None
@@ -2787,7 +2852,139 @@ _STAMP_REFUSAL = (
 """The detail of a last-resort child's first refused ``sink=`` (SPEC-081 FR-006)."""
 
 
-def stamp(sink: object, *, built: bool = False) -> None:
+_RELEASED_ROOT = (
+    "sink has already been closed by the library, or is being closed; build a new sink, "
+    "or pass sink_factory= to build one in each process"
+)
+"""The ``ValueError`` text for a ``sink=`` the record marks released (SPEC-112 FR-001)."""
+
+_RELEASED_MEMBER = (
+    "sink holds a sink the library has already closed, or is closing; build a new sink, "
+    "or pass sink_factory= to build one in each process"
+)
+"""The ``ValueError`` text for a ``sink=`` whose graph holds a released sink (SPEC-112 FR-001)."""
+
+
+def _refusal_graph(sink: object) -> list[object]:
+    """Returns a handed sink and every sink the graph read beneath it finds, for FR-001's check.
+
+    The read is :func:`_walk_beneath`, the one :func:`_installed_graph` makes and that SPEC-087's
+    keep and SPEC-101's ordering use: what the library treats as held by a sink (SPEC-112 FR-001).
+    It reaches every sink the stamp walk reaches and the members of a caller's wrapper with no
+    package base class too, which the stamp walk stops at, so a released sink reachable through
+    any object beneath a handed sink is found. It writes no stderr line: a trip or a raise keeps
+    what it had found, because the line ``_installed_graph`` writes names a shared-sink risk, not
+    a refusal. Every read is static and runs none of a sink's code.
+
+    Args:
+      sink: The sink ``configure(sink=…)`` was handed.
+
+    Returns:
+      The sink first, then each sink found beneath it.
+
+    Raises:
+      None.
+    """
+    found, _visits, _tripped, _exc = _walk_beneath([sink], ceiling=_MARKING_CEILING, read=_beneath)
+    return [sink, *found]
+
+
+def _released_at(found: Sequence[object], in_flight: set[int], pid: int) -> int | None:
+    """FR-001's rule, its one home: the index of the first released sink; the caller holds the lock.
+
+    A sink is **released** when this process's record shows a close it took for the sink: a close
+    in flight (its ``id`` in the registry's in-flight half, read by the caller before taking the
+    record lock, never under it), or an entry naming this process that is ``closed`` or has a
+    release under way (``closing``, :func:`_begin_close`). An entry naming another process says
+    nothing: a forked child judges only the closes it performed itself. Identity is read through
+    :func:`_entry_for`, and an ``id`` in flight is that sink's, because a sink is alive while its
+    close is in flight.
+
+    Args:
+      found: The sinks to judge, the handed root first.
+      in_flight: The ids of the closes in flight, read before the record lock was taken.
+      pid: This process's id.
+
+    Returns:
+      The index of the first released sink, ``0`` for the root, or ``None`` when none is.
+
+    Raises:
+      None.
+    """
+    for index, sink in enumerate(found):
+        if id(sink) in in_flight:
+            return index
+        entry = _entry_for(sink)
+        if entry is not None and entry.pid == pid and (entry.closed or entry.closing > 0):
+            return index
+    return None
+
+
+def released(sink: object) -> bool:
+    """Whether the record marks a sink released: closed by this process, or being closed by it.
+
+    The in-flight half is read first, alone, then the record in one section of its lock, so the
+    registry's leaf is never taken under the record lock (SPEC-112 FR-001).
+
+    Args:
+      sink: The sink asked about.
+
+    Returns:
+      Whether :func:`_released_at` finds it released.
+
+    Raises:
+      None.
+    """
+    in_flight = _state._closes.in_flight_ids()
+    pid = os.getpid()
+    with _state._owned_lock:
+        return _released_at([sink], in_flight, pid) is not None
+
+
+def refuse_released(sink: object, graph: list[object] | None = None) -> list[object]:
+    """Refuses a ``sink=`` that is, or holds, a sink this process has closed or is closing.
+
+    SPEC-112 FR-001, the validation-time check, made by ``configure()`` beside ``require_sink``
+    and only outside a library lock section: a signal handler's or a finalizer's call is held, and
+    re-runs ``configure()`` in full, this check with it, when it runs. Raised inside the section it
+    interrupted, the refusal would leave a take section with a sink taken and not handed off. A
+    sink that released its transport refuses every later event (invariant 7), so a hand-back lost
+    every event written after it; the refusal is invariant 13's, widened by Andrew's ruling Q1 of
+    2026-11-30, and it refuses a sink that keeps accepting after ``close()`` too. It reads the
+    library's own record by ``id`` and identity and runs none of the sink's code. The graph read
+    is :func:`_refusal_graph`; the in-flight half is read first, alone, then the record. The check
+    :func:`stamp` makes where it writes covers a release that starts after this one. The graph is
+    returned so ``configure()`` hands it to :func:`stamp`, which re-judges the record against it
+    rather than reading the graph again under ``config._sink_lock``.
+
+    Args:
+      sink: The sink ``configure(sink=…)`` was handed.
+      graph: The graph already read beneath it, or ``None`` to read it here.
+
+    Returns:
+      The graph judged, the sink first.
+
+    Raises:
+      ValueError: When the sink, or a sink its graph holds, is released.
+    """
+    if graph is None:
+        graph = _refusal_graph(sink)
+    in_flight = _state._closes.in_flight_ids()
+    pid = os.getpid()
+    with _state._owned_lock:
+        index = _released_at(graph, in_flight, pid)
+    if index is not None:
+        raise ValueError(_RELEASED_ROOT if index == 0 else _RELEASED_MEMBER)
+    return graph
+
+
+def stamp(
+    sink: object,
+    *,
+    built: bool = False,
+    handed: bool = False,
+    graph: list[object] | None = None,
+) -> None:
     """Records that this process acquired a sink, and everything reachable from it (FR-001).
 
     Called at the one moment ownership is knowable — when the library is *handed* a sink, by
@@ -2799,9 +2996,22 @@ def stamp(sink: object, *, built: bool = False) -> None:
     survives a second fork. Overwriting on every ``configure()`` satisfies every other criterion
     in FR-001 and fails AC-4. "Per object" is checked through :func:`_entry_for`, so an entry whose
     sink is dead, left on an ``id`` a new sink now occupies, is overwritten rather than kept
-    (SPEC-081 FR-003). An entry this process already holds for the sink is made strong again, its
-    ``closed`` cleared and its epoch bumped: the sink is handed over afresh, possibly while its
-    earlier close is still running, and :func:`release` then leaves it unclosed in the record.
+    (SPEC-081 FR-003). An entry this process already holds for the sink is made strong again and
+    its epoch bumped, and on a stamp the library makes of a sink it built its ``closed`` is cleared
+    too: a factory may return a sink it already built, and :func:`release` then leaves a close
+    still running unclosed in the record.
+
+    **A handed sink the record marks released is refused** (SPEC-112 FR-001). With ``handed`` —
+    passed only by ``config._change_sink``, for a ``sink=`` root — the record is checked in the same
+    section that would write it, before any write: the root and every sink :func:`_refusal_graph`
+    finds are judged by :func:`_released_at`, the in-flight half having been read just before the
+    section, never under it. A released one raises ``ValueError`` with nothing written, no epoch
+    bumped. That covers a release that started after ``configure()``'s own check
+    (:func:`refuse_released`). The gap it leaves is a hand-back racing the release itself: a
+    stamp whose in-flight read precedes a take, and whose section precedes the release's
+    :func:`_begin_close`, writes the entry, and the release that follows reads the new epoch,
+    closes the sink just installed and marks it closed. That is a stop closing a live sink, which
+    is what a stop does, and the next hand-back of it is refused.
 
     The walk runs **outside** the lock and only the record write takes it, so an arbitrary
     object graph is never traversed while holding a process-wide lock.
@@ -2827,38 +3037,60 @@ def stamp(sink: object, *, built: bool = False) -> None:
     Args:
       sink: The sink being installed, whose reachable graph is acquired with it.
       built: Whether the library constructed this root, which a last-resort child still owns.
+      handed: Whether ``configure(sink=…)`` was handed this root, which is refused when released.
+      graph: With ``handed``, the graph ``configure()`` already read beneath the root
+        (:func:`refuse_released`), re-judged here against the record; ``None`` reads it here, as
+        a held change does.
 
     Returns:
       None.
 
     Raises:
-      None. This runs inside ``configure()``, which must not fail an application's startup over
-        a bookkeeping step; an unrecorded sink is a refused one, which leaks rather than closes.
+      ValueError: With ``handed``, when the sink or a sink its graph holds is released. No other
+        fault raises: this runs inside ``configure()``, which must not fail an application's
+        startup over a bookkeeping step; an unrecorded sink is a refused one, which leaks rather
+        than closes.
     """
     reachable: list[object] = [sink]
     try:
         reachable.extend(_reachable_sinks(sink))
     except Exception as exc:
         _diag.absorbed("recording which sinks this process owns", exc, "they will not be closed")
+    if graph is None:
+        graph = _refusal_graph(sink) if handed else []
+    in_flight = _state._closes.in_flight_ids() if handed else set()
     pid = os.getpid()
     refused = False
+    released_at: int | None = None
     with _state._owned_lock:
-        failed = _state._marking_failed
-        _state._owned_clock += 1
-        epoch = _state._owned_clock
-        for index, found in enumerate(reachable):
-            entry = _entry_for(found)
-            if entry is None:
-                own = not failed or (built and index == 0)
-                _state._owned[id(found)] = _Entry(
-                    found, pid if own else _FOREIGN, epoch, strong=True
-                )
-                refused = refused or (index == 0 and not own)
-            elif entry.pid == pid:
-                entry.strong = found
-                entry.closed = False
-                entry.captured = False
-                entry.epoch = epoch
+        if handed:
+            released_at = _released_at(graph, in_flight, pid)
+        if released_at is None:
+            failed = _state._marking_failed
+            _state._owned_clock += 1
+            epoch = _state._owned_clock
+            for index, found in enumerate(reachable):
+                entry = _entry_for(found)
+                if entry is None:
+                    own = not failed or (built and index == 0)
+                    _state._owned[id(found)] = _Entry(
+                        found, pid if own else _FOREIGN, epoch, strong=True
+                    )
+                    refused = refused or (index == 0 and not own)
+                elif entry.pid == pid:
+                    entry.strong = found
+                    if not handed:
+                        entry.closed = False
+                    entry.captured = False
+                    entry.epoch = epoch
+            root = _entry_for(sink) if handed else None
+            if root is not None and root.pid == pid:
+                root.given = True
+            if handed and not (_state._atexit_registered or _state._exit_closes_registered):
+                atexit.register(_exit_closes)
+                _state._exit_closes_registered = True
+    if released_at is not None:
+        raise ValueError(_RELEASED_ROOT if released_at == 0 else _RELEASED_MEMBER)
     if refused:
         announced, _state._stamp_refusal_announced = _state._stamp_refusal_announced, True
         if not announced:
@@ -3003,12 +3235,16 @@ def release(
 
     **A performed close settles the record** (SPEC-081 FR-001), after the entry is discharged, so
     no lifecycle lock is held, and whether ``close()`` returned or
-    raised: the sink's entry is marked ``closed`` — unless the sink was handed over again while
-    this close ran, which bumped the entry's epoch past the one read just before the close — and
+    raised: the sink's entry is marked ``closed`` — unless a stamp bumped the entry's epoch past
+    the one read just before the close, which a ``configure(sink=…)`` hand-back no longer can,
+    being refused once the release has begun (SPEC-112 FR-001) — and
     ``_repin`` runs, demoting what the library no longer holds, once per outermost release on the
     thread (:func:`_settle_close`). Neither raises, so neither can
     replace what ``close()`` raised. A refused release and a detached one perform no close here;
-    the detached one's thread comes back through this inline path.
+    the detached one's thread comes back through this inline path. **From its epoch read to its
+    settle the release is marked under way** on the sink's entry (:func:`_begin_close`), before the
+    close is registered in flight and until after it is discharged, so ``configure(sink=…)`` reads
+    the sink as released at both ends and refuses it (SPEC-112 FR-001).
 
     **A forwarded release asks the decision's keep before it closes** (SPEC-087 FR-002). A
     decision — one :func:`_swap_sink` call, or one take in :func:`_close_owed` — passes its
@@ -3084,6 +3320,7 @@ def release(
             _state._closes.finish(sink, closing)
             _attach_skipped(active, sink, spared, owner)
             return None
+    _state._closes.note_release(sink)
     if detached:
         entry = closing if closing is not None else _state._closes.register(sink, _Rule.GRACED)
         closer = _start_closer(sink, entry, keeping=active)
@@ -3092,7 +3329,7 @@ def release(
             if closing is not None:
                 _release_ordered_alone(sink, active, detached=True)
         return closer
-    epoch = _close_clock(sink)
+    begun, epoch = _begin_close(sink)
     depth = _release_depth()
     registration = closing if closing is not None else _state._closes.register(sink, _Rule.INLINE)
     prior = _active_keep()
@@ -3112,7 +3349,7 @@ def release(
             finally:
                 _state._closes.finish(sink, registration)
         finally:
-            _settle_close(sink, epoch, repin=depth == 0)
+            _settle_close(sink, begun, epoch, repin=depth == 0)
     return None
 
 
@@ -3132,30 +3369,54 @@ def _release_depth() -> int:
     return depth
 
 
-def _close_clock(sink: object) -> int | None:
-    """Reads the epoch of a sink's entry just before its close, for :func:`_settle_close`.
+def _begin_close(sink: object) -> tuple[_Entry | None, int | None]:
+    """Reads a sink's epoch just before its close and marks the release under way, in one section.
+
+    The mark is the entry's ``closing`` count (SPEC-112 FR-001), raised in the same section of the
+    record lock as the epoch read and before :func:`release` registers the close in flight. So a
+    stamp is ordered wholly before or wholly after it: a hand-back stamped after it finds the entry
+    released and is refused, and one stamped before it bumped the epoch this read sees, so the
+    release closes the sink just installed and marks it closed. Without the mark, a forwarded
+    release read the epoch, then registered, and a hand-back checked between the two passed and
+    bumped the epoch, so the settle never marked the sink: #2 again, in a race.
+
+    An interrupt landing after this returns and before :func:`release`'s ``try`` leaves the count
+    raised for good, so the sink is refused at a later hand-back though it was never closed. It is
+    the same few-bytecode window in which the in-flight registration beside it leaks, and it fails
+    in the refusing direction.
 
     Args:
       sink: The sink about to be closed.
 
     Returns:
-      Its live entry's epoch, or ``None`` when it has no live entry.
+      Its live entry and that entry's epoch, or ``(None, None)`` when it has no live entry.
 
     Raises:
       None.
     """
     with _state._owned_lock:
         entry = _entry_for(sink)
-        return None if entry is None else entry.epoch
+        if entry is None:
+            return None, None
+        entry.closing += 1
+        return entry, entry.epoch
 
 
-def _settle_close(sink: object, epoch: int | None, *, repin: bool) -> None:
+def _settle_close(sink: object, begun: _Entry | None, epoch: int | None, *, repin: bool) -> None:
     """Marks a sink this process closed as closed, then re-pins the record (SPEC-081 FR-001).
 
     The entry is marked only when it is still the live entry naming this process **at the epoch
-    read before the close**. A ``configure(sink=s)`` landing while ``s``'s earlier close ran has
-    made the entry strong again and bumped its epoch, and marking it then would leave a sink the
-    library holds again looking finished — so it is left as that stamp made it.
+    read before the close**. A stamp that bumped the epoch while the close ran has made the entry
+    strong again, and marking it then would leave a sink the library holds again looking finished
+    — so it is left as that stamp made it. Since SPEC-112 a ``configure(sink=…)`` hand-back is
+    refused once :func:`_begin_close` has marked the release, so what the guard still covers is a
+    stamp the library makes of a sink it built (a factory returning a sink it already built, which
+    FR-001 does not refuse), and :func:`reclaim` in a forked child.
+
+    **The mark of the release under way is dropped in the same section as ``closed`` is set**
+    (SPEC-112 FR-001), on the entry :func:`_begin_close` raised it on, so a replaced entry never has
+    another's count lowered. The close was discharged from the in-flight half just before this, so
+    from the epoch read to here the entry reads as released throughout, at both ends.
 
     **Only the outermost performed release on a thread re-pins.** A wrapper's ``close()`` forwards
     a release for each of its children, and a re-pin walks the live graph, whose cost grows with
@@ -3168,7 +3429,8 @@ def _settle_close(sink: object, epoch: int | None, *, repin: bool) -> None:
 
     Args:
       sink: The sink whose close has just ended, returned or raised.
-      epoch: What :func:`_close_clock` read before the close.
+      begun: The entry :func:`_begin_close` marked, or ``None`` when it found none.
+      epoch: What :func:`_begin_close` read before the close.
       repin: Whether this release is the outermost on its thread, and so re-pins.
 
     Returns:
@@ -3183,6 +3445,8 @@ def _settle_close(sink: object, epoch: int | None, *, repin: bool) -> None:
         entry = _entry_for(sink)
         if entry is not None and entry.pid == pid and entry.epoch == epoch:
             entry.closed = True
+        if begun is not None and begun.closing > 0:
+            begun.closing -= 1
     if repin:
         _repin()
 
@@ -4731,7 +4995,14 @@ def _register_exit_handler() -> None:
     handlers would be worse still: ``atexit`` runs LIFO, so the second would close a sink the
     first had already closed. What is made once-only is the *close*, not the registration.
 
-    Callers hold ``_state._lock``.
+    **It binds** :func:`_exit_drain` (SPEC-112 FR-002), which runs :func:`_shutdown_worker` and then
+    the exit's closes of handed sinks nothing wrote to. The flag is read and set, and the handler
+    registered, in one section of the record lock, which ``stamp`` also takes to register the
+    close-only handler (:func:`_exit_closes`) only while neither flag is set: so the close-only
+    handler, where there is one, was registered first, and ``atexit``, last in first out, runs the
+    drain before it. Callers hold ``_state._lock``, so the order is ``_lock`` then the record lock,
+    the one the process already uses; the section is taken once per process, behind the unlocked
+    check.
 
     Args:
       None.
@@ -4743,8 +5014,484 @@ def _register_exit_handler() -> None:
       None.
     """
     if not _state._atexit_registered:
-        atexit.register(_shutdown_worker)
-        _state._atexit_registered = True
+        with _state._owned_lock:
+            if not _state._atexit_registered:
+                atexit.register(_exit_drain)
+                _state._atexit_registered = True
+
+
+def _exit_drain() -> None:
+    """What the drain handler binds: the exit's drain, then the handed sinks' closes (SPEC-112).
+
+    :func:`_register_exit_handler` registers this at the five sites and under the flag the drain
+    always had, so its place among a caller's ``atexit`` handlers is unchanged. It runs
+    :func:`_shutdown_worker` with ``exiting``, which closes the handed sinks nothing wrote to after
+    its own closes and inside its one closer grace (:func:`_close_handed`), then
+    :func:`_exit_closes`, which does nothing once those closes have run and runs them if the drain
+    returned early. A daemon thread of the caller's still inside ``shutdown()`` when the process
+    exits does not make the drain merge into that stop: :func:`_merged_or_deferred` merges only a
+    stop made on a running stop's own thread or on a ``log-foundry-`` thread, and the exiting
+    thread is neither. The drain runs alongside that stop instead: it finds the owed record that
+    stop already took, waits within its own closer grace for the close that stop has in flight,
+    and then runs these closes itself (measured with a written sink whose close takes 1 s: one
+    close, made by the daemon's stop). What keeps that sink, and every member its forward reaches,
+    out of these closes is the record: the release marks each one's entry closing when it begins
+    and closed when it ends (:func:`_begin_close`, :func:`_settle_close`), and the selection reads
+    both marks, so a close that ended while the drain waited is no more forgotten than one still
+    running.
+
+    Args:
+      None.
+
+    Returns:
+      None.
+
+    Raises:
+      BaseException: What :func:`_shutdown_worker` raises.
+    """
+    _shutdown_worker(exiting=True)
+    _exit_closes()
+
+
+def _exit_closes() -> None:
+    """The close-only handler: the exit's closes of handed sinks nothing wrote to (SPEC-112 FR-002).
+
+    ``configure(sink=…)`` registers this only while no library handler exists, in ``stamp``'s
+    record section, which :func:`_register_exit_handler` also takes to register the drain, so the
+    close-only handler is always registered before the drain handler and ``atexit`` runs it after.
+    A process that never wrote anything has only this one. It takes the shape of the drain's
+    closes from the default ``shutdown()`` budget: the configured sink inline, any other within one
+    closer grace.
+
+    **Its operation is published as a running stop** while the closes run, as the drain's is, with
+    ``drained`` set since it takes nothing from the owed record: a ``shutdown()`` that a handed
+    sink's own ``close()`` makes, on this thread or on a closer thread, then merges into it and
+    returns at once rather than waiting out a closer grace on the close it is inside. The token is
+    added and discarded lock-free, as every stop token is discarded.
+
+    Args:
+      None.
+
+    Returns:
+      None.
+
+    Raises:
+      BaseException: A ``KeyboardInterrupt`` or ``SystemExit`` from an inline ``close()``.
+    """
+    op = _Operation(_Op.STOP, DEFAULT_SHUTDOWN_TIMEOUT)
+    op.drained = True
+    _state._stops_running.add(op)
+    try:
+        if _close_handed(op):
+            _state._closes.wait_graced(op, None)
+    finally:
+        _state._stops_running.discard(op)
+
+
+_HANDED_CLOSE = "closing a sink configure() was given and nothing wrote to, at exit"
+"""The ``_diag`` phrase of a fault in the exit's closes of handed sinks (SPEC-112 FR-002)."""
+
+_HANDED_SHORT = (
+    "closing the sinks configure() was given and nothing wrote to, at exit, stopped: reading what "
+    "they hold passed its bound or failed, so none of them is closed"
+)
+"""The ``_diag`` line of an exit whose graph reads passed their one budget, or failed on a holder."""
+
+_HANDED_HIDDEN = (
+    "closing the sinks configure() was given and nothing wrote to, at exit, stopped: a sink of "
+    "yours the library closes may reach them unseen, so none of them is closed"
+)
+"""The ``_diag`` line of an exit with a live holder outside the candidates that is the caller's own.
+
+Such a holder is one the library writes to, has closed or will close, so its ``close()``, the
+caller's code, runs or ran; a member it reaches through a closure, a bound method or a helper is
+invisible to the read, and a candidate it closed that way would be closed a second time.
+"""
+
+
+def _close_handed(op: _Operation) -> bool:
+    """Closes, once per process, each handed sink nothing wrote to, at exit (SPEC-112 FR-002).
+
+    A sink is closed only once the library has armed it, so one handed to ``configure(sink=…)``
+    and never written to was closed in some orders of calls and left open in others, and an
+    unused ``FileSink`` kept its descriptor (Andrew's rulings Q2 and Q16 of 2026-11-30). At exit,
+    after the drain's own closes, this closes the **candidates** :func:`_handed_selection` accepts.
+    A candidate is a sink X for which all of these hold:
+
+    1. X was passed as a ``sink=`` root (``_Entry.given``) before these closes ran; the lazy
+       default and a ``sink_factory=`` wrapper are not;
+    2. X is alive, so the record stays bounded;
+    3. this process never armed X (:meth:`_CloseRegistry.was_written`);
+    4. the record does not mark X released (:func:`_released_at`'s rule), and this process may
+       release it (:func:`releasable`), so a forked child never closes a sink it inherited.
+
+    **Condition 5 is one rule over the whole graph** (:func:`_handed_selection`), stated there.
+    Its principle: the exit closes only the package's own sinks (Andrew's ruling of 2026-11-30),
+    whose members are closed through the shipped forward under one keep, and a sink some live
+    holder reaches is that holder's to close, so no forward this decision makes may reach one.
+
+    **No sink's code runs in the selection**: a sink is tested by identity and ``is not None``
+    alone, never by truth. **A fault about one candidate costs that candidate only**; a read that
+    fails or passes the budget on any other holder fails closed, as the budget does: none of
+    these sinks is closed, and one line says so.
+
+    **The bound is the exit's** (invariant 3): the configured sink, if accepted, is closed inline
+    first, as the live sink's close is, so a log a detached close makes meets it closed; then every
+    other accepted sink is released detached, a ``GRACED`` entry the caller's graced wait collects
+    and abandons at the call's one ``grace_end``. The selection's reads cost at most the budget;
+    a shipped wrapper's forward made on a closer thread reads the keep's remaining graph there
+    (``_Keep.remaining_graph``), outside it. **Once:** the latch is read and set in the first
+    record section, so whichever library handler runs first performs these closes and the other
+    does nothing. A sink handed after it, from a caller's ``atexit`` handler that runs later, or by
+    a held ``configure(sink=…)`` that a signal handler made during the exit drain and that runs at
+    the drain's end, is not closed.
+
+    Args:
+      op: The exit's ``STOP``, whose one closer grace bounds the detached closes.
+
+    Returns:
+      Whether these closes ran in this call: ``False`` once they have run before.
+
+    Raises:
+      BaseException: A ``KeyboardInterrupt`` or ``SystemExit`` from an inline ``close()``.
+    """
+    pid = os.getpid()
+    with _state._owned_lock:
+        if _state._handed_closes_ran:
+            return False
+        _state._handed_closes_ran = True
+        snapshot = [
+            (key, entry.referent(), entry.given, entry.closed, entry.closing)
+            for key, entry in list(_state._owned.items())
+            if entry.pid == pid
+        ]
+    try:
+        chosen, keep = _handed_selection(snapshot)
+    except Exception as exc:
+        _diag.absorbed(_HANDED_CLOSE, exc, "none of them is closed")
+        return True
+    if chosen:
+        _release_handed(chosen, keep)
+    return True
+
+
+class _GraphReads:
+    """The selection's graph reads: one budget for the whole exit, each sink read at most once.
+
+    Each read is :func:`_walk_beneath`, the swap's read, static and running none of a sink's code.
+    The budget is :data:`_MARKING_CEILING` objects entered in all, read when the reads begin.
+
+    Attributes:
+      failed: Whether a read passed the budget, so the selection must fail closed.
+    """
+
+    def __init__(self) -> None:
+        """Starts the budget at :data:`_MARKING_CEILING` with nothing read.
+
+        Args:
+          None.
+
+        Returns:
+          None.
+
+        Raises:
+          None.
+        """
+        self.budget = _MARKING_CEILING
+        self.failed = False
+        self._graphs: dict[int, tuple[object, dict[int, object] | None]] = {}
+
+    def graph(self, sink: object) -> dict[int, object] | None:
+        """Returns a sink's graph by ``id``, itself included, or ``None`` when its read failed.
+
+        A read that raises, or returns an exception it absorbed, gives ``None`` for that sink; a
+        read that passes the budget sets :attr:`failed` and gives ``None`` too. Each sink is read
+        at most once.
+
+        Args:
+          sink: The sink whose graph is wanted.
+
+        Returns:
+          The graph, or ``None`` when the read failed or the budget ran out.
+
+        Raises:
+          None.
+        """
+        known = self._graphs.get(id(sink))
+        if known is not None and known[0] is sink:
+            return known[1]
+        graph: dict[int, object] | None = None
+        if not self.failed:
+            try:
+                found, visits, tripped, exc = _walk_beneath(
+                    [sink], ceiling=self.budget, read=_beneath
+                )
+            except Exception as raised:
+                _diag.absorbed(_HANDED_CLOSE, raised, "reading what that sink holds failed")
+            else:
+                self.budget -= visits
+                if tripped:
+                    self.failed = True
+                elif exc is not None:
+                    _diag.absorbed(_HANDED_CLOSE, exc, "reading what that sink holds failed")
+                else:
+                    graph = {id(sink): sink}
+                    graph.update((id(member), member) for member in found)
+        self._graphs[id(sink)] = (sink, graph)
+        return graph
+
+
+def _the_packages_own(sink: object) -> bool:
+    """Whether the exit may close *sink* as the package's own (Andrew's ruling of 2026-11-30).
+
+    It is when its ``close`` is the package's (:func:`_ships_close`: a shipped class, or a subclass
+    that inherits ``close``), it is not a ``weakref.proxy``, its ``close`` calls no callable the
+    caller handed it (:func:`_fork._close_runs_a_hook`, a ``CallbackSink`` with ``on_close``), and
+    it holds no client, producer or connection the caller injected
+    (:func:`_fork._holds_an_injected_client`), whose ``close`` or ``flush`` its own runs. The
+    ruling stops the exit's closes there because a static read cannot see everything a caller's
+    code reaches: a member held through a helper object, a nested container, a bound method, a
+    closure or a proxy is invisible to it, and closing such a sink closed that member a second time.
+
+    Args:
+      sink: A sink in a candidate's graph, the candidate included.
+
+    Returns:
+      Whether it is the package's own, all of it read statically.
+
+    Raises:
+      Exception: What reading the instance's namespace raises, for the caller to absorb.
+    """
+    if _fork._is_weak_proxy(sink):
+        return False
+    return (
+        _ships_close(sink)
+        and not _fork._close_runs_a_hook(sink)
+        and not _fork._holds_an_injected_client(sink)
+    )
+
+
+def _not_the_packages_own(sink: object) -> bool:
+    """Whether *sink* is not the package's own, a read that fails counting as not (the latch).
+
+    Args:
+      sink: A sink being armed or released.
+
+    Returns:
+      Whether :func:`_the_packages_own` rejects it, or raised reading it.
+
+    Raises:
+      None.
+    """
+    try:
+        return not _the_packages_own(sink)
+    except Exception:
+        return True
+
+
+def _closed_by_its_guard(sink: object) -> bool:
+    """Whether a shipped sink's closed guard already reads closing or closed, read statically.
+
+    The eleven sinks that release a transport hold a :class:`~log_foundry.sinks._guard.ClosedGuard`
+    at ``_guard`` (SPEC-076): ``FileSink``, ``RotatingFileSink``, ``SQLiteSink``, ``PostgresSink``,
+    ``RabbitMQSink``, ``ClickHouseSink``, ``EventHubsSink``, ``KafkaSink``, ``MongoDBSink``,
+    ``RedisSink`` and the socket transport ``SyslogSink`` and ``LogstashSink`` hold, which this
+    reads one level down. A guard past ``OPEN`` means the caller closed the sink itself, so the
+    exit skips it rather than close it again. Read from instance namespaces only, so no attribute
+    dispatch and none of the sink's code runs; the state is read without the guard's lock, a stale
+    read that at worst closes a sink whose own close is racing the exit. A sink with no guard — a
+    ``MemorySink``, ``StdoutSink``, ``NullSink``, ``CallbackSink``, ``LoggingSink``, ``NATSSink``,
+    the HTTP and cloud sinks and every wrapper — gives nothing to read, which the exceptions to
+    invariant 5 record.
+
+    Args:
+      sink: A candidate.
+
+    Returns:
+      Whether a guard it holds, or its transport holds, is no longer ``OPEN``.
+
+    Raises:
+      Exception: What reading a namespace raises, for the caller to absorb.
+    """
+    from log_foundry.sinks import _guard, _socket
+
+    for _name, value in _fork._namespace_items(sink):
+        guards: list[object] = []
+        if type(value) is _guard.ClosedGuard:
+            guards.append(value)
+        elif type(value) is _socket.SocketTransport:
+            guards.extend(
+                inner
+                for _inner_name, inner in _fork._namespace_items(value)
+                if type(inner) is _guard.ClosedGuard
+            )
+        for guard in guards:
+            for field, state in _fork._namespace_items(guard):
+                if field == "_state" and state is not _guard._State.OPEN:
+                    return True
+    return False
+
+
+def _handed_selection(
+    snapshot: list[tuple[int, object | None, bool, bool, int]],
+) -> tuple[list[Sink], _Keep | None]:
+    """Chooses :func:`_close_handed`'s sinks from its snapshot of the record (condition 5).
+
+    **Only the package's own** (Andrew's ruling of 2026-11-30): a candidate is closed only when
+    every sink its graph read finds, itself included, is :func:`_the_packages_own`, and the read
+    neither passed its bound nor raised. A candidate of a caller's own class, or over one, or over
+    a proxy, is not closed, as in 1.3.1: it is the caller's to close. Its graph joins U, since it
+    is a live holder the exit leaves alone.
+
+    **The reach that is not this decision's**, U: every sink the record marks released, every
+    sink owed, every close in flight (one that ended while the drain waited is marked closed in
+    the record), and everything the graph of a live holder outside the qualifying candidates
+    reaches —
+    the configured sink, a worker's, an owed or in-flight sink the record holds, a handed sink the
+    library armed or released, a candidate that is not the package's own — itself included. **A
+    holder outside the candidates whose graph is not all the package's own fails the exit
+    closed**: the library writes to, has closed or will close it, so its ``close()``, the caller's
+    code, runs, and what it reaches through a closure, a bound method or a helper object no read
+    can see (a written caller's sink whose ``close`` called ``x.close`` through a closure had ``x``
+    closed again at exit). Since such a sink may have run its ``close()`` and been collected long
+    before the exit, the registry's ``foreign`` latch, set when the library first began closing
+    one, fails the exit closed too. **A candidate whose closed guard reads closed is skipped**
+    (:func:`_closed_by_its_guard`): the caller closed it. A qualifying candidate in U is its
+    holder's to close. Every other qualifying candidate is closed,
+    each by its own take under one keep seeded with U as already claimed: a shipped wrapper's
+    forward skips a sink another owner holds, and skips a candidate this decision takes, which its
+    own take closes; a member two of them share is closed once, by whichever forward claims it
+    first. No candidate is left to a holder's forward, since a package sink that holds another
+    through anything but a declared slot never forwards to it.
+
+    A read that fails costs its candidate only; one that fails on any other holder, or passes the
+    budget, fails closed, so nothing is chosen. Every sink is tested by identity and ``is not
+    None`` alone, never by truth.
+
+    Args:
+      snapshot: This process's live entries: their key, sink, ``given``, ``closed``, ``closing``.
+
+    Returns:
+      The sinks to close, and the one keep their closes share, or ``None`` when none is chosen.
+
+    Raises:
+      Exception: What reading the configuration or the registry raises, for the caller to absorb.
+    """
+    in_flight = _state._closes.in_flight_ids()
+    alive = {key: sink for key, sink, _given, _closed, _closing in snapshot if sink is not None}
+    released = [
+        sink
+        for key, sink, _given, closed, closing in snapshot
+        if sink is not None and (closed or closing > 0 or key in in_flight)
+    ]
+    handed = [
+        sink for _key, sink, given, _closed, _closing in snapshot if given and sink is not None
+    ]
+    reach: dict[int, object] = {id(sink): sink for sink in released}
+    candidates: dict[int, object] = {}
+    for sink in handed:
+        if reach.get(id(sink)) is sink:
+            continue
+        try:
+            if _state._closes.was_written(sink) or not releasable(sink):
+                continue
+            if _closed_by_its_guard(sink):
+                continue
+        except Exception as exc:
+            _diag.absorbed(_HANDED_CLOSE, exc, "that sink is not closed")
+            continue
+        candidates[id(sink)] = sink
+    if not candidates:
+        return [], None
+    if _state._closes.foreign:
+        _diag.pending(_HANDED_HIDDEN)
+        return [], None
+    owed_map = dict(_state._closes.owed)
+    outside: dict[int, object] = {}
+    for holder in [
+        *_live_sinks(),
+        *owed_map.values(),
+        *(alive[key] for key in in_flight if key in alive),
+        *handed,
+    ]:
+        if candidates.get(id(holder)) is not holder:
+            outside.setdefault(id(holder), holder)
+    reads = _GraphReads()
+    for holder in outside.values():
+        graph = reads.graph(holder)
+        if graph is None:
+            _diag.pending(_HANDED_SHORT)
+            return [], None
+        if not all(_the_packages_own(member) for member in graph.values()):
+            _diag.pending(_HANDED_HIDDEN)
+            return [], None
+        reach.update(graph)
+    reach.update(owed_map)
+    own: dict[int, dict[int, object]] = {}
+    for key, sink in candidates.items():
+        graph = reads.graph(sink)
+        if reads.failed:
+            _diag.pending(_HANDED_SHORT)
+            return [], None
+        if graph is None:
+            continue
+        try:
+            packages = all(_the_packages_own(member) for member in graph.values())
+        except Exception as exc:
+            _diag.absorbed(_HANDED_CLOSE, exc, "reading what that sink holds failed")
+            packages = False
+        if packages:
+            own[key] = graph
+        else:
+            reach.update(graph)
+    chosen = [cast("Sink", candidates[key]) for key in own if reach.get(key) is not candidates[key]]
+    if not chosen:
+        return [], None
+    claimed: dict[int, tuple[object, object]] = {
+        key: (member, None) for key, member in reach.items()
+    }
+    keep = _Keep({}, list(owed_map.values()), claimed)
+    for sink in chosen:
+        keep.took(sink)
+    return chosen, keep
+
+
+def _release_handed(chosen: list[Sink], keep: _Keep | None) -> None:
+    """Closes :func:`_close_handed`'s accepted sinks: the configured one inline, then the others.
+
+    The configured sink is closed first, on this thread, so a log that a detached close then makes
+    meets it closed and is refused, counted and announced (Andrew's ruling Q15), rather than
+    landing in it while it closes.
+
+    Args:
+      chosen: The sinks the selection accepted.
+      keep: The keep their closes share.
+
+    Returns:
+      None.
+
+    Raises:
+      BaseException: A ``KeyboardInterrupt`` or ``SystemExit`` from an inline ``close()``.
+    """
+    try:
+        configured: object = _live_config_sink()
+    except Exception as exc:
+        _diag.absorbed(_HANDED_CLOSE, exc, "the configured sink is closed detached")
+        configured = None
+    for sink in chosen:
+        if sink is not configured:
+            continue
+        try:
+            release(sink, keeping=keep)
+        except Exception as exc:
+            _diag.absorbed(_HANDED_CLOSE, exc, "it may still hold its resources")
+    for sink in chosen:
+        if sink is configured:
+            continue
+        try:
+            release(sink, detached=True, keeping=keep)
+        except Exception as exc:
+            _diag.absorbed(_HANDED_CLOSE, exc, "it may still hold its resources")
 
 
 def _note_orphan_emit(sink: Sink) -> None:
@@ -4753,7 +5500,8 @@ def _note_orphan_emit(sink: Sink) -> None:
     This arms the exit-time close, and it is deliberately keyed on an event having *landed*
     rather than on a sink existing: ``configure()`` runs ``_ensure_sink()`` unconditionally, so a
     bare ``configure(service=…)`` has already built a ``StdoutSink``, and keying on that would
-    close a sink nothing was ever written to.
+    close a sink nothing was ever written to. (A sink handed as ``sink=`` and never written to is
+    closed at exit all the same, by the exit's own closes, not by this arm: SPEC-112 FR-002.)
 
     It records the sink **object**, not a flag. ``configure()`` assigns ``_config.sink`` before
     it calls the swap, so by the time anything could close the previous sink the config no longer
@@ -5605,6 +6353,32 @@ def _announce_unsettled(op: _Operation) -> None:
         _diag.pending(_TAKEN_FIRST)
 
 
+def caller_frame() -> FrameType | None:
+    """Returns the frame of the function that called this one, or ``None`` when the read is refused.
+
+    ``config._change_sink`` passes its own frame to :func:`open_command_swap` and
+    :func:`end_command_swap` through this (SPEC-112 FR-004). ``sys._getframe`` raises an audit
+    event, and a hook that refuses it made ``configure(sink=...)`` raise outside its ``Raises:``
+    (measured at ``d00bc13c``); a refused read is now read as no frame. Only ``Exception`` is
+    absorbed: a ``BaseException`` from a hook propagates, as every library guard lets it. The frame
+    is returned, never bound to a local here, and the caller passes it inline, so no frame holds a
+    reference to itself (the cycle the final execution review's ``p_cycle.py`` found).
+
+    Args:
+      None.
+
+    Returns:
+      The caller's frame, or ``None`` when an audit hook refused the read.
+
+    Raises:
+      BaseException: A ``KeyboardInterrupt`` or ``SystemExit`` an audit hook raised on the read.
+    """
+    try:
+        return sys._getframe(1)
+    except Exception:
+        return None
+
+
 def _on_stack(frame: FrameType | None, thread: int) -> bool:
     """Whether a frame is on a thread's stack now: the change it belongs to is still running.
 
@@ -5616,22 +6390,34 @@ def _on_stack(frame: FrameType | None, thread: int) -> bool:
     identity of a frame object held here cannot be reused by another call, so a change that
     another call at the same depth replaced does not read as running.
 
+    **A read an audit hook refuses reads as "not on the stack"** (SPEC-112 FR-004). Both reads raise
+    an audit event (``sys._getframe``, ``sys._current_frames``), and a hook may raise on either;
+    let out, that exception left ``shutdown()`` from inside :func:`_live_taker`. Read as not on the
+    stack, the taker is dropped and the stop being made runs where it was made, the behaviour
+    before SPEC-097 FR-002, which is a stop all the same. Only ``Exception`` is absorbed: a
+    ``BaseException`` from a hook propagates, as every library guard lets it (invariant 1).
+
     Args:
       frame: The frame, or ``None``, which is on no stack.
       thread: The ``threading.get_ident()`` of the thread whose stack is read.
 
     Returns:
-      Whether the frame is that thread's current frame or one of its callers.
+      Whether the frame is that thread's current frame or one of its callers; ``False`` when the
+      read was refused.
 
     Raises:
       None.
     """
     if frame is None:
         return False
-    if thread == threading.get_ident():
-        current: FrameType | None = sys._getframe()
-    else:
-        current = sys._current_frames().get(thread)
+    current: FrameType | None
+    try:
+        if thread == threading.get_ident():
+            current = sys._getframe()
+        else:
+            current = sys._current_frames().get(thread)
+    except Exception:
+        return False
     while current is not None:
         if current is frame:
             return True
@@ -5922,7 +6708,7 @@ def _run_held_stop(deadline: float | None) -> None:
     _shutdown_worker(_remaining(deadline))
 
 
-def end_command_swap(op: _Operation | None, change: FrameType) -> list[float | None]:
+def end_command_swap(op: _Operation | None, change: FrameType | None) -> list[float | None]:
     """Ends a sink change and, if it is the registered taker, takes its deferred stops (FR-002).
 
     One section of :attr:`Runtime._deferred_lock`. It ends the operation the change published
@@ -5940,10 +6726,21 @@ def end_command_swap(op: _Operation | None, change: FrameType) -> list[float | N
     cleared by the change's own outer ``finally``, not here, so an interrupt in this section never
     leaves the holder set.
 
+    **A frame an audit hook refused is ``None``, and ``None`` matches nothing** (SPEC-112 FR-004).
+    An operation that has ended has ``change`` ``None`` (this section clears it, and so does
+    :func:`_live_taker`), so an unguarded identity test would end a stale operation and deregister
+    a taker that is not this change's. With no frame, the change is still ended through the
+    operation it bound, and the taker, when it is that operation, is still deregistered and its
+    deferred stops taken, matched by the operation's identity; otherwise a ``shutdown()`` already
+    deferred to the change would be dropped, never run. An operation published and never bound,
+    with no frame, is found by neither and stays published: that residual needs a refused read and
+    an interrupt in a window of a few bytecodes, and ``architecture.md`` §12 records it.
+
     Args:
       op: The change's published operation as the change bound it, or ``None`` when it published
         none (a re-entrant change) or was interrupted before binding it.
-      change: The change's ``config._change_sink`` frame.
+      change: The change's ``config._change_sink`` frame, or ``None`` when an audit hook refused
+        the read (:func:`caller_frame`).
 
     Returns:
       The deadlines of the stops deferred to this change, for :func:`run_deferred_stops`; empty
@@ -5955,12 +6752,19 @@ def end_command_swap(op: _Operation | None, change: FrameType) -> list[float | N
     deadlines: list[float | None] = []
     with _state._deferred_lock:
         published = _state._calls_here.published
-        if op is None and published is not None and published.change is change:
+        if (
+            op is None
+            and change is not None
+            and published is not None
+            and published.change is change
+        ):
             op = published
         if op is not None:
             close_command_swap(op)
         taker = _state._deferred_taker
-        if taker is not None and taker.change is change:
+        if taker is not None and (
+            (change is not None and taker.change is change) or (op is not None and taker is op)
+        ):
             _state._deferred_taker = None
             taker.change = None
             deadlines, taker.deferred = taker.deferred, []
@@ -6022,13 +6826,17 @@ def run_deferred_stops(
 
 
 def _shutdown_worker(
-    timeout: float | None = DEFAULT_SHUTDOWN_TIMEOUT, *, detach: bool = False
+    timeout: float | None = DEFAULT_SHUTDOWN_TIMEOUT, *, detach: bool = False, exiting: bool = False
 ) -> None:
     """Drains and closes every sink the library owes, backing ``shutdown()`` on both paths.
 
-    The ``atexit`` registration binds this function, so the exit path gets the bounded form
-    and its default (SPEC-027 FR-004) — an unbounded join in an ``atexit`` handler is a
-    process that will not exit. Idempotent on both paths.
+    The ``atexit`` drain handler binds :func:`_exit_drain`, which calls this function with
+    ``exiting``, so the exit path gets the bounded form and its default (SPEC-027 FR-004) — an
+    unbounded join in an ``atexit`` handler is a process that will not exit. With ``exiting`` it
+    then closes, before its final graced wait and inside the same one closer grace, each sink handed
+    to ``configure(sink=…)`` that nothing wrote to (:func:`_close_handed`, SPEC-112 FR-002); an
+    explicit ``shutdown()`` never does. A later call closes what was armed since and stops a worker
+    built since, on both paths.
 
     **One shape for both branches now** (SPEC-054 FR-003): move the count, stop whichever worker
     there is, run the closer, and grant the closer grace once at the end. The orphan branch and
@@ -6161,7 +6969,7 @@ def _shutdown_worker(
     while the token is there creates its event set, and a ``configure()``'s clear of a sink's
     event, which checks the tokens under the same lock, either ran wholly before this set or
     finds the token and clears nothing. The section is the one both branches share, and the
-    ``atexit`` drain binds this function, so every shutdown sets them, in a forked child the
+    ``atexit`` drain runs this function, so every shutdown sets them, in a forked child the
     child's copies. Each stays set for whatever is delivered after the stop, until a
     ``configure()`` installs its sink again.
 
@@ -6199,17 +7007,20 @@ def _shutdown_worker(
     ``configure(sink=...)`` runs while the worker is still live and its sink is closed by this
     stop, never left after the drain it would race. The calls held during the stop run at the end
     of the first public call the stop's thread finishes: normally that is this stop, so they run
-    once it is over, here as well as at the end of ``shutdown()``, because the exit drain binds this
+    once it is over, here as well as at the end of ``shutdown()``, because the exit drain runs this
     function directly; but a sink's own code that the stop runs on its thread, an inline ``close()``
     that logs, say, makes a public call of its own, and that call runs them while the stop is still
     in progress. No close pass follows them: the only held call that could arm a sink is a held
     ``configure(sink=...)``, and run after a stop it finds no live worker and nothing owed and arms
-    nothing, as a plain ``configure(sink=...)`` after ``shutdown()`` does.
+    nothing, as a plain ``configure(sink=...)`` after ``shutdown()`` does. Held during the exit
+    drain, it runs after the exit's closes of handed sinks, so the sink it hands is not closed.
 
     Args:
       timeout: Seconds to wait for the drain, or ``None`` to wait indefinitely.
       detach: Whether this is the stop a sink change runs for the calls deferred during it: it
         is neither merged nor deferred, and every close it takes runs on a closer thread.
+      exiting: Whether this is the exit drain (:func:`_exit_drain`), which then closes the handed
+        sinks nothing wrote to (SPEC-112 FR-002).
 
     Returns:
       None.
@@ -6281,6 +7092,8 @@ def _shutdown_worker(
             stopping_worker = op.publishing_worker
             again = stopping_worker is not None
         _announce_unsettled(op)
+        if exiting:
+            _close_handed(op)
         _state._closes.wait_graced(op, None)
         _check_ledger()
         completed = True
@@ -6443,7 +7256,9 @@ def _take_declines(op: _Operation, worker: Worker | None) -> bool:
     )
 
 
-def open_command_swap(budget: float | None, installing: Sink, change: FrameType) -> _Operation:
+def open_command_swap(
+    budget: float | None, installing: Sink, change: FrameType | None
+) -> _Operation:
     """Publishes a sink change in flight before its config write, taking no state lock (FR-001).
 
     ``config._change_sink`` writes the new sink to the config before :func:`_swap_sink` reaches
@@ -6469,10 +7284,18 @@ def open_command_swap(budget: float | None, installing: Sink, change: FrameType)
     deferred to it: a ``shutdown()`` made there runs as it did before SPEC-097, inline or merged
     into a running stop.
 
+    **A change with no frame is published and never registered** (SPEC-112 FR-004). An audit hook
+    that refuses ``sys._getframe`` leaves ``change`` ``None``. Publication needs no frame, so the
+    operation is still published and a ``shutdown()`` landing between the config write and the
+    swap still waits for it (SPEC-097 FR-001). Only the registration is skipped, because a taker
+    counts only while its frame is on its thread's stack: a ``shutdown()`` made inside such a
+    change runs as before SPEC-097 FR-002, inline or merged into a running stop.
+
     Args:
       budget: The change's swap budget, replaced by :func:`_swap_sink` with what is left of it.
       installing: The sink the change installs.
-      change: The change's ``config._change_sink`` frame.
+      change: The change's ``config._change_sink`` frame, or ``None`` when an audit hook refused
+        the read (:func:`caller_frame`).
 
     Returns:
       The operation, already in ``_swaps_running``.
@@ -6485,9 +7308,10 @@ def open_command_swap(budget: float | None, installing: Sink, change: FrameType)
     op.change = change
     _state._calls_here.published = op
     _state._swaps_running.add(op)
-    with _state._deferred_lock:
-        if _live_taker() is None:
-            _state._deferred_taker = op
+    if change is not None:
+        with _state._deferred_lock:
+            if _live_taker() is None:
+                _state._deferred_taker = op
     return op
 
 
@@ -6609,8 +7433,9 @@ def _swap_sink(new_sink: Sink, timeout: float | None = DEFAULT_SWAP_TIMEOUT) -> 
     was owed**, and not when a stop's take withheld it, unless this section cedes a kept sink into
     its graph (SPEC-097 FR-001, SPEC-108 FR-001). A ``configure(A)`` then ``configure(B)`` with
     nothing ever written must arm nothing, which is FR-002's arming rule: a configured sink
-    nothing wrote to is never owed a close. On the worker branch it is a worker's *adoption* that
-    arms a sink, and there is no adoption here.
+    nothing wrote to is never owed a close. Such a sink, handed as ``sink=``, is closed at exit
+    instead (SPEC-112 FR-002, :func:`_close_handed`). On the worker branch it is a worker's
+    *adoption* that arms a sink, and there is no adoption here.
 
     Every discharge from the record and the registration that replaces it happen in **one**
     critical section under ``_state._lock``, so a preempted orphan emit cannot re-arm a sink this
