@@ -1165,7 +1165,9 @@ INVENTORY: dict[Key, Row] = {
     _wk("_stopped"): Row("Worker", (_REBUILD,), "the once-only stop gate of one worker"),
     _wk("_exit_deadline"): Row("Worker", (_REBUILD,), "the drain's deadline (SPEC-062)"),
     _wk("_join_owed"): Row("Worker", (_REBUILD,), "the join a stop on the drain thread owes"),
-    _wk("_join_taken_over"): Row("Worker", (_REBUILD,), "whether a later caller took it over"),
+    _wk("_late_untaken"): Row(
+        "Worker", (_REBUILD,), "late submissions past the final drain's bound (SPEC-117)"
+    ),
     _wk("_in_flight"): Row(
         "Worker", (_REBUILD,), "every event the drain thread holds (SPEC-088; was the batch)"
     ),

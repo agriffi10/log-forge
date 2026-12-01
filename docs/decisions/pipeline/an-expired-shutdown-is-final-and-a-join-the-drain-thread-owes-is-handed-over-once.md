@@ -37,6 +37,9 @@ deadline, and does the first caller's whole work — the join, and on expiry the
 SPEC-062's rule that the caller whose timeout the join uses is the caller whose deadline the drain
 declines against, because the drain-thread caller never joins; and it re-opens nothing, because no
 join has expired. The flag is cleared in the decision that takes it, so only one handover happens.
+The takeover queues no shutdown sentinel: since SPEC-117 FR-001 the sentinel is queued by the
+claim that wins the gate fresh, the drain-thread winner's here, so a takeover has none to add and
+the flag that once told `stop()` to skip a second put (`_join_taken_over`) is gone.
 A losing caller on the drain thread never waits on its own thread and never takes the owed join
 over. Neither drain-thread caller is spared the rest of `shutdown()`: the closer and its grace
 still run there, as for any caller.
@@ -56,10 +59,18 @@ What stays out: ~~`flush()` and `configure(sink=…)` made on the drain thread, 
 themselves and need their own decision (`architecture.md` §12)~~ — superseded by SPEC-097 FR-003:
 a `flush()` made on the live worker's drain thread returns at once with the reason `"re-entrant"`,
 and a `configure(sink=…)` made there already returned at once by `a0f44b5f` (§12, *Resolved*);
-and the after-shutdown submission line, which still announces a loss the final drain can deliver
-(§12).
+~~and the after-shutdown submission line, which still announces a loss the final drain can deliver
+(§12)~~ — superseded by SPEC-117 FR-002: the line is written only for a late submission past the
+final drain's bound, which nothing will take (§12, *Resolved*).
 
 ## History
+
+### 2026-12-01
+
+- **Marked by SPEC-117**: the after-shutdown submission line no longer stays out, since FR-002
+  writes it only for a submission nothing will take; struck in place. FR-001 moved the sentinel's
+  put to the winning claim, so the takeover's skip flag is deleted; the handover itself is
+  unchanged.
 
 ### 2026-11-18
 

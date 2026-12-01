@@ -83,6 +83,12 @@ class _FactorySink:
     delivered to the pending sink as is. Later emits read :attr:`_inner` without the lock. The
     built sink does not hold the wrapper's event, so a signal forwarded to the wrapper later, by
     :meth:`_forward_stop_signal`, offers the built sink nothing new; every stop sets both events.
+    **Before that offer the build clears what a stop left set** (SPEC-117 FR-003): the
+    ``configure()`` that installs this wrapper records the retirement count, or ``None`` when a
+    stop is running, and the first hand clears in place the events of the built sink and of its
+    graph only when that count is recorded, no stop is running and no stop has begun since. A
+    wrapper installed before a ``shutdown()``, or while one ran, leaves that event set, as the stop
+    signal's decision says (``docs/decisions/sink-lifecycle/``).
     Anything that released the wrapper before the hand ended — a setter
     swapping the sink or shutting down, or a ``configure(sink=...)`` on another thread while the
     factory was still running, when there was nothing built yet to release — leaves the wrapper
@@ -139,7 +145,16 @@ class _FactorySink:
     log_foundry_stop_signal = ForwardedStopSignal()
 
     def __init__(self, factory: Callable[[], Sink]) -> None:
-        """Holds the factory; builds nothing.
+        """Holds the factory; builds nothing, and records no installation yet.
+
+        ``_installed_at`` starts ``None``, which never clears a built sink's stop signal; the
+        ``configure()`` that installs this wrapper records the retirement count through
+        ``_lifecycle.record_factory_install`` (SPEC-117 FR-003). It is not read here: a
+        ``shutdown()`` running between this construction and that install would make a count read
+        here one the stop had already moved, and the build after it would then clear a sink the
+        direct twin, ``configure(sink=S)`` made while the stop runs, keeps set.
+        ``_signals_decided`` records that a hand made the build's decision, so no later one repeats
+        it.
 
         Args:
           factory: Called with no arguments, at most once per successful build, to build this
@@ -158,6 +173,8 @@ class _FactorySink:
         self._releases = 0
         self._claim: _Build | None = None
         self._failures = 0
+        self._installed_at: int | None = None
+        self._signals_decided = False
         vars(self)["log_foundry_stop_signal"] = None
 
     def emit(self, batch: list[dict[str, object]]) -> None:
@@ -404,6 +421,15 @@ class _FactorySink:
     def _hand(self, built: Sink, *, owed: bool, seen: int) -> None:
         """Offers the built sink its own stop signal, with no lock held, then publishes it.
 
+        **First it lets the library clear what a stop left set** (SPEC-117 FR-003), through
+        ``_lifecycle.reinstall_built_signals``: when no stop has begun since the ``configure()``
+        that installed this wrapper, and none is running, the event of the built sink and of every
+        sink in its graph that already has one is cleared in place, as a ``configure()`` naming that
+        sink would clear it. A factory that returns a sink a ``shutdown()`` set would otherwise
+        hand it back with the set event, since the offer finds it handed and assigns nothing, and
+        its backoffs collapse though a ``configure()`` installed it again. The decision is made
+        once per wrapper, by the first hand to reach it, before any hand's offer.
+
         Args:
           built: The pending sink.
           owed: Whether the library owed this wrapper a close when the emit began, so a release
@@ -420,6 +446,7 @@ class _FactorySink:
             absorbs an ``Exception`` from it, and the built sink is then left unpublished, so the
             next emit builds nothing and offers it again.
         """
+        _lifecycle.reinstall_built_signals(self, built)
         _lifecycle.offer_once(built)
         self._inner = built
         if owed or self._releases != seen:

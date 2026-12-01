@@ -72,8 +72,13 @@ record. SPEC-078 merged the two former leaves (`_closing_now_lock`, `_closers_lo
 registry's one, which changed no acquisition order, since they never nested. Folding the leaf into
 `_lock` would deadlock `in_flight` and `held`, which are asked with `_lock` held, and closer
 threads discharge it without `_lock`. The order: `_lock`, then `_config_lock`, then `_owned_lock`;
-and `_lock` with `Worker._lock` and the registry's lock as leaves. Nothing acquires `_lock` beneath
-any of them, with one exception SPEC-081 made possible: `_owned_lock` is re-entrant, because a
+and `_lock` with `Worker._lock` and the registry's lock as leaves, and, since SPEC-117 FR-001,
+the worker queue's mutex as a leaf too, beneath both: the claim that wins a stop queues the
+shutdown sentinel inside `Worker._lock`, and on the `shutdown()` route it claims under `_lock`, so
+the order there is `_lock`, then `Worker._lock`, then the mutex, and nothing holding the mutex
+takes `_lock` or `Worker._lock` (re-derived over every holder, `tests/test_shutdown_accounting.py`; a finalizer
+that logs while its thread holds the mutex can, and is an open item in `architecture.md` §12).
+Nothing acquires `_lock` beneath any of them, with one exception SPEC-081 made possible: `_owned_lock` is re-entrant, because a
 sink the record holds only weakly can be collected inside a record section and its finalizer can
 forward a close back into the record on that thread, and a close reached that way whose entry
 carries a declined stop-signal hand takes `_lock` under `_owned_lock` (`_hand_after_close`). Two
@@ -131,6 +136,15 @@ the owed record outside `_CloseRegistry.arm`, `take`, `put_back` and `cede`. (SP
 FR-003, SPEC-078 FR-001 to FR-004, SPEC-087 FR-001)
 
 ## History
+
+### 2026-12-01
+
+- **Lock order re-derived** by SPEC-117 FR-001: the worker queue's mutex joins the leaves, under
+  both `_lock` and `Worker._lock`, because `Worker.claim_stop` now queues the sentinel inside its
+  own `_lock` section (moved there by SPEC-117's diff review, frame 2, so a losing claim cannot
+  return and set a stop event before the winner's put lands) and `_shutdown_worker` calls it under
+  `_lock`. Every holder of the mutex runs queue internals only; a finalizer that logs on a thread
+  inside one is recorded in `architecture.md` §12. No state moved.
 
 ### 2026-11-20
 

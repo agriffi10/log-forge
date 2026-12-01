@@ -291,7 +291,9 @@ open items and the permitted departures (SPEC-092); `tests/test_socket_close_cor
 bound is measured in CPU as well as wall clock, so a busy-spin cannot pass as a wait (SPEC-038).
 A sink's backoff waits on its own stop signal, never `time.sleep`: one event per sink, set by
 every stop and cleared by a `configure()` that installs the sink again with no stop running, so a
-shutdown cuts it short (SPEC-027, SPEC-098); a delivery after a stop with no `configure()` between
+shutdown cuts it short (SPEC-027, SPEC-098); a sink a `sink_factory` builds is installed by the
+`configure()` that installed the factory, so its build clears what a stop left set when no stop
+has begun since that `configure()` (SPEC-117); a delivery after a stop with no `configure()` between
 finds it set, and its waits collapse while every attempt is still made. The worker's own retry
 waits on the worker's stop event. A shutdown shortens a wait; it never skips work (SPEC-038): what the exit drain
 declines, a retry or a later exit batch predicted to end past `shutdown()`'s deadline, is not work

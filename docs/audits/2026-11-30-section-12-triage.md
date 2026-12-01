@@ -68,9 +68,9 @@ does avoids it.
 | 14 | `ElasticsearchSink` reads `items` with no `errors` as success | DEFER | The Astra `_bulk` profile spec (`docs/specs/ARCS.md`), which the sink-delivery decision on replies that name no event fences it for; not a sub-case of #58, since a real endpoint may omit only `errors` |
 | 15 | `NATSSink`'s float timeouts are forwarded unchecked | BUILD | Spec F |
 | 16 | A float timeout too large for a socket fails every `emit` | BUILD | Spec F |
-| 17 | The after-shutdown line announces a loss the final drain can deliver | BUILD | Spec D |
+| 17 | The after-shutdown line announces a loss the final drain can deliver | BUILD | Spec D; landed by SPEC-117 |
 | 18 | A `flush()` inside the ledger lock deadlocks a self-logging sink | RECORD | §13: never flush from `__del__` or a gc callback without a timeout |
-| 19 | A shutdown sentinel can strand behind the final drain | BUILD | Spec D |
+| 19 | A shutdown sentinel can strand behind the final drain | BUILD | Spec D; landed by SPEC-117 |
 | 20 | A `shutdown()` inside an orphan-path sink's `emit` closes it mid-emit | BUILD | Spec B, which shares the mechanism ruled in Q4 |
 | 21 | A sink first written by an orphan log inside a close is not closed by it | BUILD | Spec B, by its own closer (the shutdown's final pass takes what was armed during its own closes), not the inside-emit mark |
 | 22 | An orphan log that passed its owed check writes after the close | BUILD (ruled, Q4) | Spec B |
@@ -85,7 +85,7 @@ does avoids it.
 | 31 | Five sink modules' stop-signal docstrings | SPEC-111 | |
 | 32 | A reinstall's clear can cut an expired stop's close | RECORD, after a measurement | Spec R measures it first, as its closer asks, then §13 with an exception in invariant 3 |
 | 33 | A child forked during another thread's first setter runs it | RECORD | §13: do not fork while another thread may be making its first delivery to a newly installed sink; build a child's sink with `sink_factory=` |
-| 34 | A factory sink configured again after `shutdown()` keeps the set event | BUILD | Spec D |
+| 34 | A factory sink configured again after `shutdown()` keeps the set event | BUILD | Spec D; landed by SPEC-117 |
 | 35 | Two `_swap_sink` comprehensions read the live owed record | RECORD | Decision file (sink-lifecycle): snapshot if a call ever enters there |
 | 36 | The command path's deletion half | RECORD | Decision file (sink-lifecycle): when a spec needs it |
 | 37 | A withheld sink change's residual and cede cost close twice | BUILD (ruled, Q12) | Spec C |
@@ -260,7 +260,7 @@ touch the take and the swap; Spec D and Spec E both touch the exit drain; and Sp
 | A — what `configure()` and `shutdown()` promise about closes | #2, #77, #78, #46, #59's invariant-3 sentence | M | Rulings Q1–Q3, Q13 and Q16. Landed as SPEC-112: all five items are under §12's *Resolved*, and five gaps are new open items there: three the spec stated, and two its build found |
 | B — the orphan path's inside-emit mark | #22, #20, #21 | L | Ruling Q4; retires a soak `KNOWN` row |
 | C — the swap's residual and cede cost | #37, possibly #38 and #61 | L | Ruling Q12; not yet designed |
-| D — shutdown accounting | #17, #19, #34 | S–M | |
+| D — shutdown accounting | #17, #19, #34 | S–M | Landed as SPEC-117: all three items are under §12 *Resolved*, and five residuals are new §12 *Open* items. |
 | E — the exit drain waits out an instant refusal | #30 | M–L | Rulings Q5 and Q17; the delivery engine only |
 | F — ownership and argument doors | #72, #73, #15, #16 | S–M | Ruling Q10; the injected-argument roster |
 | G — sink-side delivery fixes | #52, #65, #53, #58, #60, #23, #1 | M; may split | Rulings Q6–Q8 and Q14 |

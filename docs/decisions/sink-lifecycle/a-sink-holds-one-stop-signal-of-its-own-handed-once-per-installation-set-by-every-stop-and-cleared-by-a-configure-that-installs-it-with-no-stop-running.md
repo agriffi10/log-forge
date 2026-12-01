@@ -51,6 +51,21 @@ every event and leaves it only when it returns. A clear either finds the stop an
 or runs wholly before the stop's set. SPEC-097's command gate does not carry this, because a stop's
 wait for a change in flight is bounded and the two can still overlap.
 
+**A sink a `sink_factory` builds is installed by the `configure()` that installed the factory**
+(SPEC-117 FR-003). That `configure()` cannot reach a sink not yet built, so a factory returning a
+sink a `shutdown()` already set left it set. Now `configure()` records on the wrapper, in one
+`_owned_lock` section, the retirement count read first and then whether a stop is running, and
+records nothing when one is (`record_factory_install`; the count read first is what makes a stop
+entering between the reads count as running). The wrapper's first build then clears the built
+sink's event and its graph's in place (`reinstall_built_signals`) only when it has a record, no
+stop is running, and the count has not moved since: a wrapper installed before a stop, or while
+one ran, leaves the event set, as this decision's "until a `configure()` with no stop running"
+says. **Unlike `reinstall_signals`, it leaves each entry's handed mark**, so the setter is not run
+again: marking unhanded re-ran, in a forked child, a setter `_seed_signals_after_fork` had marked
+handed because the forking thread was inside it, and the child hung on the setter's own lock
+(SPEC-083 FR-004's test, 3 of 3). The decision is made once per wrapper, and a forked child's
+adopted wrapper keeps the parent wrapper's record.
+
 **What it costs.** A delivery after `shutdown()` with no `configure()` between finds the event set:
 the sink's own waits collapse and so do the delivery engine's waits on the orphan path, while every
 attempt is still made (the spec reviewer's `engine_after.py` orphan row took 0.00 s against 0.31 s at
@@ -74,11 +89,14 @@ Evidence).
 - *Setting a displaced sink's event at a swap.* A swap does not stop delivery, so it cuts no wait.
 
 **Do not build:** a hand of the worker's event to a sink; a setter run in the fork repair; a handed
-mark made before the setter returns; a clear while a stop is running.
+mark made before the setter returns; a clear while a stop is running; a factory build's clear
+that marks an entry unhanded.
 
 **What is left** (`architecture.md` §12): a reinstall's clear can cut the interruption of a close
 still running from an expired stop, reasoned and not measured; a child forked while a different
-parent thread is inside a sink's first setter can run that setter in its repair. ~~A late delivery,
+parent thread is inside a sink's first setter can run that setter in its repair; a factory's sink
+built under a `MultiSink` configured after a stop, or after a `configure()` that names the factory
+already configured, leaves its event set (SPEC-117, `architecture.md` §12). ~~A late delivery,
 with no `configure()`, to a `GooglePubSubSink` a `shutdown()` left open is unmeasured.~~ *Measured
 at `cfa42af1`, SPEC-093/094 rebased onto this, 2026-11-22:* such a delivery to a `KafkaSink` or
 `GooglePubSubSink` waits one 50 ms slice for its reports and counts what is still unconfirmed in
@@ -86,6 +104,14 @@ at `cfa42af1`, SPEC-093/094 rebased onto this, 2026-11-22:* such a delivery to a
 `tests/test_stable_stop_signal.py`'s two reinstall tests hold (the release notes' *Known gaps*).
 
 ## History
+
+### 2026-12-01
+
+- **Refined** by SPEC-117 FR-003: a sink a `sink_factory` builds is installed by the `configure()`
+  that installed the factory, so the factory's first build clears what a stop left set when no
+  stop has begun since that `configure()`, in place and without re-running the setter. Closes
+  `architecture.md` §12's *A sink a `sink_factory` returns again, configured after a `shutdown()`,
+  keeps the set event*.
 
 ### 2026-11-20
 

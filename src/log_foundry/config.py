@@ -553,6 +553,14 @@ def _change_sink(
     interrupt on the release statement itself, or between the acquire's return and its
     assignment, is the residual no Python statement order closes.
 
+    **A factory wrapper this call builds is recorded as installed** right after
+    :func:`_lifecycle.reinstall_signals` (SPEC-117 FR-003): ``_lifecycle.record_factory_install``
+    stores the retirement count read before that clear, or ``None`` when a stop is running or one
+    began since that read, which the wrapper's first build compares to decide whether to clear the
+    set event of the sink the factory returns.
+    Like that clear, it runs before the change is published, so a ``shutdown()`` made meanwhile
+    runs at once rather than deferring to this change.
+
     Args:
       changed: The validated fields :func:`configure` is about to write.
       sink: The sink passed, or ``None`` when only a factory was.
@@ -621,7 +629,10 @@ def _change_sink(
                     _lifecycle.stamp(
                         sink, built=built, handed=not built, graph=None if built else graph
                     )
+                    seen = _lifecycle.retirement_count()
                     _lifecycle.reinstall_signals(sink)
+                    if built:
+                        _lifecycle.record_factory_install(sink, seen)
                     if not reentrant:
                         command = _lifecycle.open_command_swap(
                             budget, sink, _lifecycle.caller_frame()
