@@ -60,6 +60,57 @@ def _in_transaction(connection: object) -> bool:
         return True
 
 
+def _in_autocommit(connection: object) -> bool:
+    """Whether a connection's ``autocommit`` attribute is exactly ``True`` (Python 3.12+).
+
+    Args:
+      connection: The connection the insert uses.
+
+    Returns:
+      True only for ``True``; a missing attribute or a read that raises reads as ``False``.
+
+    Raises:
+      None.
+    """
+    try:
+        return getattr(connection, "autocommit", False) is True
+    except Exception:
+        return False
+
+
+_LOCK_MODES = frozenset({"DEFERRED", "IMMEDIATE", "EXCLUSIVE"})
+"""The three ``BEGIN`` lock modes ``sqlite3`` accepts as an ``isolation_level``."""
+
+
+def _begin(connection: object) -> str:
+    """The ``BEGIN`` the sink issues, carrying the connection's lock mode when it names one.
+
+    A legacy connection with ``isolation_level="IMMEDIATE"`` or ``"EXCLUSIVE"`` had its lock
+    mode honoured by ``with conn``'s implicit ``BEGIN``; the explicit one keeps it (SPEC-113
+    FR-003). Only the three modes ``sqlite3`` accepts are read, so nothing a proxy answers is
+    spliced into the statement; anything else, ``None`` and ``""`` included, is a plain
+    ``BEGIN``.
+
+    Args:
+      connection: The connection the insert uses.
+
+    Returns:
+      ``BEGIN`` or ``BEGIN <mode>``.
+
+    Raises:
+      None.
+    """
+    try:
+        level = getattr(connection, "isolation_level", None)
+    except Exception:
+        return "BEGIN"
+    if _diag.is_a(level, str):
+        mode = str.upper(str.__str__(level))
+        if mode in _LOCK_MODES:
+            return f"BEGIN {mode}"
+    return "BEGIN"
+
+
 def _resolve_incref() -> Any:
     """Finds ``Py_IncRef`` and ``py_object`` once, in the parent, or ``None`` where it cannot.
 
@@ -431,7 +482,16 @@ class SQLiteSink:
         because both do nothing under ``autocommit=True`` and ``isolation_level=None``, which is
         how those modes wrote part of a batch and then wrote it again on the worker's retry;
         ``BEGIN`` is not used on the first path, because it raises inside an open transaction.
-        :func:`_in_transaction` reads the mode.
+        :func:`_in_transaction` reads the mode. The ``BEGIN`` carries a legacy connection's
+        ``isolation_level`` (``IMMEDIATE`` or ``EXCLUSIVE``), the lock mode ``with conn`` honoured
+        (:func:`_begin`).
+
+        **An ``autocommit=True`` connection the caller left inside its own ``BEGIN``** reads
+        ``in_transaction`` true, but ``with conn`` neither commits nor rolls back under
+        ``autocommit=True``, so a batch failing partway kept its earlier rows and each retry wrote
+        them again (found by SPEC-113's second diff review). That connection gets a savepoint
+        instead (:meth:`_insert_in_savepoint`), so the batch is all-or-nothing and the caller's
+        transaction, and the caller's own rows in it, are left as the caller had them.
 
         Args:
           rows: The prepared row tuples.
@@ -446,10 +506,13 @@ class SQLiteSink:
         """
         sql = f'INSERT INTO "{self._table}" ({columns}) VALUES ({placeholders})'
         if _in_transaction(self._conn):
+            if _in_autocommit(self._conn):
+                self._insert_in_savepoint(sql, rows)
+                return
             with self._conn:
                 self._conn.executemany(sql, rows)
             return
-        self._conn.execute("BEGIN")
+        self._conn.execute(_begin(self._conn))
         try:
             self._conn.executemany(sql, rows)
             self._conn.execute("COMMIT")
@@ -460,6 +523,38 @@ class SQLiteSink:
                 except sqlite3.Error as err:
                     _diag.absorbed("SQLiteSink.rollback", err)
             raise
+
+    def _insert_in_savepoint(self, sql: str, rows: list[tuple[object, ...]]) -> None:
+        """Runs the insert inside ``SAVEPOINT log_foundry`` within the caller's open transaction.
+
+        On success the savepoint is released into the caller's transaction, which the caller
+        commits. On a raise ``ROLLBACK TO log_foundry`` and ``RELEASE log_foundry`` undo the batch
+        alone, run only while a transaction is still open (a conflict clause can end it inside
+        SQLite), a failure of either absorbed with ``absorbed a failure while SQLiteSink.rollback
+        (<Type>)``, and the original error propagates (SPEC-113 FR-003).
+
+        Args:
+          sql: The insert statement.
+          rows: The prepared row tuples.
+
+        Returns:
+          None.
+
+        Raises:
+          sqlite3.Error: If the insert fails.
+        """
+        self._conn.execute("SAVEPOINT log_foundry")
+        try:
+            self._conn.executemany(sql, rows)
+        except BaseException:
+            if _in_transaction(self._conn):
+                try:
+                    self._conn.execute("ROLLBACK TO log_foundry")
+                    self._conn.execute("RELEASE log_foundry")
+                except sqlite3.Error as err:
+                    _diag.absorbed("SQLiteSink.rollback", err)
+            raise
+        self._conn.execute("RELEASE log_foundry")
 
     def close(self) -> None:
         """Commits pending work and closes only a connection the sink owns (FR-003).

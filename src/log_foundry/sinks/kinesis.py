@@ -299,9 +299,10 @@ class KinesisSink:
           None. A ``BaseException`` from the client propagates.
         """
         context = run_context()
-        record_limit, request_budget = cast(
-            "tuple[int, int]", context.notes(self).setdefault("limits", self._limits())
-        )
+        notes = context.notes(self)
+        if "limits" not in notes:
+            notes["limits"] = self._limits()
+        record_limit, request_budget = cast("tuple[int, int]", notes["limits"])
         fates = [Outcome.DROPPED] * len(batch)
         pairs = encode_round(self, batch, self._encode, sink=_diag.type_name(self))
         records = self._records(pairs, context.drops(self), record_limit)

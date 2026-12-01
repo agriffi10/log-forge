@@ -248,10 +248,18 @@ four times each. All three counted the same `failed`.
   connection it does nothing, because psycopg's `_rollback_gen` returns early there. The result
   carries the statement's error, or the `COMMIT`'s, never the rollback's.
 - `SQLiteSink`, `in_transaction` true (Python 3.12's `autocommit=False`, or a transaction the
-  caller left open): the code stays `with self._conn: executemany(...)`.
+  caller left open): the code stays `with self._conn: executemany(...)`, except on a connection
+  whose `autocommit` is exactly `True` (Python 3.12's `autocommit=True` inside the caller's own
+  `BEGIN`). There `with conn` neither commits nor rolls back, so the sink runs the insert inside
+  `SAVEPOINT log_foundry` and `RELEASE log_foundry`; on a raise, while a transaction is still open,
+  it runs `ROLLBACK TO log_foundry` and `RELEASE log_foundry`, absorbing an `sqlite3.Error` from
+  them with the same line as the `ROLLBACK` below, and the original error propagates. The batch is
+  undone alone, and the caller's transaction and rows are left as the caller had them.
 - `SQLiteSink`, `in_transaction` false (the legacy default, `isolation_level=None`, or
   `autocommit=True`): the sink executes `BEGIN`, then `executemany`, then the SQL statement
-  `COMMIT`. On a raise, if `in_transaction` is true it executes the SQL statement `ROLLBACK`; an
+  `COMMIT`. The `BEGIN` carries a legacy connection's `isolation_level` when it is `DEFERRED`,
+  `IMMEDIATE` or `EXCLUSIVE`, the lock mode `with conn` honoured; any other value is a plain
+  `BEGIN`. On a raise, if `in_transaction` is true it executes the SQL statement `ROLLBACK`; an
   `sqlite3.Error` from it is absorbed with the line `absorbed a failure while SQLiteSink.rollback
   (<Type>)`, as `PostgresSink._rollback` writes its own, and the original error propagates. Only an
   `in_transaction` that is exactly `False` takes this path: a connection whose attribute is
@@ -764,9 +772,19 @@ else:
 
 # src/log_foundry/sinks/sqlite.py — SQLiteSink._insert, per state
 if _in_transaction(conn):        # True unless conn.in_transaction is exactly False
-    with conn: conn.executemany(sql, rows)                      # unchanged
+    if conn.autocommit is True:   # 3.12 autocommit=True inside the caller's BEGIN
+        conn.execute("SAVEPOINT log_foundry")
+        try: conn.executemany(sql, rows)
+        except BaseException:
+            if _in_transaction(conn):
+                try: conn.execute("ROLLBACK TO log_foundry"); conn.execute("RELEASE log_foundry")
+                except sqlite3.Error as err: _diag.absorbed("SQLiteSink.rollback", err)
+            raise
+        conn.execute("RELEASE log_foundry")
+    else:
+        with conn: conn.executemany(sql, rows)                  # unchanged
 else:
-    conn.execute("BEGIN")
+    conn.execute(_begin(conn))    # BEGIN, or BEGIN IMMEDIATE / EXCLUSIVE / DEFERRED
     try: conn.executemany(sql, rows); conn.execute("COMMIT")
     except BaseException:
         if _in_transaction(conn):
@@ -893,3 +911,15 @@ docs/invariants.md, docs/architecture.md, README.md, docs/release-notes/v1.3.2.m
   `SQLiteSink[autocommit]` row, which the build found still reads `lost-but-held` and moved into
   the `sqlite-failed-before-raise` departure, was corrected in FR-003's criterion by the Phase 2
   commit, `b91cf42c`: the register holds 37 departure rows and 234 that must pass.
+- **2026-11-30, revised after the second diff review.** An `autocommit=True` `sqlite3` connection
+  the caller left inside its own `BEGIN` reads `in_transaction` true and took `with conn`, which
+  under `autocommit=True` neither commits nor rolls back: measured, a batch with one refused row
+  left (52, 13) rows across the worker's retries, against (0, 0) for the legacy and
+  `isolation_level=None` modes and the PostgreSQL twin. FR-003's SQLite mechanism and the Data
+  Model now run that connection's batch in `SAVEPOINT log_foundry`, so the shipped claim that
+  every mode writes all-or-nothing holds. The review's nit on the explicit `BEGIN` dropping a
+  legacy connection's `IMMEDIATE` or `EXCLUSIVE` lock mode is fixed with it. Two older defects the
+  review measured, present on `b52cd38e`, are filed in §12 rather than fixed here: a failed batch's
+  rollback discarding the caller's own rows on a borrowed connection inside the caller's
+  transaction, and one unthrottled `absorbed` rollback line per round on a killed borrowed
+  `PostgresSink` connection.

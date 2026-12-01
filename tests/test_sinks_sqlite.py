@@ -420,3 +420,57 @@ def test_a_failed_rollback_is_absorbed_and_the_insert_error_propagates(
         assert "lost 1 event(s); SQLiteSink, IntegrityError" in err
     finally:
         connection.close()
+
+
+def test_an_autocommit_connection_inside_the_callers_begin_writes_the_batch_in_a_savepoint(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """SPEC-113 FR-003 (second diff review): ``autocommit=True`` inside the caller's ``BEGIN``.
+
+    ``in_transaction`` is true, and ``with conn`` neither commits nor rolls back under
+    ``autocommit=True``, so the batch kept the rows before the refused one and each of the worker's
+    retries wrote them again: (52, 13) rows measured. A savepoint now undoes the batch alone; the
+    caller's own row and its open transaction are as the caller left them.
+    """
+    connection = _checked("autocommit-true")
+    try:
+        connection.execute("BEGIN")
+        connection.execute(
+            "INSERT INTO log_events (log_id, function, event) VALUES ('caller', 'mine', '{}')"
+        )
+        sink = SQLiteSink("log_events", connection=connection, create_table=False)
+        batch = [make_event(log_id=f"l{i}", function="bad" if i == 13 else "fn") for i in range(27)]
+        assert not _through_the_worker(sink, batch)
+        assert connection.in_transaction, "the caller's transaction is still the caller's"
+        rows = connection.execute("SELECT log_id FROM log_events").fetchall()
+        assert rows == [("caller",)], "no row of the batch, and the caller's own row kept"
+        assert "absorbed" not in capsys.readouterr().err
+        sink.emit([make_event(log_id="clean")])
+        assert connection.in_transaction
+        assert connection.execute("SELECT count(*) FROM log_events").fetchone() == (2,)
+        connection.execute("COMMIT")
+        assert connection.execute("SELECT count(*) FROM log_events").fetchone() == (2,)
+    finally:
+        connection.close()
+
+
+@pytest.mark.parametrize(
+    ("level", "begin"),
+    [("EXCLUSIVE", "BEGIN EXCLUSIVE"), ("IMMEDIATE", "BEGIN IMMEDIATE"), (None, "BEGIN")],
+    ids=["exclusive", "immediate", "none"],
+)
+def test_the_begin_carries_the_connections_lock_mode(level: str | None, begin: str) -> None:
+    """SPEC-113 FR-003 (second diff review): ``with conn`` honoured the lock mode; so does BEGIN."""
+    connection = sqlite3.connect(":memory:", check_same_thread=False, isolation_level=level)
+    try:
+        connection.execute(
+            "CREATE TABLE log_events (id INTEGER PRIMARY KEY AUTOINCREMENT, log_id TEXT, "
+            "trace_id TEXT, span_id TEXT, timestamp TEXT, level TEXT, function TEXT, "
+            "event TEXT NOT NULL)"
+        )
+        statements: list[str] = []
+        connection.set_trace_callback(statements.append)
+        SQLiteSink("log_events", connection=connection, create_table=False).emit([make_event()])
+        assert [s for s in statements if s.startswith("BEGIN")] == [begin]
+    finally:
+        connection.close()

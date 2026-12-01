@@ -2737,6 +2737,34 @@ an item leaves this list when a spec closes it, not because the arc names it.
   the file, the function and the argument without a line number; at `0af1a70a` no two
   calls share those three, so the line number disambiguates nothing.
 
+- **On a borrowed connection the caller left inside its own transaction, a failed batch's
+  rollback discards the caller's rows too** (no invariant: the rows are the caller's, not events
+  the library accepted; no spec; found by SPEC-113's second diff review, present on
+  `b52cd38e`). The sink's rollback ends the whole transaction, not the batch. `SQLiteSink` on
+  a legacy or `isolation_level=None` connection writes through `with conn`, whose rollback
+  discards everything since the caller's `BEGIN`. `PostgresSink` does the same on both
+  connection kinds: measured against PostgreSQL 17 at SPEC-113's build, a caller's row inserted
+  after its own `BEGIN` on an autocommit connection, and inside the implicit transaction of a
+  non-autocommit one, is gone after a batch whose `CHECK` refuses a row, and the connection is
+  left `IDLE`. On the autocommit connection psycopg's `transaction()` opens a savepoint, but the
+  sink's `_rollback()` after the block then rolls back the caller's transaction. A Python 3.12
+  `autocommit=True` `sqlite3` connection is not affected: since SPEC-113 its batch runs in
+  `SAVEPOINT log_foundry` and only the savepoint is rolled back. **Closed by** a savepoint around
+  the batch whenever the connection is already inside a transaction the sink did not open, on
+  both sinks, with the rollback reaching only that savepoint, and a test per mode that asserts
+  the caller's own row and open transaction survive a failed batch.
+
+- **A killed borrowed `PostgresSink` connection writes one `absorbed ... PostgresSink.rollback`
+  line per round, unthrottled** (invariant 11; no spec; found by SPEC-113's second diff review,
+  present on `b52cd38e`). A borrowed connection is never reopened, so once its backend is gone
+  every round's statement raises and every round's `_rollback()` raises too: one batch through the
+  worker, at three rounds per attempt and four attempts, wrote twelve identical lines, on an
+  autocommit connection and a non-autocommit one alike. The batch's own `lost` line already says
+  what was lost; the repeated rollback line says nothing new after the first. **Closed by** one
+  rollback line per outage, as `_reconnect_if_broken` already writes one reconnect line per
+  outage (`_reconnect_announced`), with a test that counts the lines for a batch on a killed
+  borrowed connection.
+
 ### Resolved
 
 - ~~**One value `ClickHouseSink`'s typed columns refuse costs its whole insert chunk**~~ (invariant 8;
