@@ -95,6 +95,10 @@ def _refused(message: str) -> bool:
 def _in_autocommit(connection: object) -> bool:
     """Whether a connection is in ``autocommit``: its attribute is exactly ``True``.
 
+    It chooses the round's path and nothing else (SPEC-113 FR-003, Andrew's ruling Q7): an
+    autocommit connection runs the round inside one ``transaction()`` block, so its write is
+    all-or-nothing as a non-autocommit connection's is, and a raise is read by the same stages.
+
     Args:
       connection: The connection the round uses.
 
@@ -111,7 +115,7 @@ def _in_autocommit(connection: object) -> bool:
 
 
 def _state_may_have_landed(err: Exception) -> bool:
-    """Whether a raise at commit, or under autocommit, may have left its rows (SPEC-095 FR-002).
+    """Whether a raise at the commit stage may have left its rows (SPEC-095 FR-002).
 
     Args:
       err: The exception.
@@ -490,12 +494,25 @@ class PostgresSink:
     def _insert_round(self, rows: list[tuple[object, ...]]) -> Called[int]:
         """Runs the round's transaction once, with the transport lock already held.
 
+        **One transaction per round, on either kind of connection** (SPEC-113 FR-003, Andrew's
+        ruling Q7). A connection not in ``autocommit`` keeps its implicit transaction: every
+        chunk, then one ``commit()``, and :meth:`_rollback` on a raise. A connection in
+        ``autocommit`` (read, ``is True``, from the connection actually used, after any
+        reconnect) runs its chunks inside one ``with conn.transaction():`` block, which on an
+        idle connection is ``BEGIN`` and then ``COMMIT`` or ``ROLLBACK`` as the block exits;
+        psycopg refuses a ``commit()`` inside the block, so the block's exit is the commit. Before,
+        each statement on such a connection was durable at once, so a raise after chunk one left
+        part of the round written and the resend wrote it again. On any raise the sink calls
+        :meth:`_rollback` once the block has exited, as the other path does: on an idle
+        connection it does nothing, and on a broken one it writes the same ``absorbed`` line on
+        both paths, since psycopg's block exit runs no step while the connection's status is not
+        ``OK``. The caller changes nothing.
+
         A raise says whether the rows may have landed (SPEC-095 FR-002), by the stage it raised
-        in and its SQLSTATE; psycopg does not retry. Only a raise from ``commit()``, or from a
-        statement on a connection in ``autocommit`` (read, ``is True``, from the connection
-        actually used, after any reconnect), may have, and only when its SQLSTATE is in class
-        ``08`` (connection exception), ``57`` (operator intervention) or ``XX`` (internal
-        error), or absent. A raise before ``commit()`` in a transaction is rolled back by the
+        in and its SQLSTATE; psycopg does not retry. Only a raise at the commit stage — from
+        ``commit()``, or from the block's exit, which is its ``COMMIT`` — may have, and only when
+        its SQLSTATE is in class ``08`` (connection exception), ``57`` (operator intervention) or
+        ``XX`` (internal error), or absent. A raise from a statement is rolled back by the
         server, and one from reconnecting or opening the cursor sent nothing.
 
         Args:
@@ -511,16 +528,20 @@ class PostgresSink:
         try:
             self._reconnect_if_broken()
             chunks = 0
-            with self._conn.cursor() as cur:
-                autocommit = _in_autocommit(self._conn)
-                for chunk in chunk_list(rows, self._chunk_size):
-                    chunks += 1
-                    sending = autocommit
-                    cur.executemany(self._insert_sql, chunk)
-                    sending = False
-            if chunks:
-                sending = True
-                self._conn.commit()
+            if _in_autocommit(self._conn):
+                with self._conn.cursor() as cur, self._conn.transaction():
+                    for chunk in chunk_list(rows, self._chunk_size):
+                        chunks += 1
+                        cur.executemany(self._insert_sql, chunk)
+                    sending = True
+            else:
+                with self._conn.cursor() as cur:
+                    for chunk in chunk_list(rows, self._chunk_size):
+                        chunks += 1
+                        cur.executemany(self._insert_sql, chunk)
+                if chunks:
+                    sending = True
+                    self._conn.commit()
         except Exception as err:
             self._rollback()
             return Called(

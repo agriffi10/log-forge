@@ -454,6 +454,39 @@ def test_max_message_bytes_is_judged_before_the_client_is_built(
     assert calls == [], f"{door} built its client before refusing max_message_bytes={bad!r}"
 
 
+_REFUSED_RECORD_LIMITS = [
+    (1048575, ValueError, "must be from 1048576 to 10485760 bytes, got 1048575"),
+    (10485761, ValueError, "must be from 1048576 to 10485760 bytes, got 10485761"),
+    (-1, ValueError, "must be from 1048576 to 10485760 bytes, got -1"),
+    (0, ValueError, "must be from 1048576 to 10485760 bytes, got 0"),
+    (True, ValueError, "must be from 1048576 to 10485760 bytes, got 1"),
+    ("1048576", TypeError, "must be an integer, not str"),
+    (1.5e6, TypeError, "must be an integer, not float"),
+]
+
+
+@pytest.mark.parametrize(
+    ("bad", "error", "text"),
+    _REFUSED_RECORD_LIMITS,
+    ids=[f"{type(row[0]).__name__}-{row[0]!r}" for row in _REFUSED_RECORD_LIMITS],
+)
+def test_max_record_bytes_is_judged_before_the_client_is_built(
+    monkeypatch: pytest.MonkeyPatch, bad: object, error: type[Exception], text: str
+) -> None:
+    """SPEC-113 FR-006 AC3: a refused record limit leaves no client behind, as SPEC-096's does."""
+    stub, build = _BUILDS["KinesisSink"]
+    calls = stub(monkeypatch)
+    for good in (1_048_576, 10_485_760):
+        build(max_record_bytes=good)
+    assert len(calls) == 2, "the premise: both bounds reach the stand-in's build"
+    calls.clear()
+    with pytest.raises(error) as info:
+        build(max_record_bytes=bad)
+    assert type(info.value) is error
+    assert str(info.value) == f"KinesisSink max_record_bytes {text}"
+    assert calls == [], f"KinesisSink built its client before refusing max_record_bytes={bad!r}"
+
+
 def test_worker_refuses_a_float_max_retries_and_floors_a_negative() -> None:
     """FR-001 AC-5: the worker stored `max_retries` unjudged; the floor was only in `_emit`."""
     with pytest.raises(TypeError, match=r"^Worker max_retries must be an integer, not float$"):

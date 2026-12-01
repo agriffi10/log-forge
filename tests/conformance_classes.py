@@ -487,7 +487,13 @@ PARAMETERS: Mapping[str, tuple[str, ...]] = MappingProxyType(
             "flush_timeout",
             "producer_config",
         ),
-        "KinesisSink": ("stream_name", "client", "partition_key_field", "max_retries"),
+        "KinesisSink": (
+            "stream_name",
+            "client",
+            "partition_key_field",
+            "max_retries",
+            "max_record_bytes",
+        ),
         "LoggingSink": ("logger", "default_level"),
         "LogstashSink": (
             "url",
@@ -643,7 +649,9 @@ NEUTRAL: Mapping[str, frozenset[str]] = MappingProxyType(
                 "topic",
             }
         ),
-        "KinesisSink": frozenset({"client", "max_retries", "partition_key_field", "stream_name"}),
+        "KinesisSink": frozenset(
+            {"client", "max_record_bytes", "max_retries", "partition_key_field", "stream_name"}
+        ),
         "LoggingSink": frozenset({"default_level", "logger"}),
         "LogstashSink": frozenset(
             {
@@ -749,8 +757,9 @@ NEUTRAL: Mapping[str, frozenset[str]] = MappingProxyType(
 )
 """Per class, the parameters that never change what the sink can know, each named here as a
 verdict rather than derived, so a parameter a sink gains fails the parameter test until someone
-decides whether it makes a variant. `max_message_bytes` is neutral for `SQSSink` and `SNSSink`: a
-size limit changes which events are sent, never what the sink can know about one it sent. `ack_wait`
+decides whether it makes a variant. `max_message_bytes` is neutral for `SQSSink` and `SNSSink`,
+and `max_record_bytes` for `KinesisSink` (SPEC-113 FR-006): a size limit changes which events are
+sent, never what the sink can know about one it sent. `ack_wait`
 is neutral for `SyslogSink` and `LogstashSink` for another reason: it does change what a TCP sink can
 know, but the corpus's fake socket cannot be polled and has no send queue to read, so both settings
 read it alike (SPEC-093 FR-005, measured with the default flipped); its effect is held by

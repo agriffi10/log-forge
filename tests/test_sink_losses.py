@@ -1129,15 +1129,16 @@ def test_kafka_raises_only_when_every_produce_was_refused() -> None:
     from log_foundry.sinks.kafka import KafkaSink
 
     class Producer:
-        def __init__(self, refuse_from: int = 0) -> None:
+        def __init__(self, refuse_from: int = 0, error: Exception | None = None) -> None:
             self.calls = 0
             self.produced: list[bytes] = []
             self._refuse_from = refuse_from
+            self._error = error or BufferError("local queue full")
 
         def produce(self, topic, value, key, callback) -> None:
             self.calls += 1
             if len(self.produced) >= self._refuse_from:
-                raise BufferError("local queue full")
+                raise self._error
             self.produced.append(value)
 
         def poll(self, _timeout) -> None:
@@ -1156,9 +1157,11 @@ def test_kafka_raises_only_when_every_produce_was_refused() -> None:
         "failed before it raises, as every engine sink's does"
     )
 
-    partial = KafkaSink("t", producer=Producer(refuse_from=1))
+    partial = KafkaSink("t", producer=Producer(refuse_from=1, error=ValueError("serialization")))
     partial.emit([{"a": 1}, {"b": 2}])  # one was accepted: retrying would duplicate it
-    assert partial.losses() == SinkLosses(dropped=1, failed=0)
+    assert partial.losses() == SinkLosses(dropped=1, failed=0), (
+        "a refusal other than a full queue beside a hand-off is still dropped (SPEC-113 FR-001)"
+    )
 
 
 def test_pubsub_raises_only_when_every_publish_was_refused() -> None:

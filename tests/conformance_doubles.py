@@ -13,6 +13,7 @@ installed for the row and the double raises its class. Every seam is set through
 
 from __future__ import annotations
 
+import contextlib
 import errno
 import importlib
 import io
@@ -25,7 +26,7 @@ import sys
 import tempfile
 import types
 import urllib.error
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from typing import Any, Self
 
 import pytest
@@ -1238,7 +1239,9 @@ class PGCursor:
         """One statement, taken into the transaction or, under autocommit, made durable at once.
 
         `refuse` and `autocommit` raise a serialization failure (`40001`), which leaves the
-        connection usable; a lost connection (`08006`) breaks it.
+        connection usable; a lost connection (`08006`) breaks it. Inside a `transaction()` block
+        an autocommit connection's statement joins the block's transaction, as psycopg's does
+        after the block's `BEGIN` (SPEC-113 FR-003).
 
         Args:
           sql: The statement.
@@ -1252,14 +1255,15 @@ class PGCursor:
         """
         self.conn.check()
         carried = tokens([list(r) for r in rows])
-        action = self.conn.backend.decide(carried, knowable=None if self.conn.autocommit else True)
+        durable = self.conn.autocommit and not self.conn.in_block
+        action = self.conn.backend.decide(carried, knowable=None if durable else True)
         if action == "reply-lost":
             self.conn.backend.apply()
             self.conn.backend.calls[-1].knowable = False
-        if self.conn.autocommit:
-            if self.conn.backend.fault == "autocommit" and self.conn.statements == 1:
-                self.conn.statements += 1
-                raise _pg_error("could not serialize access", "40001")
+        if self.conn.backend.fault == "autocommit" and self.conn.statements == 1:
+            self.conn.statements += 1
+            raise _pg_error("could not serialize access", "40001")
+        if durable:
             self.conn.statements += 1
             self.conn.backend.take(carried)
             return
@@ -1308,6 +1312,7 @@ class PGConnection:
         self.statements = 0
         self.lose_commit_reply = False
         self.txn_from = 0
+        self.in_block = False
 
     def check(self) -> None:
         """Raises as psycopg does on a closed connection.
@@ -1394,6 +1399,35 @@ class PGConnection:
         self.check()
         self.txn = []
 
+    @contextlib.contextmanager
+    def transaction(self) -> Iterator[None]:
+        """psycopg's `transaction()` on an idle connection: `BEGIN`, then `COMMIT` or `ROLLBACK`.
+
+        A clean exit commits as `commit()` does, `reply-lost` included; a raise discards the
+        block's rows and propagates. A broken connection's exit runs nothing, as psycopg's does
+        while the connection's status is not `OK` (SPEC-113 FR-003).
+
+        Args:
+          None.
+
+        Yields:
+          None.
+
+        Raises:
+          Exception: What the block raised, or the commit's error.
+        """
+        self.check()
+        self.in_block = True
+        try:
+            yield
+        except BaseException:
+            self.in_block = False
+            if not self.broken:
+                self.txn = []
+            raise
+        self.in_block = False
+        self.commit()
+
     def close(self) -> None:
         """Closes it.
 
@@ -1459,6 +1493,36 @@ class SQLiteProxy:
           None.
         """
         return self.real.__exit__(*exc)
+
+    @property
+    def in_transaction(self) -> bool:
+        """Whether the real connection is inside a transaction, which the sink reads (SPEC-113).
+
+        Args:
+          None.
+
+        Returns:
+          The real connection's answer.
+
+        Raises:
+          None.
+        """
+        return self.real.in_transaction
+
+    def execute(self, sql: str, params: Any = ()) -> Any:
+        """A statement that carries no event: the sink's `BEGIN`, `COMMIT` and `ROLLBACK`.
+
+        Args:
+          sql: The statement.
+          params: Its parameters.
+
+        Returns:
+          The real cursor.
+
+        Raises:
+          sqlite3.Error: Whatever the real connection raises.
+        """
+        return self.real.execute(sql, params)
 
     def executemany(self, sql: str, rows: Any) -> Any:
         """One statement, applied whole, or half and then raising under the fault.

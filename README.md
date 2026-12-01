@@ -848,7 +848,7 @@ completed, not that every chunk of it landed.
 | Sink | Import from | Configure |
 |---|---|---|
 | `HTTPSink` | `log_foundry.sinks.http` | `HTTPSink(url, *, method="POST", headers=None, auth=None, body_format="ndjson", timeout=5.0, gzip=False, max_retries=3, max_retry_after=30.0, max_batch_count=None, max_batch_bytes=None, opener=None)` — generic POST. `auth` is a bearer-token `str` or `(user, pass)` for basic; `body_format` is `"ndjson"` or `"json_array"`; the two `max_batch_*` default to `None`, meaning "use this class's limits" from the table below (1,000 / 5,000,000 here); `opener` injects a `urlopen`-shaped callable for tests |
-| `ElasticsearchSink` | `log_foundry.sinks.elasticsearch` | `ElasticsearchSink(url, *, index, auth=None, **http_kwargs)` — POST to `_bulk`, parsing per-item errors (`.item_errors`). A `2xx` it cannot adjudicate, unreadable bodies included, is counted on `.dropped_unadjudicated` and not retried; those events may have landed, and a non-zero value can mean a proxy answered rather than the cluster. That includes an object carrying neither `errors` nor `items`, such as `{}` or an error document; an object with `items` and no truthy `errors` is read as success |
+| `ElasticsearchSink` | `log_foundry.sinks.elasticsearch` | `ElasticsearchSink(url, *, index, auth=None, **http_kwargs)` — POST to `_bulk`, parsing per-item errors (`.item_errors`). A `2xx` it cannot adjudicate, unreadable bodies included, is counted on `.dropped_unadjudicated` and not retried; those events may have landed, and a non-zero value can mean a proxy answered rather than the cluster. That includes an object carrying neither `errors` nor `items`, such as `{}` or an error document, and an empty `items` for events that were sent; an object with a non-empty `items` and no truthy `errors` is read as success |
 | `OpenSearchSink` | `log_foundry.sinks.elasticsearch` | same signature as `ElasticsearchSink` (identical bulk protocol) |
 | `LokiSink` | `log_foundry.sinks.loki` | `LokiSink(url, *, labels=("service", "env", "level"), **http_kwargs)` — Grafana Loki push API |
 | `OTLPSink` | `log_foundry.sinks.otlp` | `OTLPSink(endpoint="http://localhost:4318/v1/logs", **http_kwargs)` — OTLP/HTTP JSON logs, for a Collector or any OTLP backend; `endpoint` is used exactly as given, `method` must be `"POST"`, `body_format` is pinned. Retries `429`/`502`/`503`/`504` only, bounds the response it reads at 4 MiB, and counts a `2xx` partial success on `.rejected_records` (never retried) or, when it cannot read the verdict, on `.dropped_unadjudicated`. What it sends: *OTLPSink* below |
@@ -944,10 +944,19 @@ installed as somebody else's transitive dependency.
 
 `pip install 'log-foundry[aws]'` (pulls `boto3`). Credentials and region come from boto3's standard
 chain — log-foundry adds none of its own. Each re-chunks every batch to its per-request limits: the
-service's for `KinesisSink` and `FirehoseSink`, and the sink's message limit for `SQSSink` and
+service's for `FirehoseSink`, and the sink's own limits for `KinesisSink`, `SQSSink` and
 `SNSSink`. Each retries partial failures and drops any single event larger than the sink's message
-limit (counted on `.dropped_oversized`). For `KinesisSink` and `FirehoseSink` that limit is the
-service's; for `SQSSink` and `SNSSink` it is yours to set, as below.
+limit (counted on `.dropped_oversized`). For `FirehoseSink` that limit is the service's; for
+`KinesisSink`, `SQSSink` and `SNSSink` it is yours to set: `KinesisSink`'s here, and `SQSSink`'s
+and `SNSSink`'s as below.
+
+`KinesisSink` caps a record, its data and partition key together, at 1 MiB, the limit of a stream
+left at its default. A stream whose `MaxRecordSizeInKiB` you raised takes larger records: pass
+that setting times 1024 as `max_record_bytes`, from 1,048,576 to 10,485,760; any other value is
+refused with `ValueError` when the sink is built. Requests stay at 5 MiB unless the record limit is
+larger, when each request may be as large as one record, up to the 10 MiB `PutRecords` allows. A
+record above the limit is dropped, counted on `.dropped_oversized` and named on stderr with the
+limit it exceeded.
 
 `KinesisSink` and `FirehoseSink` learn which records failed **positionally** — the response carries a
 parallel array with no ids — so they check that it describes as many records as were sent before
@@ -955,7 +964,8 @@ acting on it. A response that doesn't is not used to adjudicate any record in th
 abandoned rather than re-sent (some of it almost certainly landed), counted on
 `.dropped_unadjudicated`, and named on stderr. A non-zero value there is real loss, and normally
 means the client isn't AWS-shaped. A response with neither a failed count nor a record array
-adjudicates none of its chunk the same way; one with a `0` count and no array is delivered.
+adjudicates none of its chunk the same way, and so does an empty record array, whatever count
+stands beside it; one with a `0` count and no array is delivered.
 `SQSSink` and `SNSSink` correlate by explicit `Id` instead, read
 by the same all-or-none rule: a `Failed` list that names an unknown or repeated `Id`, or holds an
 item that is not a mapping, adjudicates none of the chunk, which is counted on `.failed` once and
@@ -978,7 +988,7 @@ sends, as `SQSSink` did before.
 |---|---|---|
 | `SQSSink` | `log_foundry.sinks.sqs` | `SQSSink(queue_url, *, max_retries=3, fifo=None, message_group_id=None, message_deduplication_id=None, max_message_bytes=None)` — the headline production path: a durable buffer in front of ELK, absorbing downstream spikes/outages. Standard **and** FIFO queues |
 | `SNSSink` | `log_foundry.sinks.sns` | `SNSSink(topic_arn, *, max_retries=3, max_message_bytes=None, fifo=None, message_group_id=None, message_deduplication_id=None)` — standard **and** FIFO topics |
-| `KinesisSink` | `log_foundry.sinks.kinesis` | `KinesisSink(stream_name, *, partition_key_field="trace_id", max_retries=3)` |
+| `KinesisSink` | `log_foundry.sinks.kinesis` | `KinesisSink(stream_name, *, partition_key_field="trace_id", max_retries=3, max_record_bytes=None)` |
 | `FirehoseSink` | `log_foundry.sinks.firehose` | `FirehoseSink(delivery_stream, *, max_retries=3)` |
 
 ```python
@@ -1127,9 +1137,12 @@ batch waits for the client's report on every message it handed over** before it 
 `flush_timeout` (10 s by default) or `overflow_timeout` (30 s by default), and only one 50 ms slice
 once a shutdown has begun, or after one until a `configure()` installs the sink again. A message the broker acknowledged is delivered. One refused where no
 attempt the client made could have delivered it — Kafka's `INVALID_REQUIRED_ACKS` and
-`INVALID_RECORD`, Pub/Sub's `InvalidArgument`, and the `FlowControlLimitError` a full Pub/Sub client
-queue sets on a message it never sent — is counted in `.failed`, and a batch of nothing else fails,
-so `flush()` reads false. Every other
+`INVALID_RECORD`, and Pub/Sub's `InvalidArgument` — is counted in `.failed`, and a batch of nothing
+else fails, so `flush()` reads false. A message the client refused because its own queue was full
+(Kafka's `BufferError`, Pub/Sub's `FlowControlLimitError`) is sent again after the sink's backoff;
+only one still refused when the retries run out is counted in `.failed`, with one line naming the
+refusal. On Kafka a message sent again this way lands after later messages of its key that went
+out the first time. Every other
 report, size and authorization refusals among them, and no report in time, is counted in `.failed`
 with one `may have landed, not retried` line and never re-sent, and `flush()` stays truthy: a truthy
 `flush()` means every event was acknowledged or counted. A report that arrives after its batch
@@ -1510,7 +1523,7 @@ They tell you different things, and they want different responses:
 | `dropped` | The queue filled — the destination is not keeping up. Delivery continues. It counts **submissions** — one per span close, or per `flush()` made inside a span whose own buffer met the full queue — so the events lost are a multiple of it. The worker's interval sweep and a `flush()`'s sweep of other threads' spans never drop: a full queue leaves those events on their spans, and the close ships them. | Make the destination keep up: scale the sink, or reduce what you log. The worker's batch size, flush interval and queue depth are **not** reachable from the public API, so tuning them is not an option this version offers you. |
 | `failed_batches` | A sink stayed broken through the whole retry budget, or the exit drain declined a batch's retry, or a whole later batch unattempted, because it was predicted to end after `shutdown()`'s deadline. Delivery continues while the process runs; after a decline on the exit drain the process is shutting down and nothing follows. | Fix the destination. |
 | `stopped_reason` | The background thread **died** on that exception type. Nothing further will be delivered, ever. | Restart the process; investigate the named exception. |
-| `sink.dropped` | The sink discarded events **before** attempting delivery — an oversized record, or one the client refused while the rest of its batch was handed off. A batch the client refused **whole** is not counted here: the sink raises, and it is counted where the raise is caught — in `failed_batches` by the worker once its retries are spent, in `orphan_lost` outside a span, or in the fan-out's `sink.failed` when a `MultiSink` sibling delivered. | Read the stderr line: it names the cause. An oversized record means shrink what you log; a refused local produce/publish (Kafka, Pub/Sub) points at the client — a saturated buffer, a bad topic, a credential. |
+| `sink.dropped` | The sink discarded events **before** attempting delivery — an oversized record, or one the client refused while the rest of its batch was handed off. A batch the client refused **whole** is not counted here: the sink raises, and it is counted where the raise is caught — in `failed_batches` by the worker once its retries are spent, in `orphan_lost` outside a span, or in the fan-out's `sink.failed` when a `MultiSink` sibling delivered. | Read the stderr line: it names the cause. An oversized record means shrink what you log; a refused local produce/publish (Kafka, Pub/Sub) points at the client — a bad topic, a credential, a message it cannot serialize (a full client buffer is retried, and counted in `failed` only if it never drains). |
 | `sink.failed` | The sink attempted delivery and could not confirm it — abandoned requests, partially-failed batches, responses it could not adjudicate. | Fix the destination. |
 | `retired` + `submitted_after_shutdown` | `shutdown()` was called and the process **kept logging**. Those events are queued where nothing will drain them — total loss, for as long as the process runs. | Use `flush()`, not `shutdown()`, in a process that logs again. This is the serverless mistake below. |
 | `incomplete_swaps` | A late `configure(sink=...)` could not confirm the previous sink was drained. The swap took effect; that sink was left open and some queued events may have gone to the new one. | Investigate the previous sink — it was hung or failing. Configure the sink before the first log where you can. |
@@ -1599,9 +1612,10 @@ event's `log_id`. It is an upper bound for those resends: a FIFO queue or topic 
 de-duplication interval, or a client that retried inside the call and never landed anything, adds no copy but is
 counted. It does not see every copy, though. A client library's own retries inside a call that
 then returned, an entry a reply names as failed after an earlier attempt inside the same call had
-landed it, the worker resending a whole batch to a sink with no `deliver`, and a `PostgresSink` on
-an autocommit connection resending chunks it had already committed when a later chunk failed can
-each leave a copy that `resent` does not count. An event no later send landed is still counted in
+landed it, and the worker resending a whole batch to a sink with no `deliver` can each leave a copy
+that `resent` does not count. `PostgresSink` and `SQLiteSink` write each batch in one transaction
+whatever mode the connection you hand them is in, autocommit included, so a batch that fails
+partway leaves no rows behind to copy. An event no later send landed is still counted in
 `sink.failed`.
 
 `stopped_reason` is a type name (e.g. `"SystemExit"`), never the exception's message — a sink's
@@ -1959,9 +1973,13 @@ when assembly makes the same substitution, and nothing is counted as lost. The s
 `\u0000` written as text are not a NUL and are left alone.
 
 **`SQLiteSink` and `PostgresSink` store a projected column value their driver cannot bind as its
-JSON text; `ClickHouseSink` does not yet.** One value its typed columns refuse, which only a direct
-`emit` or a `TransformSink` rewriting a top-level key can bring, costs every event in its insert
-chunk, counted in `failed` and announced. The fix is planned after 1.3.1.
+JSON text, and `ClickHouseSink` binds its typed columns the same way.** In a ClickHouse
+`Nullable(String)` column, a value that is not a string is stored as its JSON text; in
+`duration_ms`, a `Nullable(Float64)`, a number is stored as a float and anything else, a numeric
+string included, as `NULL`. Only a direct `emit` or a `TransformSink` rewriting a top-level key can
+bring such a value, the event column keeps it as it was, and nothing is counted. A string that
+cannot be encoded as UTF-8 in a text column costs only its own event, which is dropped, counted and
+announced.
 
 ## Development
 

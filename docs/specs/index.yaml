@@ -743,6 +743,13 @@ specs:
     spec_status: "Completed"
     depends_on: ["SPEC-098", "SPEC-100", "SPEC-108"]
     path: "docs/specs/SPEC-111-caller-facing-prose.md"
+  - id: "SPEC-113"
+    title: "Sink-Side Delivery Fixes from the Section 12 Triage"
+    description: "Closes seven open items in architecture.md §12 where a shipped sink loses, holds, duplicates or miscounts events: a full client queue is resent, a FIFO group waits only behind a message that will be resent, an autocommit database connection writes all-or-nothing, an empty per-record reply is unadjudicated, a RabbitMQ channel that never opened is not a resend, KinesisSink takes a record limit up to 10 MiB, and one bad ClickHouse column value costs only itself."
+    spec_status: "Completed"
+    depends_on: []
+    arc: "section-12-triage"
+    path: "docs/specs/SPEC-113-sink-side-delivery-fixes.md"
 arcs:
   - name: "assembly-decoration-and-echo-residue"
     order: ["SPEC-055"]
@@ -780,6 +787,8 @@ arcs:
     order: ["SPEC-012"]
   - name: "robustness"
     order: ["SPEC-017", "SPEC-018", "SPEC-019", "SPEC-020", "SPEC-021"]
+  - name: "section-12-triage"
+    order: ["SPEC-113"]
   - name: "serverless-usability"
     order: ["SPEC-013"]
   - name: "sink-delivery-correctness"

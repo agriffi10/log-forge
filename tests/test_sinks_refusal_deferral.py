@@ -93,8 +93,13 @@ def _build(name: str, refuse: Refusal) -> tuple[Any, Any]:
 
 
 def _refusal(name: str) -> BaseException:
-    """Each client's own refusal: a full local queue for Kafka, a client fault for Pub/Sub."""
-    return BufferError("local queue full") if name == "kafka" else RuntimeError("no credentials")
+    """Each client's own refusal, never a full queue: a serialization fault, a client fault.
+
+    A full client queue (Kafka's ``BufferError``, Pub/Sub's ``FlowControlLimitError``) is resent
+    in every round since SPEC-113 FR-001, so it no longer reaches the ``DROPPED`` reading these
+    cases hold; ``tests/test_full_client_queue.py`` holds it.
+    """
+    return ValueError("serialization fault") if name == "kafka" else RuntimeError("no credentials")
 
 
 def _refusal_lines(err: str, name: str) -> list[str]:
@@ -172,13 +177,13 @@ def test_a_partial_refusal_commits_one_count_and_one_line(name: str, capsys) -> 
 @pytest.mark.parametrize("name", _SINKS)
 def test_two_refusals_each_name_their_own_exception_type(name: str, capsys) -> None:
     """Each line names its own event's exception type, bound when the refusal was decided."""
-    errors: dict[int, BaseException] = {1: BufferError("full"), 2: RuntimeError("fault")}
+    errors: dict[int, BaseException] = {1: ValueError("serialization"), 2: RuntimeError("fault")}
     sink, _ = _build(name, errors.get)
 
     sink.emit(_three())
 
     lines = _refusal_lines(capsys.readouterr().err, name)
-    assert [line.rsplit(", ", 1)[1] for line in lines] == ["BufferError", "RuntimeError"], lines
+    assert [line.rsplit(", ", 1)[1] for line in lines] == ["ValueError", "RuntimeError"], lines
     assert sink.rejected == 2
 
 

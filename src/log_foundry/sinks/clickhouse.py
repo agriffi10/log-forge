@@ -10,7 +10,7 @@ from log_foundry.sinks import _engine
 from log_foundry.sinks._args import refuse_with_injected
 from log_foundry.sinks._chunk import chunk_list, valid_identifier
 from log_foundry.sinks._classify import TRANSIENT_BUILTINS, driver_classes, is_retryable
-from log_foundry.sinks._encode import encode_round
+from log_foundry.sinks._encode import encode_round, float_column_value, text_column_value
 from log_foundry.sinks._engine import emit_via_deliver, run_context
 from log_foundry.sinks._extras import import_extra
 from log_foundry.sinks._guard import ClosedGuard, GuardMode
@@ -416,6 +416,16 @@ class ClickHouseSink:
     def _row(self, event: dict[str, object]) -> list[object]:
         """Builds one row: the extracted columns, then the whole event as JSON.
 
+        **Each projected value is bound by its column's type** (SPEC-113 FR-007): a
+        ``Nullable(String)`` column through :func:`~log_foundry.sinks._encode.text_column_value`
+        and ``duration_ms``'s ``Nullable(Float64)`` through
+        :func:`~log_foundry.sinks._encode.float_column_value`, read from :data:`_COLUMN_TYPES`.
+        Before, each value went to the client as the event held it, and one the typed column
+        refused failed the chunk's one ``insert``, every event in it counted in ``failed``. The
+        event column is built first, as ``SQLiteSink._row`` builds it, so an event that is not
+        JSON is dropped before any column is read. A repaired column marks nothing: the event
+        column still holds the original value.
+
         Args:
           event: The event to convert.
 
@@ -427,8 +437,17 @@ class ClickHouseSink:
             drop of this one event. Neither source of events produces one: assembly coerces every
             value (``sanitize``), and a ``TransformSink`` checks and coerces what its function
             returns (SPEC-058 FR-001).
+          UnicodeEncodeError: If a ``String`` column's value does not encode as UTF-8, which
+            ``encode_round`` turns into a drop of this one event, counted and announced.
         """
-        return [*(event.get(col) for col in _COLUMNS), json.dumps(event)]
+        text = json.dumps(event)
+        columns = [
+            float_column_value(event.get(col))
+            if _COLUMN_TYPES[col] == "Nullable(Float64)"
+            else text_column_value(event.get(col))
+            for col in _COLUMNS
+        ]
+        return [*columns, text]
 
     def _insert(self, rows: list[list[object]]) -> Called[None]:
         """Inserts one chunk once (SPEC-074 FR-003); the engine resends it in a later round.

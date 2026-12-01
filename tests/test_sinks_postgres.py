@@ -2,15 +2,20 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import sys
 import types
-from typing import Self
+from typing import TYPE_CHECKING, Self
 
 import pytest
 
-from log_foundry.sinks.base import Sink, SinkDeliveryError
+import driver_standins as standins
+from log_foundry.sinks.base import Sink, SinkDeliveryError, SinkLosses
 from log_foundry.sinks.postgres import DEFAULT_CONNECT_TIMEOUT, PostgresSink
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Iterator
 
 
 class FakeCursor:
@@ -301,7 +306,7 @@ class BreakableConnection(FakeConnection):
 
     def kill(self, error: Exception | None = None) -> None:
         self.broken = True
-        self._fail_times = -1   # every later insert fails, as a dead handle's does
+        self._fail_times = -1  # every later insert fails, as a dead handle's does
         if error is not None:
             self.error = error
 
@@ -324,7 +329,7 @@ def test_a_broken_owned_connection_is_reopened_on_the_next_attempt(monkeypatch) 
     sink = PostgresSink("logs", dsn="postgresql://x", max_retries=0)
 
     first.kill()
-    sink.emit([{"a": 1}])          # max_retries=0: one attempt, and it must still recover
+    sink.emit([{"a": 1}])  # max_retries=0: one attempt, and it must still recover
 
     assert sink._conn is second, "a broken owned connection must be replaced"
     assert second.executemany_calls, "the batch must land on the new connection"
@@ -394,7 +399,7 @@ def test_close_does_not_raise_when_the_connection_is_already_broken(monkeypatch)
         raise RuntimeError("the server closed this session")
 
     conn.commit = explode
-    sink.close()                   # must not raise out of a release path
+    sink.close()  # must not raise out of a release path
 
     assert conn.closed is True, "the connection is still released"
 
@@ -487,7 +492,7 @@ def test_the_borrowed_clause_appears_only_when_the_connection_is_broken(
     # question. Reverting the condition survived the whole suite before this test existed.
     monkeypatch.delitem(sys.modules, "psycopg", raising=False)
 
-    ordinary = FakeConnection(fail_times=-1)          # fails, but the connection is fine
+    ordinary = FakeConnection(fail_times=-1)  # fails, but the connection is fine
     with pytest.raises(SinkDeliveryError):
         PostgresSink("logs", connection=ordinary, max_retries=0).emit([{"a": 1}])
     assert "may not reopen it" not in capsys.readouterr().err
@@ -505,7 +510,9 @@ def test_the_borrowed_clause_appears_only_when_the_connection_is_broken(
 @pytest.mark.parametrize("bad", [0, -1, -5])
 def test_a_non_positive_chunk_size_is_refused(bad: int) -> None:
     """`0` spent the full retry budget and its backoffs on every batch, failing the same way."""
-    with pytest.raises(ValueError, match="PostgresSink chunk_size must be a positive integer") as info:
+    with pytest.raises(
+        ValueError, match="PostgresSink chunk_size must be a positive integer"
+    ) as info:
         PostgresSink("logs", connection=FakeConnection(), chunk_size=bad)
     assert repr(bad) in str(info.value)
 
@@ -580,7 +587,7 @@ def test_a_refused_reconnect_is_one_connect_counted_once(monkeypatch, capsys, te
     err = capsys.readouterr().err
     [line] = [line for line in err.splitlines() if "lost 1 event(s)" in line]
     assert "PostgresSink, 1 attempt(s), OperationalError" in line
-    for fragment in ("password", "nobody", "nope", "postgres\"", "FATAL"):
+    for fragment in ("password", "nobody", "nope", 'postgres"', "FATAL"):
         assert fragment not in err, f"the message text reached stderr: {fragment}"
 
 
@@ -603,7 +610,9 @@ def test_a_transient_or_unrecognised_reconnect_is_retried(monkeypatch, text) -> 
     assert sink.failed == 1
 
 
-def test_a_failed_reconnect_is_announced_as_pending_naming_the_type_only(monkeypatch, capsys) -> None:
+def test_a_failed_reconnect_is_announced_as_pending_naming_the_type_only(
+    monkeypatch, capsys
+) -> None:
     """SPEC-070 FR-002, invariant 11: the connect failure is re-raised into the attempt, so its
     line must not say "absorbed"; it is not a loss yet either, so it carries no ``lost`` prefix.
     """
@@ -620,7 +629,9 @@ def test_a_failed_reconnect_is_announced_as_pending_naming_the_type_only(monkeyp
     assert not any("absorbed" in line and "reconnect" in line for line in lines), lines
 
 
-def test_a_reconnect_that_succeeds_on_retry_writes_only_the_pending_line(monkeypatch, capsys) -> None:
+def test_a_reconnect_that_succeeds_on_retry_writes_only_the_pending_line(
+    monkeypatch, capsys
+) -> None:
     """Invariant 11: the pending line promises a ``lost`` line only if the batch is given up, so
     a retry that succeeds writes the pending line and nothing that claims more."""
     sink, connects = _reconnecting(monkeypatch, "connection failed: Connection refused")
@@ -645,3 +656,174 @@ def test_a_reconnect_that_succeeds_on_retry_writes_only_the_pending_line(monkeyp
         "and a lost line follows only if the batch is given up"
     )
     assert capsys.readouterr().err.splitlines() == [expected]
+
+
+# --- SPEC-113 FR-003: an autocommit connection writes a round all-or-nothing --------------------
+
+
+class _Server:
+    """What the database holds, and the one failure the second statement raises."""
+
+    def __init__(self, fault: BaseException | None) -> None:
+        self.rows: list[tuple[object, ...]] = []
+        self.statements = 0
+        self.fault = fault
+
+
+class _TxnCursor:
+    def __init__(self, conn: _TxnConn) -> None:
+        self.conn = conn
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(self, *exc: object) -> bool:
+        return False
+
+    def execute(self, sql: str, params: object = None) -> None:
+        pass
+
+    def executemany(self, sql: str, rows: list[tuple[object, ...]]) -> None:
+        conn, server = self.conn, self.conn.server
+        if conn.broken:
+            raise conn.errors.OperationalError("the connection is closed")
+        server.statements += 1
+        if server.statements == 2 and server.fault is not None:
+            fault, server.fault = server.fault, None
+            if _breaks(fault):
+                conn.broken = conn.closed = True
+            raise fault
+        if conn.autocommit and not conn.in_block:
+            server.rows.extend(tuple(r) for r in rows)
+        else:
+            conn.pending.extend(tuple(r) for r in rows)
+
+
+class _TxnConn:
+    """A psycopg-shaped connection whose rows reach the server only at ``COMMIT``.
+
+    Under ``autocommit`` a statement outside a ``transaction()`` block is durable at once, as
+    psycopg's is; inside one it waits for the block's clean exit. A connection a failure broke
+    raises from ``rollback()``, and its block's exit does nothing, as psycopg's
+    ``Transaction.__exit__`` does while the connection's status is not ``OK``.
+    """
+
+    def __init__(self, server: _Server, errors: types.ModuleType, *, autocommit: bool) -> None:
+        self.server = server
+        self.errors = errors
+        self.autocommit = autocommit
+        self.pending: list[tuple[object, ...]] = []
+        self.in_block = False
+        self.broken = False
+        self.closed = False
+        self.commits = 0
+        self.transactions = 0
+
+    def cursor(self) -> _TxnCursor:
+        return _TxnCursor(self)
+
+    def commit(self) -> None:
+        if self.broken:
+            raise self.errors.OperationalError("the connection is lost")
+        self.commits += 1
+        self.server.rows.extend(self.pending)
+        self.pending = []
+
+    def rollback(self) -> None:
+        if self.broken:
+            raise self.errors.OperationalError("the connection is lost")
+        self.pending = []
+
+    @contextlib.contextmanager
+    def transaction(self) -> Iterator[None]:
+        self.transactions += 1
+        self.in_block = True
+        try:
+            yield
+        except BaseException:
+            self.in_block = False
+            if not self.broken:
+                self.pending = []
+            raise
+        self.in_block = False
+        self.server.rows.extend(self.pending)
+        self.pending = []
+
+    def close(self) -> None:
+        self.closed = True
+
+
+def _breaks(fault: BaseException) -> bool:
+    """Whether a failure loses the connection: a builtin ``ConnectionError``, or class ``57``."""
+    state = str(getattr(fault, "sqlstate", "") or "")
+    return type(fault) is ConnectionError or state.startswith("57")
+
+
+_FAILURES: dict[str, tuple[Callable[[types.ModuleType], BaseException], int]] = {
+    "ConnectionError": (lambda e: ConnectionError("server closed the connection"), 25),
+    "SerializationFailure": (lambda e: e.OperationalError("serialize", sqlstate="40001"), 25),
+    "TooManyConnections": (lambda e: e.OperationalError("too many", sqlstate="53300"), 25),
+    "AdminShutdown": (lambda e: e.OperationalError("terminating", sqlstate="57P01"), 25),
+    "CheckViolation": (lambda e: e.IntegrityError("check", sqlstate="23514"), 0),
+    "RuntimeError": (lambda e: RuntimeError("driver fault"), 0),
+}
+"""SPEC-113 FR-003's six failures of chunk 2 of 3, and the rows a non-autocommit round leaves."""
+
+
+def _round_with(
+    monkeypatch: pytest.MonkeyPatch, failure: str, *, autocommit: bool
+) -> tuple[list[tuple[object, ...]], SinkLosses | None, list[_TxnConn], bool]:
+    """25 events, ``chunk_size=10``, chunk 2 raising once, on an owned connection.
+
+    Returns:
+      The server's rows, ``losses()``, every connection the sink opened, and whether the failure
+      broke its connection.
+    """
+    errors = standins.install(monkeypatch, standins.PSYCOPG)
+    make, _ = _FAILURES[failure]
+    fault = make(errors)
+    server = _Server(fault)
+    opened: list[_TxnConn] = []
+
+    def connect(dsn: str, **kwargs: object) -> _TxnConn:
+        conn = _TxnConn(server, errors, autocommit=autocommit)
+        opened.append(conn)
+        return conn
+
+    monkeypatch.setitem(sys.modules, "psycopg", types.SimpleNamespace(connect=connect))
+    sink = PostgresSink("logs", dsn="postgresql://x", chunk_size=10, max_retries=3)
+    with contextlib.suppress(SinkDeliveryError):
+        sink.emit([{"n": i, "function": "f"} for i in range(25)])
+    return server.rows, sink.losses(), opened, _breaks(fault)
+
+
+@pytest.mark.parametrize("failure", sorted(_FAILURES))
+def test_an_autocommit_connection_ends_as_a_transaction_does(
+    failure: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """SPEC-113 FR-003 AC1 and AC2 (Q7): the same failure leaves the same rows, counts and lines.
+
+    The non-autocommit connection ends as before SPEC-113: 25 rows after a retried failure, 0
+    rows and the batch in ``failed`` after a final one, ``commit()`` called and ``transaction()``
+    never. An autocommit connection now equals it. Before, it wrote chunk 1 at once and again on
+    the resend: 35 rows after a retried failure, 10 after a final one.
+    """
+    capsys.readouterr()
+    plain_rows, plain_losses, plain, broke = _round_with(monkeypatch, failure, autocommit=False)
+    plain_err = capsys.readouterr().err.splitlines()
+    auto_rows, auto_losses, auto, _ = _round_with(monkeypatch, failure, autocommit=True)
+    auto_err = capsys.readouterr().err.splitlines()
+
+    _, landed = _FAILURES[failure]
+    assert len(plain_rows) == landed and len(set(plain_rows)) == landed
+    if landed == 0:
+        assert plain_losses == SinkLosses(dropped=0, failed=25)
+    assert sum(c.commits for c in plain) == (1 if landed else 0)
+    assert sum(c.transactions for c in plain) == 0
+    assert sum(c.commits for c in auto) == 0 and sum(c.transactions for c in auto) >= 1
+    assert sorted(auto_rows) == sorted(plain_rows)
+    assert auto_losses == plain_losses
+    assert auto_err == plain_err
+    if broke:
+        rollback = "absorbed a failure while PostgresSink.rollback (OperationalError)"
+        assert any(rollback in line for line in auto_err), "announced on both paths"

@@ -455,6 +455,65 @@ def test_a_forwarded_deliver_takes_last_from_the_outer_runs_budget(kind: str) ->
     assert delivery is not None and not delivery.failed
 
 
+def _final_first_entry(kind: str, case: str) -> Reply:
+    """Call 1's entry 0 answered as a sender fault, or call 1's whole reply unreadable."""
+
+    def reply(entries: list[dict[str, Any]], call: int) -> Any:
+        if call != 1:
+            return {"Failed": []}
+        if case == "unreadable":
+            return {"Failed": "not a list"}
+        return {"Failed": [{"Id": entries[0]["Id"], "SenderFault": True, "Code": "Bad"}]}
+
+    return reply
+
+
+_FINAL = {"sender-fault": 1, "unreadable": 10}
+"""SPEC-113 FR-002: each final first-call answer and how many entries it costs."""
+
+
+@pytest.mark.parametrize("case", sorted(_FINAL))
+@pytest.mark.parametrize("kind", QUEUES)
+def test_a_final_fate_holds_no_fifo_group_in_a_declined_run(
+    kind: str, case: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """SPEC-113 FR-002 AC1 and AC2 (Q8): a sender fault or an unread reply is never resent.
+
+    Twelve events of one group are two calls, 0-9 and 10-11. Entry 0 refused as the sender's
+    fault, or a first reply nobody can read, decides the first call's fate for good, so the
+    second call goes out in the same round and only the final entries are counted. Before, the
+    group was blocked behind them: the decline ended the run with 10 and 11 held, counted in
+    ``failed`` with the ``held behind`` line.
+    """
+    sink, client = _fifo(kind, _final_first_entry(kind, case), max_retries=3)
+    seen = _rounds(kind, client, sink)
+    _engine.run_delivery(
+        sink, _grouped("A" * 12), worker_retries=0, stop=None, decline=lambda _longest: True
+    )
+    assert _order(client) == [list(range(10)), [10, 11]]
+    assert {number for number, _ in seen} == {1}, "both calls in round one"
+    assert sink.losses() == SinkLosses(dropped=0, failed=_FINAL[case])
+    assert not [line for line in lost(capsys.readouterr().err) if "held behind" in line]
+
+
+@pytest.mark.parametrize("case", sorted(_FINAL))
+@pytest.mark.parametrize("kind", QUEUES)
+def test_a_final_fate_costs_no_second_round_and_no_backoff(
+    kind: str, case: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """SPEC-113 FR-002 AC3: with no decline, the run is one round of two calls and no wait."""
+    waits: list[float] = []
+    monkeypatch.setattr(
+        "log_foundry.sinks._retry.wait", lambda delay, _stop=None: waits.append(delay)
+    )
+    sink, client = _fifo(kind, _final_first_entry(kind, case), max_retries=3)
+    seen = _rounds(kind, client, sink)
+    delivery = _engine.run_delivery(sink, _grouped("A" * 12), worker_retries=0, stop=None)
+    assert delivery is not None and delivery.attempts == 1
+    assert len(client.calls) == 2 and {number for number, _ in seen} == {1}
+    assert waits == [], "the engine waited a backoff for a group nothing was holding"
+
+
 # --- Kinesis and Firehose: an unreadable reply ------------------------------------------------
 
 

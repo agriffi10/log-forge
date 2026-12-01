@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING
 import psycopg
 import pytest
 
+import column_corpus
 from log_foundry.sinks.base import SinkDeliveryError
 from log_foundry.sinks.postgres import PostgresSink
 
@@ -260,3 +261,65 @@ def test_a_permanent_refusal_is_one_attempt_against_a_real_server(
     with psycopg.connect(dsn(endpoint)) as conn, conn.cursor() as cur:
         cur.execute(f"SELECT count(*) FROM {table}")
         assert cur.fetchone()[0] == 1
+
+
+@pytest.mark.parametrize("autocommit", [False, True], ids=["transaction", "autocommit"])
+def test_a_check_refusing_chunk_two_writes_nothing_on_either_connection(
+    services_are_up: dict[str, Endpoint], table: str, autocommit: bool
+) -> None:
+    """SPEC-113 FR-003 AC4 (Q7): an autocommit connection ends as a transaction's does.
+
+    The table's ``CHECK`` refuses event 15, in chunk 2 of 3 at ``chunk_size=10``: a final error.
+    A non-autocommit connection rolls the round back, 0 rows. Before SPEC-113 an autocommit one
+    kept chunk 1, 10 rows, with the same ``failed``; now the round runs inside one
+    ``transaction()`` block and leaves 0 rows too.
+    """
+    endpoint = services_are_up["postgres"]
+    with psycopg.connect(dsn(endpoint)) as conn, conn.cursor() as cur:
+        cur.execute(
+            f"CREATE TABLE {table} (id BIGSERIAL PRIMARY KEY, timestamp TEXT, level TEXT, "
+            "trace_id TEXT, span_id TEXT, function TEXT CHECK (function <> 'refused'), "
+            "service TEXT, event JSONB NOT NULL)"
+        )
+        conn.commit()
+    borrowed = psycopg.connect(dsn(endpoint), autocommit=autocommit)
+    try:
+        sink = PostgresSink(table, connection=borrowed, chunk_size=10, max_retries=1)
+        batch = [{**event(n), "function": "refused" if n == 15 else "handler"} for n in range(25)]
+        with pytest.raises(SinkDeliveryError):
+            sink.emit(batch)
+        assert sink.losses().failed == 25
+        assert borrowed.autocommit is autocommit
+    finally:
+        borrowed.close()
+    with psycopg.connect(dsn(endpoint)) as conn, conn.cursor() as cur:
+        cur.execute(f"SELECT count(*) FROM {table}")
+        assert cur.fetchone()[0] == 0
+
+
+@pytest.mark.parametrize(("kind", "column"), column_corpus.cases("postgres"))
+def test_postgres_corpus(
+    kind: str,
+    column: str,
+    services_are_up: dict[str, Endpoint],
+    table: str,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """SPEC-113 FR-007 AC4 on ``PostgresSink``: each kind lands or drops alone, as the table says.
+
+    The corpus asks no change of this sink; it holds the outcomes the spec review measured, NaN
+    and the two surrogate kinds dropped alone, everything else landed.
+    """
+    endpoint = services_are_up["postgres"]
+    sink = PostgresSink(table, dsn=dsn(endpoint), create_table=True, max_retries=0)
+    capsys.readouterr()
+    sink.emit(column_corpus.chunk(kind, column))
+    losses = sink.losses()
+    sink.close()
+    dropped, failed = (0, 0) if losses is None else (losses.dropped, losses.failed)
+    lost = [line for line in capsys.readouterr().err.splitlines() if "lost" in line]
+    with psycopg.connect(dsn(endpoint)) as conn, conn.cursor() as cur:
+        cur.execute(f"SELECT event FROM {table}")
+        ns = column_corpus.landed_ns(row[0] for row in cur.fetchall())
+    faults = column_corpus.verdict_faults("postgres", kind, column, ns, dropped, failed, lost)
+    assert faults == []

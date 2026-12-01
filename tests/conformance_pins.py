@@ -85,7 +85,6 @@ def _each(sinks: Iterable[str], *faults: str) -> tuple[str, ...]:
 
 
 _LANDED_THEN_LOST = "An event a send may have landed is counted as lost when no later send lands it"
-_FINDING_15 = "An injected autocommit connection breaks the database sinks' all-or-nothing write"
 
 PINS: tuple[Pin, ...] = (
     Pin(
@@ -103,21 +102,13 @@ PINS: tuple[Pin, ...] = (
         verdict=("lost-but-held",),
         item="A timed-out JetStream publish is not retried, and cannot safely be",
     ),
-    Pin(
-        name="autocommit-postgres",
-        rows=("PostgresSink[autocommit]-autocommit",),
-        verdict=("duplicate",),
-        item=_FINDING_15,
-    ),
-    Pin(
-        name="autocommit-sqlite",
-        rows=("SQLiteSink[autocommit]-autocommit",),
-        verdict=("duplicate", "lost-but-held"),
-        item=_FINDING_15,
-    ),
 )
-"""The four pins after SPEC-095 FR-004, SPEC-093 FR-005 and SPEC-094 FR-003: 6 rows over three
-open items.
+"""The two pins after SPEC-113 FR-003: 4 rows over two open items.
+
+SPEC-113 FR-003 removed `autocommit-postgres` and `autocommit-sqlite`, whose two rows read green
+once both database sinks write a round all-or-nothing on an autocommit connection (Andrew's
+ruling Q7). Before it, SPEC-095 FR-004, SPEC-093 FR-005 and SPEC-094 FR-003 had left four pins
+over 6 rows and three open items.
 
 SPEC-092 FR-004 set twelve pins over 74 rows. SPEC-095 removed `reply-resent`, whose 50 rows read
 green once a counted resend may leave a second copy, and moved `MongoDBSink`'s two
@@ -128,7 +119,10 @@ removed five pins and SPEC-094 FR-003 two, every row in them green.
 DEPARTURES: tuple[Departure, ...] = (
     Departure(
         name="sqlite-failed-before-raise",
-        rows=_each(("SQLiteSink",), "refused-once", "taken-then-raised"),
+        rows=(
+            *_each(("SQLiteSink",), "refused-once", "taken-then-raised"),
+            "SQLiteSink[autocommit]-autocommit",
+        ),
         verdict=("lost-but-held",),
         record=(
             "docs/invariants.md",
@@ -287,7 +281,12 @@ DEPARTURES: tuple[Departure, ...] = (
     ),
 )
 """The fourteen departures: SPEC-092 FR-004's seven over 12 rows, SPEC-095 FR-004's five over 19,
-and SPEC-093 FR-005's two over 3.
+and SPEC-093 FR-005's two over 3, with one row SPEC-113 FR-003 added.
+
+SPEC-113 FR-003 moved `SQLiteSink[autocommit]-autocommit` from the `autocommit-sqlite` pin into
+`sqlite-failed-before-raise`: once the autocommit connection writes a batch all-or-nothing its
+`duplicate` is gone, and what is left is the `lost-but-held` every `SQLiteSink` row with a raising
+driver reads, the batch counted in `failed` before the raise and landed by the worker's retry.
 
 SPEC-095's five each hold a sink whose every failed call is counted as one that may have landed,
 so a resend after a refusal it could have known is counted too: the upper bound its record states.

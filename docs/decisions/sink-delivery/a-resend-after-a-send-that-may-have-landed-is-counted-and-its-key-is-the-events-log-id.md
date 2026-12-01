@@ -44,8 +44,8 @@ left as they are, because removing them would change delivery, not reporting.
 | `SQSSink`, `SNSSink`, `KinesisSink`, via `settle_keyed` and `settle_positional` | every retried raise: botocore retries inside the call | every entry a reply names |
 | `FirehoseSink`, via `settle_positional` | every retried raise, and every record carrying an `ErrorCode` | none |
 | `SocketTransport`, TCP | the frame whose `sendall` raised, unless `may_have_landed` clears the exception | a frame whose connection could not be opened, and a `sendall` refused with `ConnectionRefusedError`; UDP never |
-| `RabbitMQSink` | a publish raising `StreamLostError`, `ConnectionClosedByBroker`, `AMQPHeartbeatTimeout` or `ConnectionBlockedTimeout`, or an exception outside pika's `AMQPError` that `may_have_landed` does not clear | any other pika error, such as a channel or connection it could not open |
-| `PostgresSink` | a raise from `commit()` whose SQLSTATE is in class `08`, `57` or `XX`, or absent, and the same from any statement on an `autocommit` connection | a raise before `commit()` in a transaction, and any other SQLSTATE |
+| `RabbitMQSink` | a `basic_publish` raising `StreamLostError`, `ConnectionClosedByBroker`, `AMQPHeartbeatTimeout` or `ConnectionBlockedTimeout`, or an exception outside pika's `AMQPError` that `may_have_landed` does not clear | every raise while getting the channel — connecting, `connection.channel()` or `confirm_delivery()` — whatever its class, since nothing was published (SPEC-113 FR-005); any other pika error from the publish |
+| `PostgresSink` | a raise at the commit stage whose SQLSTATE is in class `08`, `57` or `XX`, or absent: from `commit()`, or, on an `autocommit` connection, from the exit of the round's one `transaction()` block, which is its `COMMIT` (SPEC-113 FR-003) | a raise from a statement, which the transaction rolls back, on either kind of connection, and any other SQLSTATE |
 | `AzureEventHubsSink` | every retried raise: the producer retries inside the call | none |
 | `ClickHouseSink`, `RedisStreamsSink`, `RedisListSink` | every retried raise: each client retries inside the call | none |
 
@@ -126,6 +126,11 @@ countable; do NOT count a resend a sink can show never left; do NOT write the re
 `_diag.resent`.
 
 ## History
+
+### 2026-11-30
+
+- **Refined** by SPEC-113 FR-003, on Andrew's ruling Q7: an autocommit `PostgresSink` connection runs a round inside one `transaction()` block, so a statement's raise is rolled back and no longer marked, and only the block's exit, its `COMMIT`, is read as the commit stage; the row no longer marks "any statement on an `autocommit` connection". The resend that used to write a committed chunk a second time, uncounted for classes `40` and `53`, is gone.
+- **Refined** by SPEC-113 FR-005: a raise while `RabbitMQSink` gets its channel is never marked, whatever its class, where a `StreamLostError` there was marked by the publish's class predicate and its resend counted in `resent` although nothing was published. Its row moves that case to *Not marked*. The fence is unchanged.
 
 ### 2026-11-24
 

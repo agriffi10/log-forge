@@ -1,7 +1,7 @@
 ---
 type: Decision
 title: "A 2xx _bulk response with no readable verdict is counted, never retried"
-description: "an unreadable, undecodable or non-object 2xx `_bulk` body settles its chunk: no raise, no retry, but `sent` goes to `dropped_unadjudicated` with a may-have-landed line. An object with `errors` absent or false beside `items` still reads as success, unverified; one with neither key is counted (SPEC-093)."
+description: "an unreadable, undecodable or non-object 2xx `_bulk` body settles its chunk: no raise, no retry, but `sent` goes to `dropped_unadjudicated` with a may-have-landed line. An object with `errors` absent or false beside a non-empty `items` still reads as success, unverified; one with neither key, or with an empty `items` for a chunk that sent events, is counted (SPEC-093, SPEC-113)."
 ---
 
 **A 2xx `_bulk` response with no readable verdict is counted, never retried** — when
@@ -33,11 +33,14 @@ adjudicated any item, so `_outcomes` gives it up through `HTTPSink._unadjudicate
 undecodable body takes: `{}` and an error document such as `{"error": {...}, "status": 500}` go to
 `dropped_unadjudicated` with a may-have-landed line, never resent. This applies decision A's principle,
 that a reply which names no verdict is never counted as delivered (*A batch reply that names no event
-adjudicates none of it*), and was decided in session. ~~It is read as success, unverified, and the sink
+adjudicates none of it*), and was decided in session. **So is an object whose `items` is a list with
+no entries**, for a chunk that sent events, whatever `errors` says beside it (SPEC-113 FR-004,
+Andrew's ruling Q14): it names none of the events, so `_outcomes` sends it to `_unadjudicated`
+before the `errors` test. ~~It is read as success, unverified, and the sink
 does not check that it is `_bulk`-shaped, so `{"error": {...}, "status": 500}` and an `items` array of
 errors with no `errors` flag both count nothing.~~
 
-**Not decided here: an object with `errors` absent or false beside `items`.** It still reads as
+**Not decided here: an object with `errors` absent or false beside a non-empty `items`.** It still reads as
 success, unverified, and so does `{"errors": false}`, so an `items` array of errors with no `errors`
 flag counts nothing. Routing an absent key to unadjudicated would charge every success from an
 endpoint that omits it, which Astra's OpenSearch-compatible `_bulk` appears to do by its source. It
@@ -54,6 +57,13 @@ into the other sink.
 > difference left is row 4 of *The sinks keep four declared exceptions to their shared rules*.
 
 ## History
+
+### 2026-11-30
+
+- **Refined** by SPEC-113 FR-004, on Andrew's ruling Q14: a `2xx` object whose `items` is empty,
+  for a chunk that sent events, is counted on `dropped_unadjudicated` and never resent, whatever
+  `errors` says, where `{"items": []}` and `{"errors": false, "items": []}` read as success. The
+  fence and the undecided case now name a non-empty `items`.
 
 ### 2026-11-20
 
