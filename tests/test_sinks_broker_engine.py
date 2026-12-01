@@ -317,7 +317,14 @@ class NATS:
         if not answered:
             raise TimeoutError("no PONG")
 
-    async def publish(self, subject: str, payload: bytes, *, timeout: float | None = None) -> None:  # noqa: ASYNC109
+    async def publish(
+        self,
+        subject: str,
+        payload: bytes,
+        *,
+        timeout: float | None = None,  # noqa: ASYNC109
+        headers: dict[str, str] | None = None,
+    ) -> None:
         step = self.steps.pop(0) if self.steps else "ok"
         if step == "raise":
             raise RuntimeError("no responders")

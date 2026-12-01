@@ -227,6 +227,7 @@ class _JetStream:
         payload: bytes,
         *,
         timeout: float | None = None,  # noqa: ASYNC109
+        headers: dict[str, str] | None = None,
     ) -> None:
         """Takes the ack, then counts it."""
         if self.client.clock is not None:

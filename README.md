@@ -700,9 +700,10 @@ A few conventions hold across every sink below:
   HTTP family, reports its run failed), so the worker's bounded retry engages for whatever can
   still land and `health().failed_batches` records the loss. A resend can duplicate an event only
   when the sink cannot tell whether an earlier send landed it — a reply lost to a timeout or a
-  dropped connection, which a destination may have stored — and the shipped sinks, `NATSSink`
-  excepted, count each such resend their delivery engine makes in `health().sink.resent`, as an
-  upper bound, and say so once per batch on stderr (`log-foundry: resent <n> event(s) a lost
+  dropped connection, which a destination may have stored — and the shipped sinks, a core-mode
+  `NATSSink` excepted, count each such resend their delivery engine makes in
+  `health().sink.resent`, as an upper bound, and say so once per batch on stderr
+  (`log-foundry: resent <n> event(s) a lost
   reply may have landed; they may be duplicated; <Sink>`). Some copies go uncounted; the
   `health()` section below says which. Four
   cases are excepted, each because a retry would be wrong rather than merely futile: an oversized
@@ -1167,8 +1168,9 @@ finish sending them rather than ending its sending thread, and the wait counts n
 > The exit drain no longer hands its backlog over as one batch: it sends it in batches of at most
 > 1,000 events (see *When the worker flushes*), each still bounded by one `publish_timeout`.
 
-`NATSSink` now bounds a whole `emit` with one `publish_timeout` (10 s by default), giving each
-JetStream publish the lesser of the driver's ack timeout and the budget remaining; ~~a core publish
+`NATSSink` bounds each delivery round with one `publish_timeout` (10 s by default; a direct
+`emit` makes up to two rounds, below), giving each JetStream publish the lesser of the driver's
+ack timeout and the budget remaining; ~~a core publish
 takes no timeout and is bounded between events~~ — **superseded by SPEC-061**, below. Its connect,
 reconnect and drain timeouts are reachable from the constructor — at the driver's defaults,
 construction against an unreachable server blocks for a measured 120.17 s. ~~It refuses a batch
@@ -1190,13 +1192,46 @@ outright while its client reports itself disconnected, so a sustained outage mov
 > flag as its only guard and is never probed, because the sink cannot drive a loop it did not
 > connect on. In a forked child the sink refuses rather than reconnects.
 
+**JetStream publishes carry `Nats-Msg-Id`, and a publish that may have landed is resent.** In
+JetStream mode each publish carries the `Nats-Msg-Id` header `<subject>:<log_id>`, the sink's
+subject and the event's `log_id`, so the server discards a second copy it already stored within
+its stream's `duplicate_window` (120 s by default), while two sinks sending the same event to two
+subjects of one stream each keep theirs. Two sinks sending the same event to the same subject of
+one stream share a key, so the stream keeps only the copy that arrives first, whatever the two
+bodies are, and both sinks report no loss; 1.3.1 sent no header and kept both. Give each sink its
+own subject. A publish whose ack wait expired, or that the driver never returned from before the
+budget ran out, may have been stored, so it is resent by the batch's later rounds rather than
+lost, and each resend is counted in `health().sink.resent` and announced. The sink cannot see
+your stream's window, so with a short window or a very long `publish_timeout` a resend can still
+store a second copy; that is why it is counted. A batch whose only publish never returned, while
+the server stays stalled, is now a failed batch: `emit` raises and `flush()` returns falsy. An
+injected `client=` must accept the driver's `headers=` argument on its JetStream `publish`, as
+every `nats-py` client does; one that refuses it fails every such publish, counted and named on
+stderr. A core publish carries no header, since core NATS de-duplicates nothing.
+
+A call that meets a stall a little longer than one budget waits rather than failing: a later round
+waits for a publish the sink abandoned less than one `publish_timeout` ago, and on a client the sink
+connected itself, for a PING it left unanswered less than one `publish_timeout` ago; only a call
+made after that window is refused at once. A round left with less than a quarter of its
+`publish_timeout` after such a wait refuses rather than publishing, and the next round resends the
+batch with a full budget. A direct `emit` — which `MultiSink`, a wrapper's `emit` and a sink built
+by `configure(sink_factory=)` make — runs one further round, with no wait, when its first round
+published something and left events to resend, so it can take up to two `publish_timeout`s. The
+worker's delivery of a `NATSSink` it holds directly, or under `FilteringSink` or `TransformSink`, is
+unchanged; one built by `configure(sink_factory=)` is reached through `emit`, so it gets the further
+round there too. Under a backlog the worker also keeps each batch to half of what the sink delivered
+in one `publish_timeout` at its last measured rate, so a small `publish_timeout` does not cut a
+large batch's tail. That holds for a `NATSSink` the worker holds directly or under `FilteringSink`
+or `TransformSink`; one under `MultiSink`, or built by `configure(sink_factory=)`, is not capped, so
+keep its `publish_timeout` above `flush_interval` there.
+
 | Sink | Import from | Extra | Configure |
 |---|---|---|---|
 | `KafkaSink` | `log_foundry.sinks.kafka` | `kafka` | `KafkaSink(topic, *, flush_timeout=10.0, bootstrap_servers="…", key_field="trace_id", producer_config=None)` — `producer_config` is merged **beneath** the sink's own keys, so it reaches `message.timeout.ms` and friends without displacing `bootstrap.servers`; passing it with `producer=` is a `ValueError`. Each batch waits up to `flush_timeout` for its messages' delivery reports, as above |
 | `RedisStreamsSink` | `log_foundry.sinks.redis` | `redis` | `RedisStreamsSink(stream, *, url=None, maxlen=None)` — `XADD`. `maxlen` caps the stream (`approximate=True`); trimming happens **at Redis**, after delivery, so it is invisible to `health()` — which is why the default is unbounded |
 | `RedisListSink` | `log_foundry.sinks.redis` | `redis` | `RedisListSink(key, *, url=None, maxlen=None)` — `RPUSH` + `LTRIM` to the newest `maxlen`; same destination-side trimming caveat |
 | `RabbitMQSink` | `log_foundry.sinks.rabbitmq` | `amqp` | `RabbitMQSink(*, exchange, routing_key, url=None, blocked_connection_timeout=None, socket_timeout=None, stack_timeout=None, confirm=False)` — persistent messages; `confirm=True` asks the broker to confirm each publish, at a round trip per message, as above, and a value that is not a `bool` is a `TypeError`; `pika` leaves `blocked_connection_timeout` unset, so a broker under a memory or disk alarm blocks every publish indefinitely — the sink applies `DEFAULT_BLOCKED_CONNECTION_TIMEOUT` (30 s) unless the URL's query names one, and an explicit keyword overrides the URL. **Read from `pika` 1.4.4 and not executed against a broker** — verify it against yours |
-| `NATSSink` | `log_foundry.sinks.nats` | `nats` | `NATSSink(subject, *, jetstream=False, servers=None, publish_timeout=10.0, connect_timeout=None, max_reconnect_attempts=None, reconnect_time_wait=None, drain_timeout=None)` — a non-positive `max_reconnect_attempts` is a `ValueError` at construction, since `nats-py` retires a server from its pool only under `max_reconnect_attempts > 0` and a non-positive value therefore never returns; `publish_timeout` bounds one whole `emit` and applies to an injected `client=` too; the four `None` timeouts are forwarded to `nats.connect` only when set, and passing one with `client=` is a `ValueError` |
+| `NATSSink` | `log_foundry.sinks.nats` | `nats` | `NATSSink(subject, *, jetstream=False, servers=None, publish_timeout=10.0, connect_timeout=None, max_reconnect_attempts=None, reconnect_time_wait=None, drain_timeout=None)` — a non-positive `max_reconnect_attempts` is a `ValueError` at construction, since `nats-py` retires a server from its pool only under `max_reconnect_attempts > 0` and a non-positive value therefore never returns; `publish_timeout` bounds each delivery round (a direct `emit` makes up to two) and applies to an injected `client=` too; the four `None` timeouts are forwarded to `nats.connect` only when set, and passing one with `client=` is a `ValueError` |
 | `GooglePubSubSink` | `log_foundry.sinks.pubsub` | `gcp-pubsub` | `GooglePubSubSink(topic, *, client=None, max_pending=None, overflow_timeout=30.0)` — each batch waits up to `overflow_timeout` for its publish futures, and `close()` up to `overflow_timeout` for those still in flight, as above; `max_pending` is still accepted and checked, and has no effect |
 | `AzureEventHubsSink` | `log_foundry.sinks.eventhubs` | `azure-eventhubs` | `AzureEventHubsSink(*, connection_str="…", eventhub=None)` |
 
@@ -1696,7 +1731,9 @@ the drain went, so a slow one holds `flush()` past its timeout. A `NATSSink`'s t
 `publish_timeout` of its own, 10 s by default, plus up to one more when it waits for the sink's
 lock behind a delivery round; while a publish the sink abandoned less than one
 `publish_timeout` ago is still pending, it spends its own share waiting for that publish rather
-than being refused at once. Where the caller has a hard deadline, as a serverless handler does,
+than being refused at once, and if the publish finishes with less than a quarter of the budget
+left it raises rather than flushing with what remains. Where the caller has a hard deadline, as
+a serverless handler does,
 keep `publish_timeout` well inside it.
 
 **What a broken destination can cost you.** There is one drain thread, so a sink's backoff pauses

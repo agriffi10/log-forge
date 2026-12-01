@@ -1198,23 +1198,7 @@ itself stays here until a spec resolves it or a change moves it to §13.
   the sink refuses every call, reported rather than silent, until the process restarts. **Closed
   by** a sink that rebuilds its client after the budget is spent, under a bound, which is its own
   spec because a rebuild during an outage is a reconnect loop of the sink's own.
-- **A timed-out JetStream publish is not retried, and cannot safely be** (SPEC-047, Out of Scope).
-  A lost ack is indistinguishable from a lost publish, so re-sending duplicates whatever landed
-  (SPEC-018's rule). **Closed by** setting a `Nats-Msg-Id` header per event so the server
-  deduplicates, which makes a retry safe and is its own spec. Since SPEC-061 the same "no ack"
-  is treated two ways depending on how the wait ended: an ack wait that expires (every one the
-  budget caps does, inside the sink's own wait) raises and its batch can be retried by the
-  worker when nothing else in it landed, while a publish the driver never returns from is
-  abandoned and counted, never retried (`docs/invariants.md`, invariant 2's recorded
-  exception). The same header closes both. Since SPEC-102 the resend of a raised publish reaches
-  further: a round that resends a batch's unattempted tail and publishes nothing is answered whole,
-  like any round that publishes nothing, so a publish that raised in it, in either mode, is resent
-  by the next round and counted in `failed` once per round it raised in. Before SPEC-102 that could
-  happen only in a batch's first round. For a JetStream ack wait that expired it is the duplicating
-  half of this item, since the server may have persisted the event; for any other raise, a
-  deterministic one such as nats-py's `MaxPayloadError` or `OutboundBufferLimitError` included, it
-  is an over-count of `failed` only, which the event ledger counts once (invariant 2's NATS
-  exception). The header closes the first; the second is 1.x's own per-call count.
+- ~~**A timed-out JetStream publish is not retried, and cannot safely be**~~ → **closed by SPEC-114**; struck and moved under *Resolved*.
 - ~~**`GooglePubSubSink.close()`'s bound does not cover an unboundable future**~~ → **closed by SPEC-094**; struck and moved under *Resolved*.
 - **A `RotatingFileSink` whose rotation keeps failing retries it once per event** (SPEC-048
   FR-006). The absorbed failure re-seeds `_size` from a file already over `max_bytes`, so the size
@@ -1465,30 +1449,7 @@ an item leaves this list when a spec closes it, not because the arc names it.
   the scope whatever the guard lets through, in a spec of its own; that this closes it is
   unmeasured.
 - ~~**A JetStream `NATSSink` whose `publish_timeout` is shorter than half the flush interval loses the tail of a backlog batch**~~ → **closed by SPEC-102**; struck and moved under *Resolved*.
-- **A JetStream `NATSSink` backlog batch whose delivery outlasts the worker's rounds still loses
-  its tail** (SPEC-102 FR-005; invariant 2). Since SPEC-102 an event a round's deadline left
-  unattempted beside a published one is resent by the worker's later rounds, so a backlog batch is
-  delivered as long as its delivery fits in `max_retries + 1` rounds, four at the default, of one
-  `publish_timeout` each. SPEC-090 sizes such a batch to about half a flush interval at the rate it
-  measured, 0.5 s at the default, so at a 0.2 s budget the rounds give 0.8 s against 0.5 s; a run
-  whose delivery slows by more than that margin between measuring and sending, as under CPU
-  starvation, loses the tail past its last round, counted in `failed` and named by that round's
-  `NATSSink publish_timeout` line, never silent.
-  `docs/audits/2026-11-14-probes/core-pipeline/spec090_nats_ack_backlog.py 0.002 200 0.2` (a 2 ms
-  ack, 200 spans, a 0.2 s budget), on 3.13.1: 19 of 20 runs at `b35ad63a` and `06b7ff41` acked 400
-  of 400, with `sink.failed` 2 to 4, equal in each to its `JetStream publish abandoned` lines, and no
-  `publish_timeout` line; the twentieth acked 361 in 10 `deliver` calls, with `sink.failed` 42,
-  three abandoned lines and one `lost 39 event(s); NATSSink publish_timeout 0.2s` line. The diff
-  review ran an instrumented copy 60 times at `1823bbe1` at load averages of 24 to 38: 58 acked 400.
-  One acked 382, with `sink.failed` 19, one abandoned line and `lost 13` and `lost 5`
-  `publish_timeout` lines, its rounds taking 0.237 to 0.394 s against the 0.2 s budget. The other
-  acked 399 with `sink.failed` 3, three abandoned lines and no `publish_timeout` line: its last
-  batch's abandoned publish was still pending when the process exited, counted and named as
-  unconfirmed. On 3.12.12 at `b35ad63a`, 3 of 3 acked 400, `failed` 2 or 3. At the default 10 s
-  budget the rounds give 40 s against 0.5 s, and the probe acked 400 of 400 with `failed` 0 on both
-  interpreters. **Closed by** the batch-size target, for a sink that bounds a whole call by one
-  budget, also respecting `(max_retries + 1) × publish_timeout`, or by the worker sizing a batch
-  from the sink's declared per-call budget; that either closes it is unmeasured.
+- ~~**A JetStream `NATSSink` backlog batch whose delivery outlasts the worker's rounds still loses its tail**~~ → **closed by SPEC-114**; struck and moved under *Resolved*.
 - ~~**A dead sink whose target is already zero at the stop is handed the exit backlog in `batch_size` submissions, and its own per-batch lines are not aggregated**~~ → **closed by SPEC-103**; struck and moved under *Resolved*.
 - **The exit drain sizes a batch from a rate it measured earlier, and predicts its next attempt
   from the longest one it has seen, so an attempt the exit budget never saw can outrun the
@@ -1566,9 +1527,10 @@ an item leaves this list when a spec closes it, not because the arc names it.
   Every event is counted and announced either way; what an expired join costs is the sink left
   open and the events inside the attempt. The JetStream backlog-tail item, closed by SPEC-102 and
   now under *Resolved*, had the same root, a batch sized at a rate measured earlier and sent
-  against a deadline, inside one sink's call, and its open successor, "A JetStream `NATSSink`
-  backlog batch whose delivery outlasts the worker's rounds still loses its tail", is a live
-  instance of it.
+  against a deadline, inside one sink's call, and its successor, "A JetStream `NATSSink`
+  backlog batch whose delivery outlasts the worker's rounds still loses its tail", was a live
+  instance of it until SPEC-114 closed it, for a sink that declares a per-call budget, by capping
+  the size target at half of what the sink delivers in one call (now under *Resolved*).
   Two closures are measured, both as prototypes on `6b9d50f6`. **A fit bound** (after each exit
   batch, cap the next target at the last delivered exit batch's rate times `deadline - now -
   _JOIN_MARGIN`, applied when that room is at least `_exit_longest`) closes the first shape
@@ -1609,69 +1571,9 @@ an item leaves this list when a spec closes it, not because the arc names it.
   title SPEC-103's growth branch gave it~~ — SPEC-105 was revised on 2026-11-24 and names this
   item by this title.
 - ~~**A `NATSSink` whose abandoned-publish latch is armed refuses every round of the worker's at once, so a stall a little longer than one `publish_timeout` loses every batch the drain makes during it, and at the stop the whole backlog**~~ → **closed by SPEC-104**; struck and moved under *Resolved*.
-- **An owned core `NATSSink` whose abandoned publish leaves its buffer undrained refuses at once,
-  through the PING latch, every caller that arrives after the abandoning round returned** (found
-  while drafting SPEC-104, 2026-11-17; invariants 2 and 6; read from the code at `61b942c0`, not
-  measured). For a core client the sink connected itself, a round that abandoned a publish goes on
-  to confirm the batch (`_round_on_loop`, `src/log_foundry/sinks/nats.py:1127-1128`). In the common
-  shape, a pending buffer above 2 MiB behind an earlier blocked drain, the buffer cannot have
-  drained by the deadline, and `_confirm` (`:1369`) leaves a probe behind dated from the start of
-  that round, `deadline - publish_timeout`, which makes `_latched` hold for the very next caller.
-  When the driver's flusher is itself blocked writing the forced batch, nats-py has already zeroed
-  `_pending_data_size` before `transport.drain()`, so `_drained` can read zero and no such probe is
-  left. SPEC-061's diff review chose that dating so a silent server costs one caller one budget. A
-  caller queued on the lock behind the abandoning round does wait for the abandoned publish under
-  SPEC-104, since the PING latch is read before the lock only; one arriving after that round
-  returned is refused at once, so in the common shape an owned core client keeps most of today's
-  loss under the same transient stall, where an owned JetStream client and every injected client do
-  not: the twin path does not keep the same promise. **Closed by** a spec that measures, against a
-  real server whose peer stops reading for a little longer than one budget, whether a left-behind
-  probe should age from when it was sent rather than from the start of the round, which reverses
-  that review's finding, or records the asymmetry here and in invariant 6 as a trade.
-- **A `NATSSink` under `MultiSink`, or under any wrapper that calls its `emit`, gets no resend of
-  the tail a stalled round left unattempted** (found by SPEC-104's second diff review, 2026-11-18;
-  invariants 2 and 6; read at `1dc174fb`). `NATSSink` takes no `max_retries`, so its `emit` runs
-  one round (`emit_via_deliver`, `src/log_foundry/sinks/nats.py:773`; every line cited in this
-  item is at `1dc174fb`), and `MultiSink` never offers `deliver` and calls each child's `emit`
-  (`src/log_foundry/sinks/multi.py:150`). SPEC-102's resend of an event a round's deadline left
-  unattempted runs in the worker's later rounds, so it never reaches this path: the tail behind a
-  publish that outlasted the budget is counted in `failed` and announced on a `NATSSink
-  publish_timeout` line, never resent. SPEC-102 recorded the path as unchanged, in its twin-path
-  paragraph, and no item tracked the loss. Before SPEC-104 the latch hid it, refusing every later
-  round as well. `docs/audits/2026-11-14-probes/core-pipeline/spec104_nats_twin_paths.py multi
-  steady young` and `multi exit young` (an injected JetStream double, a 0.4 s budget, one publish
-  taking 0.6 s, 200 events in 100 spans, `batch_size` 50): at `1dc174fb` the `NATSSink` received 0
-  of 200 in the steady drain and 1 at the stop; on SPEC-104's tree 151 and 102, with `lost 49
-  event(s); NATSSink publish_timeout 0.4s` and `lost 98 event(s); NATSSink publish_timeout 0.4s`,
-  each beside the abandoned publish's own unconfirmed line. The `bare`, `filter` and `transform`
-  runs lost only that publish's own event in both phases. `MultiSink` already runs an engine
-  child's rounds inside its one `emit` (SPEC-075 FR-004); a `NATSSink` child makes one only because
-  it takes no `max_retries`. **Closed by** `NATSSink.emit` running a further round for a tail its
-  round left unattempted, which changes 1.x's one-round `emit` and its one-`publish_timeout` cost,
-  so the closing spec weighs it against the exit drain's prediction; not designed.
-- **A round whose wait for an abandoned publish ends in the last milliseconds of its deadline
-  publishes into the sliver left, so its next healthy publish is abandoned too** (found by
-  SPEC-104's second diff review, 2026-11-18; invariants 2 and 3). Cited by symbol, because
-  SPEC-104's code is not yet on `main` as this is written. `_await_stuck` waits until the abandoned
-  publish finishes or its window ends, and that end falls inside the waiting call's own deadline;
-  SPEC-104 FR-002 accepted that the call then goes on with what remains of that deadline, which
-  may be nothing. So when the publish finishes a few milliseconds before the deadline,
-  `_round_on_loop` calls `_publish_all` with that much left, and its first publish, healthy, is
-  abandoned at the deadline: counted unconfirmed in `sink_lost`, announced on a `lost 1 event(s);
-  NATSSink unconfirmed, JetStream publish abandoned` line, and arming a new latch for the next
-  caller. In the review's emulation (an injected JetStream double, a 0.4 s budget, the first
-  publish taking 1.995 budgets; `docs/audits/2026-11-14-probes/core-pipeline/`
-  `spec104_nats_twin_paths.py bare steady 1.995`), `sink_lost` read 2 and two such lines
-  were written, yet the double received 200 of 200; it happened at 1.98 and 2.0 budgets too.
-  Against a real `nats-py` the sliver costs more: `_driver_timeout` hands the driver about half of
-  a remainder that small, so the ack wait expires and raises inside it, and the event is resent,
-  which a server that persisted the first publish stores twice. That is the duplicating half of
-  *A timed-out JetStream publish is not retried, and cannot safely be*, reachable in this shape.
-  **Closed by** a floor before `_publish_all`: a round left with less than a minimum after the wait
-  is refused whole, `RETRYABLE` and nothing published, so the worker resends the batch in its next
-  round rather than publishing into the sliver; the floor's value, and whether `_flush_on_loop`
-  takes it too, are the closing spec's to measure. SPEC-104 did not build it because FR-002
-  accepted the remainder as it is and its scope sends new work here.
+- ~~**An owned core `NATSSink` whose abandoned publish leaves its buffer undrained refuses at once, through the PING latch, every caller that arrives after the abandoning round returned**~~ → **closed by SPEC-114**; struck and moved under *Resolved*.
+- ~~**A `NATSSink` under `MultiSink`, or under any wrapper that calls its `emit`, gets no resend of the tail a stalled round left unattempted**~~ → **closed by SPEC-114**; struck and moved under *Resolved*.
+- ~~**A round whose wait for an abandoned publish ends in the last milliseconds of its deadline publishes into the sliver left, so its next healthy publish is abandoned too**~~ → **closed by SPEC-114**; struck and moved under *Resolved*.
 - **A destination that refuses at once during the stop loses the whole exit backlog in
   milliseconds, even when it would be back long before the deadline** (found while measuring the
   item above, 2026-11-17; invariants 2 and 3). The exit drain's waits between rounds are zero for
@@ -3032,6 +2934,176 @@ an item leaves this list when a spec closes it, not because the arc names it.
   and pass now.
   The CI evidence is in a comment on this spec's PR, which its squash commit on `main` names.
 
+- ~~**A timed-out JetStream publish is not retried, and cannot safely be**~~ (SPEC-047, Out of Scope).
+  A lost ack is indistinguishable from a lost publish, so re-sending duplicates whatever landed
+  (SPEC-018's rule). **Closed by** setting a `Nats-Msg-Id` header per event so the server
+  deduplicates, which makes a retry safe and is its own spec. Since SPEC-061 the same "no ack"
+  is treated two ways depending on how the wait ended: an ack wait that expires (every one the
+  budget caps does, inside the sink's own wait) raises and its batch can be retried by the
+  worker when nothing else in it landed, while a publish the driver never returns from is
+  abandoned and counted, never retried (`docs/invariants.md`, invariant 2's recorded
+  exception). The same header closes both. Since SPEC-102 the resend of a raised publish reaches
+  further: a round that resends a batch's unattempted tail and publishes nothing is answered whole,
+  like any round that publishes nothing, so a publish that raised in it, in either mode, is resent
+  by the next round and counted in `failed` once per round it raised in. Before SPEC-102 that could
+  happen only in a batch's first round. For a JetStream ack wait that expired it is the duplicating
+  half of this item, since the server may have persisted the event; for any other raise, a
+  deterministic one such as nats-py's `MaxPayloadError` or `OutboundBufferLimitError` included, it
+  is an over-count of `failed` only, which the event ledger counts once (invariant 2's NATS
+  exception). The header closes the first; the second is 1.x's own per-call count.
+  → **closed by SPEC-114 FR-001 and FR-002**: every JetStream publish of an event whose `log_id`
+  is an exact, non-empty `str` carries `Nats-Msg-Id` `<subject>:<log_id>` (the subject since
+  Andrew's amendment of 2026-11-30, as JetStream de-duplicates per stream), so the server discards a
+  second copy inside its stream's `duplicate_window` (120 s by default, SPEC-114's M2). In a round
+  that published something, such a publish whose ack wait expired or that was abandoned is
+  answered `RETRYABLE`, marked with `RunContext.may_have_landed` and resent by the run's later
+  rounds, each resend counted in `resent` and announced; in a round that published nothing, a
+  keyed publish that raised from the driver is marked too, unless `_classify.may_have_landed`
+  clears its exception. The asymmetry is gone for a keyed event and stays for a core publish and
+  for an event with no usable `log_id`. The sink stays undeclared idempotent, because at an
+  uncapped `publish_timeout` the default window does not cover every resend. A keyed batch whose
+  only publish was abandoned, under a stall that outlasts its rounds, now fails where it settled,
+  a 1.x change. The conformance pin `jetstream-ack-lost` is retired, and
+  `tests/integration/test_nats.py` finds one message in the stream after a resend. Decisions:
+  `docs/decisions/sink-delivery/` (*A resend after a send that may have landed is counted…*, *No
+  shipped sink declares itself idempotent* and *An event a NATS round never handed to the driver is
+  resendable*).
+
+- ~~**A JetStream `NATSSink` backlog batch whose delivery outlasts the worker's rounds still loses
+  its tail**~~ (SPEC-102 FR-005; invariant 2). Since SPEC-102 an event a round's deadline left
+  unattempted beside a published one is resent by the worker's later rounds, so a backlog batch is
+  delivered as long as its delivery fits in `max_retries + 1` rounds, four at the default, of one
+  `publish_timeout` each. SPEC-090 sizes such a batch to about half a flush interval at the rate it
+  measured, 0.5 s at the default, so at a 0.2 s budget the rounds give 0.8 s against 0.5 s; a run
+  whose delivery slows by more than that margin between measuring and sending, as under CPU
+  starvation, loses the tail past its last round, counted in `failed` and named by that round's
+  `NATSSink publish_timeout` line, never silent.
+  `docs/audits/2026-11-14-probes/core-pipeline/spec090_nats_ack_backlog.py 0.002 200 0.2` (a 2 ms
+  ack, 200 spans, a 0.2 s budget), on 3.13.1: 19 of 20 runs at `b35ad63a` and `06b7ff41` acked 400
+  of 400, with `sink.failed` 2 to 4, equal in each to its `JetStream publish abandoned` lines, and no
+  `publish_timeout` line; the twentieth acked 361 in 10 `deliver` calls, with `sink.failed` 42,
+  three abandoned lines and one `lost 39 event(s); NATSSink publish_timeout 0.2s` line. The diff
+  review ran an instrumented copy 60 times at `1823bbe1` at load averages of 24 to 38: 58 acked 400.
+  One acked 382, with `sink.failed` 19, one abandoned line and `lost 13` and `lost 5`
+  `publish_timeout` lines, its rounds taking 0.237 to 0.394 s against the 0.2 s budget. The other
+  acked 399 with `sink.failed` 3, three abandoned lines and no `publish_timeout` line: its last
+  batch's abandoned publish was still pending when the process exited, counted and named as
+  unconfirmed. On 3.12.12 at `b35ad63a`, 3 of 3 acked 400, `failed` 2 or 3. At the default 10 s
+  budget the rounds give 40 s against 0.5 s, and the probe acked 400 of 400 with `failed` 0 on both
+  interpreters. **Closed by** the batch-size target, for a sink that bounds a whole call by one
+  budget, also respecting `(max_retries + 1) × publish_timeout`, or by the worker sizing a batch
+  from the sink's declared per-call budget; that either closes it is unmeasured.
+  → **closed by SPEC-114 FR-006**: the worker caps a batch's size target at `rate × budget / 2`
+  for a sink that declares a per-call budget under the private `_log_foundry_call_budget`, which
+  `NATSSink` declares as its `publish_timeout` and `FilteringSink` and `TransformSink` forward, so
+  a batch fits half of one round at the rate just measured. SPEC-114's P3
+  (`spec114_p3_backlog.py`, a 2 ms ack, 200 spans, a 0.15 s budget, 20 runs a cell under 20 to 40
+  busy loops on 10 cores): SPEC-090's rule lost a tail in 4, 0 and 10 of 20 runs across three
+  sets, and the cap in 0 of 20, at no cost in total time. At the defaults the cap never binds.
+  `MultiSink` and `configure(sink_factory=)` are not capped; through them the worker calls `emit`,
+  whose further round (FR-005) resends the tail instead. Decision: `docs/decisions/pipeline/` (*A
+  backlog drains in larger batches, and capacity is not a setting*).
+
+- ~~**An owned core `NATSSink` whose abandoned publish leaves its buffer undrained refuses at once,
+  through the PING latch, every caller that arrives after the abandoning round returned**~~ (found
+  while drafting SPEC-104, 2026-11-17; invariants 2 and 6; read from the code at `61b942c0`, not
+  measured). For a core client the sink connected itself, a round that abandoned a publish goes on
+  to confirm the batch (`_round_on_loop`, `src/log_foundry/sinks/nats.py:1127-1128`). In the common
+  shape, a pending buffer above 2 MiB behind an earlier blocked drain, the buffer cannot have
+  drained by the deadline, and `_confirm` (`:1369`) leaves a probe behind dated from the start of
+  that round, `deadline - publish_timeout`, which makes `_latched` hold for the very next caller.
+  When the driver's flusher is itself blocked writing the forced batch, nats-py has already zeroed
+  `_pending_data_size` before `transport.drain()`, so `_drained` can read zero and no such probe is
+  left. SPEC-061's diff review chose that dating so a silent server costs one caller one budget. A
+  caller queued on the lock behind the abandoning round does wait for the abandoned publish under
+  SPEC-104, since the PING latch is read before the lock only; one arriving after that round
+  returned is refused at once, so in the common shape an owned core client keeps most of today's
+  loss under the same transient stall, where an owned JetStream client and every injected client do
+  not: the twin path does not keep the same promise. **Closed by** a spec that measures, against a
+  real server whose peer stops reading for a little longer than one budget, whether a left-behind
+  probe should age from when it was sent rather than from the start of the round, which reverses
+  that review's finding, or records the asymmetry here and in invariant 6 as a trade.
+  → **closed by SPEC-114 FR-004**: the probe `_confirm` leaves behind is dated from when it is
+  sent, so a caller within one `publish_timeout` of that send reuses it, waits for at most the rest
+  of the window, and publishes if the server answers; one after the window is refused at once, as
+  before. That reverses SPEC-061's diff-review dating for this probe, as SPEC-104 reversed it for
+  the abandoned-publish latch, so every latch ages from the instant its evidence was left.
+  SPEC-114's M1, against a real server whose peer stopped reading (`docker pause`), on 3.12.12, an
+  owned core sink at a 1.0 s budget and 900 events: a 1.2 s stall lost 163 to 173 events under the
+  old dating and none under send-time dating, three runs each; a 5.0 s stall cost the next caller
+  one extra wait of about 0.99 s. The shape does not reproduce on 3.13.1. On the orphan path the
+  caller that meets such a probe now waits on the application's thread, invariant 4's recorded
+  exception. Decision: `docs/decisions/sink-lifecycle/` (*A driver's liveness flag is not
+  evidence*).
+
+- ~~**A `NATSSink` under `MultiSink`, or under any wrapper that calls its `emit`, gets no resend of
+  the tail a stalled round left unattempted**~~ (found by SPEC-104's second diff review, 2026-11-18;
+  invariants 2 and 6; read at `1dc174fb`). `NATSSink` takes no `max_retries`, so its `emit` runs
+  one round (`emit_via_deliver`, `src/log_foundry/sinks/nats.py:773`; every line cited in this
+  item is at `1dc174fb`), and `MultiSink` never offers `deliver` and calls each child's `emit`
+  (`src/log_foundry/sinks/multi.py:150`). SPEC-102's resend of an event a round's deadline left
+  unattempted runs in the worker's later rounds, so it never reaches this path: the tail behind a
+  publish that outlasted the budget is counted in `failed` and announced on a `NATSSink
+  publish_timeout` line, never resent. SPEC-102 recorded the path as unchanged, in its twin-path
+  paragraph, and no item tracked the loss. Before SPEC-104 the latch hid it, refusing every later
+  round as well. `docs/audits/2026-11-14-probes/core-pipeline/spec104_nats_twin_paths.py multi
+  steady young` and `multi exit young` (an injected JetStream double, a 0.4 s budget, one publish
+  taking 0.6 s, 200 events in 100 spans, `batch_size` 50): at `1dc174fb` the `NATSSink` received 0
+  of 200 in the steady drain and 1 at the stop; on SPEC-104's tree 151 and 102, with `lost 49
+  event(s); NATSSink publish_timeout 0.4s` and `lost 98 event(s); NATSSink publish_timeout 0.4s`,
+  each beside the abandoned publish's own unconfirmed line. The `bare`, `filter` and `transform`
+  runs lost only that publish's own event in both phases. `MultiSink` already runs an engine
+  child's rounds inside its one `emit` (SPEC-075 FR-004); a `NATSSink` child makes one only because
+  it takes no `max_retries`. **Closed by** `NATSSink.emit` running a further round for a tail its
+  round left unattempted, which changes 1.x's one-round `emit` and its one-`publish_timeout` cost,
+  so the closing spec weighs it against the exit drain's prediction; not designed.
+  → **closed by SPEC-114 FR-005**: `NATSSink.emit` runs at most one further round, with no wait,
+  when its first round published something and left events `RETRYABLE`, through a private flag
+  the round sets on the run context that only `emit_via_deliver`'s run reads; the worker's and the
+  orphan path's runs are unchanged. SPEC-114's P2 (`spec114_p2_tail.py`, this item's shape, three
+  runs a cell): under `MultiSink` the `NATSSink` received 200 of 200 in every run, where it had
+  received 151 in the steady drain and 102 at the stop, and `emit`'s longest call rose from 0.40 s
+  to 0.66 to 0.80 s. So `emit` can take two `publish_timeout`s, about three when it queues on the
+  lock, which invariant 4 records, and under `MultiSink` an exit can overrun the `shutdown()`
+  budget by up to four, which invariant 3 records. `tests/test_multi_engine_children.py` ports
+  `multi steady young` and `multi exit young`. Decision: `docs/decisions/sink-delivery/` (*An event
+  a NATS round never handed to the driver is resendable*).
+
+- ~~**A round whose wait for an abandoned publish ends in the last milliseconds of its deadline
+  publishes into the sliver left, so its next healthy publish is abandoned too**~~ (found by
+  SPEC-104's second diff review, 2026-11-18; invariants 2 and 3). Cited by symbol, because
+  SPEC-104's code is not yet on `main` as this is written. `_await_stuck` waits until the abandoned
+  publish finishes or its window ends, and that end falls inside the waiting call's own deadline;
+  SPEC-104 FR-002 accepted that the call then goes on with what remains of that deadline, which
+  may be nothing. So when the publish finishes a few milliseconds before the deadline,
+  `_round_on_loop` calls `_publish_all` with that much left, and its first publish, healthy, is
+  abandoned at the deadline: counted unconfirmed in `sink_lost`, announced on a `lost 1 event(s);
+  NATSSink unconfirmed, JetStream publish abandoned` line, and arming a new latch for the next
+  caller. In the review's emulation (an injected JetStream double, a 0.4 s budget, the first
+  publish taking 1.995 budgets; `docs/audits/2026-11-14-probes/core-pipeline/`
+  `spec104_nats_twin_paths.py bare steady 1.995`), `sink_lost` read 2 and two such lines
+  were written, yet the double received 200 of 200; it happened at 1.98 and 2.0 budgets too.
+  Against a real `nats-py` the sliver costs more: `_driver_timeout` hands the driver about half of
+  a remainder that small, so the ack wait expires and raises inside it, and the event is resent,
+  which a server that persisted the first publish stores twice. That is the duplicating half of
+  *A timed-out JetStream publish is not retried, and cannot safely be*, reachable in this shape.
+  **Closed by** a floor before `_publish_all`: a round left with less than a minimum after the wait
+  is refused whole, `RETRYABLE` and nothing published, so the worker resends the batch in its next
+  round rather than publishing into the sliver; the floor's value, and whether `_flush_on_loop`
+  takes it too, are the closing spec's to measure. SPEC-104 did not build it because FR-002
+  accepted the remainder as it is and its scope sends new work here.
+  → **closed by SPEC-114 FR-003**: `RESUME_FLOOR = 0.25`. When the wait for an abandoned publish
+  ends with it finished and less than a quarter of the call's `publish_timeout` left, a round is
+  refused whole, `RETRYABLE`, nothing published and no counter moved, and the worker's next round
+  resends the batch with a fresh budget; `_flush_on_loop` takes the same floor and raises without
+  calling the client's flush or `_confirm`, so it leaves no probe and arms no latch. SPEC-114's P1
+  (`spec114_p1_grid.sh`, a 0.4 s budget, the first publish taking 1.9 to 2.0 budgets, three runs a
+  cell): a second, false abandoned line in 14 of 15 runs with no floor, 6 at 0.05 of the budget, 2
+  at 0.1 and 0 at 0.25; M3, against a real server, a healthy round after the wait cost about 1 ms
+  at the median and 108 ms at worst. The resend this item names as duplicating is, since FR-002,
+  marked and counted, and the server discards the copy inside its window. Decision:
+  `docs/decisions/sink-lifecycle/` (*A driver's liveness flag is not evidence*).
+
 - ~~**Five sink modules' docstrings still describe a sink's stop signal as the worker's own event**~~
   (SPEC-098's build; invariant 10's text, not its behaviour). `logstash.py`, `filtering.py`,
   `multi.py`, `transform.py` and `sentry.py` say in their forwarding docstrings and `Args:` that
@@ -3415,7 +3487,9 @@ an item leaves this list when a spec closes it, not because the arc names it.
   rule: an `UNKNOWN` outcome or an exception escaping `deliver` is never resent (*No shipped sink
   declares itself idempotent*, `docs/decisions/sink-delivery/`), and what stays resendable, at the
   accepted cost, is a client exception the sink's retry predicate accepts, caught inside `deliver`
-  and answered `RETRYABLE`. The JetStream `Nats-Msg-Id` item above is this item for one sink.
+  and answered `RETRYABLE`. The JetStream `Nats-Msg-Id` item, *A timed-out JetStream publish is not
+  retried, and cannot safely be*, is this item for one sink; SPEC-114 closed it, and it is under
+  *Resolved*.
   `MongoDBSink`'s form of it is a resend that the unique `_id` refuses and that is counted as a
   rejection although the document landed, as *No shipped sink declares itself idempotent*
   records; and a borrowed `PostgresSink` or `RabbitMQSink` connection, which the sink may not
@@ -3471,7 +3545,8 @@ an item leaves this list when a spec closes it, not because the arc names it.
   Elasticsearch generates, add about 44 bytes to each action line, and cost the existing-id check
   Elastic calls "a costly operation", while the count already accounts for the copy. JetStream's
   `Nats-Msg-Id` stays with its own item, *A timed-out JetStream publish is not retried, and cannot
-  safely be*. What SPEC-095 left open moved to two items under *Open*: *An event a send may have
+  safely be*, which SPEC-114 closed by sending `<subject>:<log_id>` as `Nats-Msg-Id`.
+  What SPEC-095 left open moved to two items under *Open*: *An event a send may have
   landed is counted as lost when no later send lands it*, which now owns the borrowed
   `PostgresSink` and `RabbitMQSink` rows of the `reply-counted-lost` pin, and *`SNSSink` cannot
   write an SNS FIFO topic*. The 50 rows of the `reply-resent` pin and `MongoDBSink`'s two
@@ -3785,8 +3860,8 @@ an item leaves this list when a spec closes it, not because the arc names it.
   `batch_lost` 0 both at the stop, returning in about 1.8 s with `sink_lost` 1, and in the steady
   drain; with every publish after the stop stalled (`publish_timeout` 0.5 s, `shutdown(timeout=2)`)
   the exit returned in 1.50 s, inside the stated bound. The PING latch was left as it is, and its
-  owned-core residual is the open item *An owned core `NATSSink` whose abandoned publish leaves its
-  buffer undrained…*. In the window an orphan-path level call, and `log_foundry.flush()`'s step that
+  owned-core residual was the open item *An owned core `NATSSink` whose abandoned publish leaves its
+  buffer undrained…*, closed by SPEC-114. In the window an orphan-path level call, and `log_foundry.flush()`'s step that
   runs the live sink's own `flush()` outside its timeout, can now block the application's thread
   for up to one `publish_timeout`, about two queued behind the abandoning round, and
   `configure(sink=…)` for its whole swap budget, invariant 4's recorded exception. Decision:
@@ -4132,8 +4207,9 @@ close made while its thread holds the worker queue's mutex does not return eithe
   `06b7ff41`: on 3.13.1, 19 of 20 runs acked 400 of 400, `sink.failed` 2 to 4, equal in each to
   its `JetStream publish abandoned` lines, the unconfirmed publish invariant 2 records, and no `publish_timeout`
   line; the twentieth acked 361, counted and named, and the diff review's 60 runs acked 400 in
-  58, each miss counted and named, which is the open item *A JetStream `NATSSink`
-  backlog batch whose delivery outlasts the worker's rounds still loses its tail*. On 3.12.12, 3 of
+  58, each miss counted and named, which was the open item *A JetStream `NATSSink`
+  backlog batch whose delivery outlasts the worker's rounds still loses its tail*, closed by
+  SPEC-114. On 3.12.12, 3 of
   3 acked 400. At 10 s, 400 of 400 with `failed` 0 on both. A tail behind an abandoned publish that
   is still pending when the rounds run out is still lost, counted once and named by `refused by
   NATSSink after others landed`; on the exit drain the waits between rounds are zero, so such a

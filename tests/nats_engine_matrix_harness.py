@@ -92,6 +92,7 @@ class Script:
     _index: int = 0
     clock: Clock = field(default_factory=Clock)
     gate: asyncio.Event | None = None
+    headers: list[Any] = field(default_factory=list)
 
     def begin_call(self) -> None:
         self._index = 0
@@ -117,7 +118,15 @@ class JetStream:
     def __init__(self, script: Script) -> None:
         self.script = script
 
-    async def publish(self, subject: str, payload: bytes, *, timeout: float | None = None) -> None:  # noqa: ASYNC109
+    async def publish(
+        self,
+        subject: str,
+        payload: bytes,
+        *,
+        timeout: float | None = None,  # noqa: ASYNC109
+        headers: Any = None,
+    ) -> None:
+        self.script.headers.append(headers)
         await self.script.publish()
 
 
@@ -158,10 +167,14 @@ class Case:
     prelude: bool = False
 
 
-def _events(kinds: tuple[str, ...]) -> list[dict[str, object]]:
-    return [
+def _events(kinds: tuple[str, ...], keyed: bool = False) -> list[dict[str, object]]:
+    events: list[dict[str, object]] = [
         {"n": i, "blob": b"\x00raw"} if kind == "bad" else {"n": i} for i, kind in enumerate(kinds)
     ]
+    if keyed:
+        for i, event in enumerate(events):
+            event["log_id"] = f"{i:032x}"
+    return events
 
 
 def _cases() -> dict[str, Case]:
@@ -266,8 +279,14 @@ def _build(case: Case, client: Client) -> Any:
             sys.modules["nats"] = saved
 
 
-def run_case(case: Case, path: str) -> dict[str, Any]:
-    """Runs one case on one path and returns its observable record."""
+def run_case(case: Case, path: str, keyed: bool = False) -> dict[str, Any]:
+    """Runs one case on one path and returns its observable record.
+
+    ``keyed`` gives each event of the main batch a distinct ``log_id`` (SPEC-114 FR-002), leaving
+    the prelude unkeyed, and adds ``resent`` and the ``headers`` each publish was handed to the
+    record. It defaults to False, so the record the fixture compares is the one ``93113e1b``
+    recorded, and the harness still names nothing that commit lacks.
+    """
     from log_foundry.sinks import nats as nats_module
     from log_foundry.sinks.nats import NATSSink
     from log_foundry.worker import Worker
@@ -295,7 +314,8 @@ def run_case(case: Case, path: str) -> dict[str, Any]:
                 script.steps = list(case.steps)
                 script.publishes = 0
                 calls[0] = 0
-            batch = _events(case.events)
+            batch = _events(case.events, keyed)
+            script.headers.clear()
             stderr = io.StringIO()
             raised: str | None = None
             failed_batches = 0
@@ -323,6 +343,9 @@ def run_case(case: Case, path: str) -> dict[str, Any]:
                 ],
                 "raised": raised,
             }
+            if keyed:
+                record["resent"] = sink.losses().resent
+                record["headers"] = list(script.headers)
         finally:
             if script.gate is not None:
                 loop = getattr(sink, "_loop", None)

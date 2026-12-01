@@ -2081,13 +2081,19 @@ class RabbitConnection:
 
 
 class NATSJetStream:
-    """A JetStream context: each publish waits for its acknowledgement."""
+    """A JetStream context: each publish waits for its acknowledgement.
 
-    def __init__(self, backend: Backend) -> None:
-        """Keeps the row's backend.
+    It models the server's de-duplication on `Nats-Msg-Id` (SPEC-114 FR-002, M2): a message
+    whose id the stream already stored is acknowledged and not stored again, so the resend of a
+    publish whose ack was lost leaves one copy.
+    """
+
+    def __init__(self, backend: Backend, stored: set[str]) -> None:
+        """Keeps the row's backend and the ids its stream has stored.
 
         Args:
           backend: The row's backend.
+          stored: The `Nats-Msg-Id` values stored, shared by every context of one client.
 
         Returns:
           None.
@@ -2096,14 +2102,23 @@ class NATSJetStream:
           None.
         """
         self.backend = backend
+        self.stored = stored
 
-    async def publish(self, subject: str, payload: bytes, *, timeout: float | None = None) -> None:  # noqa: ASYNC109
+    async def publish(
+        self,
+        subject: str,
+        payload: bytes,
+        *,
+        timeout: float | None = None,  # noqa: ASYNC109
+        headers: dict[str, str] | None = None,
+    ) -> None:
         """One publish; under `reply-lost` the stream keeps it and the ack never arrives.
 
         Args:
           subject: The subject.
           payload: The message.
           timeout: Ignored.
+          headers: The `Nats-Msg-Id` header, or `None`.
 
         Returns:
           None.
@@ -2116,7 +2131,11 @@ class NATSJetStream:
         if action == "refuse":
             self.backend.apply()
             raise REFUSED
-        self.backend.take(carried)
+        msg_id = None if headers is None else headers.get("Nats-Msg-Id")
+        if msg_id is None or msg_id not in self.stored:
+            self.backend.take(carried)
+        if msg_id is not None:
+            self.stored.add(msg_id)
         if action == "reply-lost":
             self.backend.apply()
             raise TimeoutError("ack wait expired")
@@ -2141,6 +2160,7 @@ class NATSClient:
         self.is_connected = True
         self.pending_data_size = 0
         self.stats = {"reconnects": 0}
+        self.stored: set[str] = set()
 
     async def publish(self, subject: str, payload: bytes) -> None:
         """One core publish; under `never-acknowledged` nothing reaches the server.
@@ -2177,7 +2197,7 @@ class NATSClient:
         Raises:
           None.
         """
-        return NATSJetStream(self.backend)
+        return NATSJetStream(self.backend, self.stored)
 
     async def flush(self, timeout: float | None = None) -> None:  # noqa: ASYNC109
         """The PING; under `never-acknowledged` its PONG never comes.

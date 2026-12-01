@@ -14,6 +14,7 @@ released only once the backlog behind it is queued, so the drain sees the whole 
 from __future__ import annotations
 
 import inspect
+import itertools
 import json
 import threading
 import time
@@ -654,3 +655,235 @@ def test_no_public_signature_changes() -> None:
         assert str(inspect.signature(function)) == _SIGNATURES[name], name
     assert sorted(log_foundry.__all__) == _ALL
     assert not hasattr(log_foundry, "_BACKLOG_BATCH_CAP")
+
+
+# ---------------------------------------------------------------------------- SPEC-114 FR-006
+
+
+class _Budgeted(_Sink):
+    """A ``_Sink`` declaring a per-call budget under the private name the worker reads."""
+
+    def __init__(self, budget: object) -> None:
+        super().__init__()
+        self._log_foundry_call_budget = budget
+
+
+def _target_for(sink: Any, events: int, elapsed: float, flush_interval: float = 1.0) -> float:
+    """The target ``_set_target`` sets for one batch of ``events`` that took ``elapsed``."""
+    worker = Worker(sink, batch_size=10, flush_interval=flush_interval)
+    try:
+        worker._set_target(events, elapsed, failed=False, generation=worker._sink_generation)
+        return worker._target
+    finally:
+        worker.stop()
+
+
+def test_a_declared_call_budget_caps_the_size_target() -> None:
+    """SPEC-114 FR-006 AC1: ``min(cap, rate * flush_interval / 2, rate * budget / 2)``.
+
+    200 events in 0.5 s is 400 a second: SPEC-090's rule gives 200 at a 1 s interval, and a
+    0.15 s budget caps it at 30; a 3 s budget does not bind.
+    """
+    assert _target_for(_Budgeted(0.15), 200, 0.5) == pytest.approx(30.0)
+    assert _target_for(_Budgeted(3.0), 200, 0.5) == pytest.approx(200.0)
+    assert _target_for(_Budgeted(1), 200, 0.5) == pytest.approx(200.0)
+
+
+class _PropertyBudget(_Sink):
+    """Declares its budget through a property, whose getter must never run."""
+
+    ran = False
+
+    @property
+    def _log_foundry_call_budget(self) -> float:
+        type(self).ran = True
+        return 0.01
+
+
+@pytest.mark.parametrize(
+    "budget",
+    [True, "0.1", 0, 0.0, -1, -0.5, float("nan"), float("inf")],
+    ids=["bool", "str", "zero", "zero-float", "negative", "negative-float", "nan", "inf"],
+)
+def test_an_unusable_call_budget_leaves_the_rule(budget: object) -> None:
+    """SPEC-114 FR-006 AC2: anything but an exact, finite number above zero declares none."""
+    assert _target_for(_Budgeted(budget), 200, 0.5) == pytest.approx(200.0)
+
+
+def test_a_property_budget_leaves_the_rule_and_its_getter_never_runs() -> None:
+    """SPEC-114 FR-006 AC2: a property reads as declared none, its getter never run."""
+    _PropertyBudget.ran = False
+    assert _target_for(_PropertyBudget(), 200, 0.5) == pytest.approx(200.0)
+    assert _PropertyBudget.ran is False
+
+
+def test_the_budget_reader_refuses_nan_and_inf_directly() -> None:
+    """Plan-review ruling 5: ``call_budget`` itself answers ``None`` for ``nan`` and ``inf``."""
+    from log_foundry.sinks._engine import call_budget
+
+    assert call_budget(float("nan")) is None
+    assert call_budget(float("inf")) is None
+    assert call_budget(float("-inf")) is None
+    assert call_budget(True) is None
+    assert call_budget(0.25) == 0.25
+    assert call_budget(10**400) is not None
+
+
+def test_natssink_declares_its_budget_and_only_the_forwarding_wrappers_are_capped() -> None:
+    """SPEC-114 FR-006 AC3: ``NATSSink`` declares its ``publish_timeout``; the wrappers forward it.
+
+    ``FilteringSink`` and ``TransformSink`` carry the value in their own ``__dict__`` and are
+    capped as the bare sink is; ``MultiSink`` copies nothing and is not.
+    """
+    from log_foundry.sinks.filtering import FilteringSink
+    from log_foundry.sinks.multi import MultiSink
+    from log_foundry.sinks.nats import NATSSink
+    from log_foundry.sinks.transform import TransformSink
+    from test_sinks_nats import FakeNATS
+
+    nats = NATSSink("logs", client=FakeNATS(), jetstream=True, publish_timeout=0.15)
+    try:
+        filtering = FilteringSink(nats)
+        transform = TransformSink(nats, lambda event: event)
+        multi = MultiSink(nats)
+        assert nats._log_foundry_call_budget == nats.publish_timeout == 0.15
+        assert vars(filtering)["_log_foundry_call_budget"] == 0.15
+        assert vars(transform)["_log_foundry_call_budget"] == 0.15
+        assert "_log_foundry_call_budget" not in vars(multi)
+        for sink in (nats, filtering, transform):
+            assert _target_for(sink, 200, 0.5) == pytest.approx(30.0), type(sink).__name__
+        assert _target_for(multi, 200, 0.5) == pytest.approx(200.0)
+    finally:
+        nats.close()
+
+
+def test_the_cap_never_binds_at_the_defaults() -> None:
+    """SPEC-114 FR-006 AC4: at a 10 s ``publish_timeout`` and a 1 s interval, SPEC-090's rule."""
+    from log_foundry.sinks.nats import NATSSink
+    from test_sinks_nats import FakeNATS
+
+    nats = NATSSink("logs", client=FakeNATS(), jetstream=True)
+    try:
+        assert nats.publish_timeout == 10.0
+        for events, elapsed in ((1, 1.0), (200, 0.5), (1_000, 0.01), (50, 3.0), (7, 0.001)):
+            expected = min(float(_CAP), events / elapsed * 1.0 / 2)
+            assert _target_for(nats, events, elapsed) == pytest.approx(expected)
+    finally:
+        nats.close()
+
+
+def test_the_call_budget_is_private_and_unnamed_in_the_readme() -> None:
+    """SPEC-114 FR-006 AC7: no public name, and the README names no ``_log_foundry_call_budget``."""
+    import pathlib
+
+    from log_foundry.sinks import nats as nats_module
+
+    readme = pathlib.Path(__file__).resolve().parents[1] / "README.md"
+    assert "_log_foundry_call_budget" not in readme.read_text(encoding="utf-8")
+    assert "_log_foundry_call_budget" not in log_foundry.__all__
+    assert "_log_foundry_call_budget" not in nats_module.__all__
+
+
+class _AckClient:
+    """``spec090_nats_ack_backlog.py``'s client: each JetStream publish sleeps the ack time.
+
+    ``first`` is the first publish's ack instead, when given: a slow first batch measures a rate
+    whose cap falls below the batch the worker can never go under.
+    """
+
+    def __init__(self, ack: float, first: float | None = None) -> None:
+        self.ack = ack
+        self.first = ack if first is None else first
+        self.acked = 0
+        self.ids: set[str] = set()
+        self.is_connected = True
+        self.pending_data_size = 0
+        self.stats = {"reconnects": 0}
+
+    def jetstream(self) -> Any:
+        client = self
+
+        class _JS:
+            async def publish(
+                self,
+                subject: str,
+                payload: bytes,
+                *,
+                timeout: float | None = None,  # noqa: ASYNC109
+                headers: dict[str, str] | None = None,
+            ) -> None:
+                import asyncio
+
+                await asyncio.sleep(client.first if client.acked == 0 else client.ack)
+                client.acked += 1
+                if headers is not None:
+                    client.ids.add(headers["Nats-Msg-Id"])
+
+        return _JS()
+
+    async def publish(self, subject: str, payload: bytes) -> None:
+        self.acked += 1
+
+    async def flush(self, timeout: float | None = None) -> None:  # noqa: ASYNC109
+        return None
+
+    async def close(self) -> None:
+        return None
+
+
+@pytest.mark.parametrize("first", [0.002, 0.05], ids=["even-acks", "slow-first-ack"])
+def test_a_jetstream_backlog_at_a_small_budget_is_acked_whole(
+    first: float, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """SPEC-114 FR-006 AC6: ``spec090_nats_ack_backlog.py 0.002 200 0.15``, ported.
+
+    200 spans of two events into a JetStream ``NATSSink`` whose acks take 2 ms, at a 0.15 s
+    budget: every event is acked, no ``publish_timeout`` line is written, and no batch after the
+    first measured one exceeds the larger of two sizes: the cap the previous batch's rate gives,
+    ``rate * 0.15 / 2``, plus one submission, and the worker's floor, ``batch_size`` submissions,
+    since a batch never holds fewer (``Worker._take``, ``Worker._complete``). The floor is derived
+    from the worker's own ``batch_size`` and each batch's events per submission. With the first
+    ack at 50 ms (the review's ``backlog_floor.py 0.05``) the first batch measures a rate whose cap
+    sits below that floor, which a bound without the floor failed while the code was correct.
+
+    Every event is acked once by its ``Nats-Msg-Id``, as the server de-duplicates: on a runner
+    loaded enough to spend the 0.15 s budget a publish is abandoned and resent, which the double
+    acks twice, and one of ten parallel runs at a load average near 50 counted 404 acks for the
+    400 events.
+    """
+    from log_foundry.sinks.nats import NATSSink
+
+    client = _AckClient(0.002, first=first)
+    sink = NATSSink("s", client=client, jetstream=True, publish_timeout=0.15)
+    batches: list[tuple[int, float, int, int]] = []
+    real = Worker._emit_pending
+
+    def measured(self: Worker, pending: list[list[dict[str, object]]]) -> None:
+        size = sum(len(events) for events in pending)
+        per = size // len(pending) if pending else 0
+        began = time.monotonic()
+        real(self, pending)
+        if size:
+            batches.append((size, time.monotonic() - began, per, self.batch_size * per))
+
+    monkeypatch.setattr(Worker, "_emit_pending", measured)
+    log_foundry.configure(sink=sink)
+
+    @log_foundry.trace
+    def work() -> None:
+        return None
+
+    for _ in range(200):
+        work()
+    flushed = log_foundry.flush(timeout=60)
+    log_foundry.shutdown(timeout=10)
+    err = capsys.readouterr().err
+
+    assert flushed, flushed
+    assert len(client.ids) == 400, f"{len(client.ids)} distinct events acked of 400"
+    assert "publish_timeout" not in err, err
+    for (before, took, _per, _floor), (after, _took, per, floor) in itertools.pairwise(batches):
+        cap = before / took * 0.15 / 2
+        assert after <= max(cap + per, floor), (
+            f"a batch of {after} after a cap of {cap:.1f} and a floor of {floor}: {batches}"
+        )

@@ -13,6 +13,7 @@ from log_foundry import _diag
 from log_foundry.sanitize import _int_text
 from log_foundry.sinks import _engine
 from log_foundry.sinks._args import refuse_with_injected
+from log_foundry.sinks._classify import may_have_landed
 from log_foundry.sinks._engine import When, emit_via_deliver, run_context
 from log_foundry.sinks._extras import import_extra
 from log_foundry.sinks._refusal import final_refusal
@@ -38,6 +39,13 @@ the process's exit backlog over as a single batch (SPEC-038 measured 5,980 event
 SPEC-090 FR-002 ``Worker._final_drain`` sends the exit backlog in batches by the steady drain's
 rule, none above 1,000 events unless it holds at most ``batch_size`` submissions, and a batch of
 up to 1,000 events is still a batch whose acks a per-item bound would multiply.
+
+**Since SPEC-114 FR-005 it bounds one round, and** ``emit`` **makes up to two.** The worker
+never calls ``emit`` on this sink, so the arithmetic below holds for a ``NATSSink`` the worker
+holds bare or under ``FilteringSink`` or ``TransformSink``. Under ``MultiSink``, and under
+``configure(sink_factory=)``, whose ``_FactorySink`` offers no ``deliver``, the worker calls
+``emit``, so each attempt there can take two ``publish_timeout``s and the exit can overrun the
+``shutdown()`` budget by up to four, beside the other children's time.
 
 It is spent inside ``_lifecycle.DEFAULT_SHUTDOWN_TIMEOUT`` (30.0): ``Worker.shutdown`` joins the
 drain thread against that deadline and ~~``_final_drain``'s single emit runs~~ ``_final_drain``'s
@@ -160,12 +168,21 @@ ack-starved emits raised, where before SPEC-061 all did). The margin only has to
 scheduling between the two timers. Its mirror is :data:`PROBE_FLUSH_TIMEOUT`, a driver timeout
 that deliberately *outlives* every sink wait, because a PONG wait must never be cancelled.
 
-The second half of the rule is for latches: each ages from the start of the call whose budget
+~~The second half of the rule is for latches: each ages from the start of the call whose budget
 the stall spent, not from when the sink noticed it (:meth:`NATSSink._confirm`), so the latch holds
-for the very next caller and a stall costs one caller one budget.
+for the very next caller and a stall costs one caller one budget.~~ **Superseded by SPEC-114
+FR-004:** the second half of the rule is for latches, and every latch ages from the instant its
+evidence was left: the abandoned-publish latch from the abandonment (below), and the PING latch
+from the instant its PING was sent, the probe :meth:`NATSSink._confirm` leaves behind included. So
+a call made within one ``publish_timeout`` of that instant waits on the evidence, for at most the
+rest of the window, and only a call made after the window is refused at once: a stall costs its
+callers one window in all, not one budget each. M1, against a real server whose peer stopped
+reading, on 3.12.12: a stall of 1.2 budgets lost 163 to 173 of 900 events with the left-behind
+probe dated from the start of its call, and none dated from its send.
 
-**One exception, the abandoned-publish latch** (SPEC-104 FR-001): it ages from the instant the
-publish was abandoned, not from the start of the call whose budget it spent. An abandonment happens
+**The first latch to age from its evidence, the abandoned-publish latch** (SPEC-104 FR-001): it
+ages from the instant the publish was abandoned, not from the start of the call whose budget it
+spent. An abandonment happens
 at that call's deadline, so a latch dated from the call's start would already be one window old
 the instant it was armed and would refuse the very next caller at once, which is what lost a whole
 batch to a stall only a little longer than one budget: the worker's rounds of a batch are 0.01 to
@@ -173,6 +190,27 @@ batch to a stall only a little longer than one budget: the worker's rounds of a 
 ``publish_timeout`` of it waits on the loop for that publish until the window ends
 (:meth:`NATSSink._await_stuck`), and only a call made after the window is refused at once, so a
 stall still costs its callers one window in all rather than one budget each.
+"""
+
+RESUME_FLOOR = 0.25
+"""Fraction of ``publish_timeout`` a round or flush needs left after waiting (SPEC-114 FR-003).
+
+When :meth:`NATSSink._await_stuck` actually waited, because a publish abandoned at an earlier
+deadline was still pending, and that publish finished, the call goes on with what remains of its
+own deadline. A round left with less than this fraction of its budget is refused whole,
+``RETRYABLE``, with nothing published and no counter moved, and a ``flush()`` raises rather than
+attempting the client's flush or a confirmation; the worker's next round resends the batch with a
+fresh budget. Without it a round that waited into the last milliseconds of its budget published
+into that sliver and abandoned its next healthy publish too. It also keeps the ordering the latch
+exists for: such a second abandonment is a publish pending when the next round would publish.
+
+P1's grid (an injected JetStream double, a 0.4 s budget, the first publish taking 1.9 to 2.0
+budgets, three runs a cell): a second, false ``JetStream publish abandoned`` line in 14 of 15 runs
+with no floor, 6 of 15 at 0.05 of the budget, 2 of 15 at 0.1, and 0 of 15 at 0.25, with no
+measurable cost in any cell. Against a real server a healthy round after the wait costs about
+1 ms at the median, 108 ms at worst and 135 ms end to end, at load averages of 60 to 79 on 10
+cores (M3), so at the 10 s default the floor, 2.5 s, is far above a healthy round. A refused round
+costs no time beyond the wait SPEC-104 already makes, and ends inside the call's own deadline.
 """
 
 _LOOP_THREAD_NAME = "log-foundry-nats-loop"
@@ -231,6 +269,34 @@ class _LoopWedgedError(TimeoutError):
     """
 
 
+class _PublishRaisedError(Exception):
+    """A publish the driver was handed raised from its awaited task (SPEC-114 FR-002).
+
+    :meth:`NATSSink._publish_bounded` wraps only the raise of the task it awaited, so
+    :meth:`NATSSink._publish_all` can tell a publish that reached the driver from one whose
+    encoding or whose call raised before anything was handed over, which is never marked as
+    possibly landed. The driver's exception is held as it was raised and never read here.
+
+    Attributes:
+      error: The driver's exception.
+    """
+
+    def __init__(self, error: Exception) -> None:
+        """Holds the driver's exception without reading it.
+
+        Args:
+          error: What the awaited publish raised.
+
+        Returns:
+          None.
+
+        Raises:
+          None.
+        """
+        super().__init__()
+        self.error = error
+
+
 class _Published(NamedTuple):
     """What one round's publishes did, per event, as :meth:`NATSSink._publish_all` saw them.
 
@@ -241,11 +307,20 @@ class _Published(NamedTuple):
         JetStream, an injected client, a client without ``flush`` — rather than judged by the
         confirming round trip (SPEC-061 FR-001).
       kind: ``"JetStream publish"`` or ``"publish"``, for the abandoned line.
+      keyed: The indices whose JetStream publish was handed to the driver carrying a
+        ``Nats-Msg-Id`` of the sink's subject and the event's ``log_id`` (SPEC-114 FR-001).
+      timed_out: The keyed indices whose awaited publish raised a subclass of the builtin
+        ``TimeoutError`` (SPEC-114 FR-002).
+      reached: The keyed indices whose awaited publish raised an exception
+        :func:`~log_foundry.sinks._classify.may_have_landed` does not clear (SPEC-114 FR-002).
     """
 
     fates: list[tuple[str, str]]
     abandoned_counted: bool
     kind: str
+    keyed: frozenset[int] = frozenset()
+    timed_out: frozenset[int] = frozenset()
+    reached: frozenset[int] = frozenset()
 
 
 class _Report(NamedTuple):
@@ -261,6 +336,43 @@ class _Report(NamedTuple):
     refused: SinkDeliveryError | None = None
     published: _Published | None = None
     unconfirmed: bool = False
+
+
+def _key_of(event: object, subject: str) -> str | None:
+    """Returns the ``Nats-Msg-Id`` a keyed event's JetStream publish carries (SPEC-114 FR-001).
+
+    An event is keyed when it is a ``dict`` whose ``"log_id"`` is an exact, non-empty ``str``: the
+    UUID4 hex string assembly mints for every event, which the published body carries too. The
+    value is read with ``dict``'s own ``get``, past any override a subclass makes, and judged by
+    its exact type and the exact ``str``'s own length, so no ``__eq__``, ``__hash__``,
+    ``__str__`` or other code of the value runs. A ``str`` subclass is refused rather than
+    converted, since converting it would run its code. No key is minted for an event without one:
+    a key minted per round would differ on the resend, which is the one thing a de-duplication key
+    must not do.
+
+    **The key is** ``<subject>:<log_id>``, the sink's own subject, a colon, then the event's
+    ``log_id`` (Andrew's amendment to ruling Q9, 2026-11-30). JetStream de-duplicates per stream,
+    not per subject, so a bare ``log_id`` made the server discard a fan-out: one event sent by two
+    ``NATSSink``s to two subjects of one stream, under ``MultiSink``, was stored once, and the
+    second sink's copy was acknowledged as a duplicate and counted delivered. Prefixed by the
+    subject, the key is still identical on every resend of the event by one sink.
+
+    Args:
+      event: One event of the batch.
+      subject: The sink's subject.
+
+    Returns:
+      ``<subject>:<log_id>``, or ``None`` when the event is not keyed.
+
+    Raises:
+      None.
+    """
+    if not _diag.is_a(event, dict):
+        return None
+    value = dict.get(event, "log_id")
+    if type(value) is not str or not value:
+        return None
+    return f"{subject}:{value}"
 
 
 def _verdict_of(
@@ -286,6 +398,14 @@ def _verdict_of(
     ``RETRYABLE`` if it is still pending then, so a resend never overtakes it. Kept free of
     registrations so a test can plant a wrong verdict here without also removing the counts.
 
+    **SPEC-114 FR-002:** in a round that published something, a keyed JetStream publish that may
+    have landed is ``RETRYABLE`` rather than lost: one whose awaited publish raised a subclass of
+    the builtin ``TimeoutError`` (an ack wait the driver expired), and one abandoned at the
+    deadline. The server discards a second copy with the same ``Nats-Msg-Id``, so the engine's
+    later rounds resend it, and :func:`_marked_of` marks it so each resend is counted in
+    ``resent``. Neither is sink-counted. Every other raise stays ``REJECTED``, and a core publish
+    or an event that is not keyed keeps every fate above.
+
     Args:
       published: The round's publishes.
       unconfirmed: Whether the confirming round trip went unanswered.
@@ -300,17 +420,72 @@ def _verdict_of(
     if not any(state in ("ok", "abandoned") for state in states):
         return (Outcome.RETRYABLE,) * len(states), frozenset(range(len(states)))
     outcomes: list[Outcome] = []
-    for state in states:
+    for index, state in enumerate(states):
         if state == "ok":
             outcomes.append(Outcome.UNKNOWN if unconfirmed else Outcome.ACCEPTED)
         elif state == "abandoned":
+            if index in published.keyed:
+                outcomes.append(Outcome.RETRYABLE)
+                continue
             judged = published.abandoned_counted or unconfirmed
             outcomes.append(Outcome.UNKNOWN if judged else Outcome.ACCEPTED)
-        elif state == "unattempted":
+        elif state == "unattempted" or index in published.timed_out:
             outcomes.append(Outcome.RETRYABLE)
         else:
             outcomes.append(Outcome.REJECTED)
     return tuple(outcomes), frozenset()
+
+
+def _published_something(published: _Published) -> bool:
+    """Reports whether a round published something, read from its fates (SPEC-114).
+
+    An ``ok`` or an ``abandoned`` fate is a publish the driver was handed and may have taken. This
+    is read from the fates and never from the verdict's outcomes, because a keyed abandoned
+    publish's outcome is ``RETRYABLE``, as an unattempted event's is.
+
+    Args:
+      published: The round's publishes.
+
+    Returns:
+      True when any fate is ``ok`` or ``abandoned``.
+
+    Raises:
+      None.
+    """
+    return any(state in ("ok", "abandoned") for state, _ in published.fates)
+
+
+def _marked_of(published: _Published) -> frozenset[int]:
+    """Returns the indices one round marks as possibly landed; pure (SPEC-114 FR-002).
+
+    **A round that published nothing** answers every event ``RETRYABLE``, so the mark is the keyed
+    JetStream publishes whose awaited publish raised an exception
+    :func:`~log_foundry.sinks._classify.may_have_landed` does not clear: the rule *A resend after a
+    send that may have landed is counted…* gives every sink, a deterministic raise such as the
+    driver's ``MaxPayloadError`` included, which over-counts ``resent`` as that decision accepts.
+    A raise from encoding the payload or from building the publish call never reached the driver
+    and is not marked. **A round that published something** marks the keyed publishes
+    :func:`_verdict_of` answers ``RETRYABLE`` because they may have landed: a timed-out one and an
+    abandoned one. A core publish and an event that is not keyed are never marked, since core NATS
+    de-duplicates nothing and only a keyed resend is one the server can discard.
+
+    Args:
+      published: The round's publishes.
+
+    Returns:
+      The indices to mark.
+
+    Raises:
+      None.
+    """
+    if not _published_something(published):
+        return published.reached
+    abandoned = frozenset(
+        index
+        for index, (state, _) in enumerate(published.fates)
+        if state == "abandoned" and index in published.keyed
+    )
+    return published.timed_out | abandoned
 
 
 class NATSSink:
@@ -344,8 +519,10 @@ class NATSSink:
     **Superseded in part by SPEC-090 FR-002**: ``Worker._final_drain`` no longer hands the exit
     backlog over as one batch; it sends it in batches by the steady drain's rule.
 
-    The worst case is therefore ``publish_timeout`` per emit — SPEC-061's two round trips and every
-    publish, a JetStream ack wait included, spend that one deadline — and across the exit drain
+    The worst case is therefore ``publish_timeout`` per ~~emit~~ round — SPEC-061's two round
+    trips and every publish, a JetStream ack wait included, spend that one deadline; since SPEC-114
+    FR-005 an ``emit`` makes up to two rounds, while the worker's ``deliver`` makes one per
+    attempt as before — and across the exit drain
     the ``shutdown()`` budget plus up to two ``publish_timeout``s — the emit in flight when the
     budget runs out and the first attempt of the exit drain's first batch — since
     ``Worker._emit`` declines a retry predicted to end after that deadline (SPEC-062) and
@@ -393,6 +570,16 @@ class NATSSink:
     loses no batch, and a longer one costs the callers one window in all rather than one budget
     each. The wait is work, so it reads no stop signal and a round of the exit drain waits too,
     and it ends inside its call's own deadline, so the exit bound above stands.
+
+    **Superseded by SPEC-114 FR-002 for a keyed event:** every JetStream publish of an event whose
+    ``log_id`` is an exact, non-empty ``str`` carries ``Nats-Msg-Id`` ``<subject>:<log_id>``, so
+    the server discards a second copy within its stream's ``duplicate_window``, while two sinks
+    sending the event to two subjects of one stream each keep theirs, and both endings below now take the
+    same route: a timed-out or abandoned keyed publish is answered ``RETRYABLE``, marked as
+    possibly landed, resent by the engine's later rounds and counted in ``losses().resent``. The
+    sink is not declared ``log_foundry_idempotent``, because it cannot see the stream's window
+    and ``publish_timeout`` has no upper cap. An event that is not keyed, and every core publish,
+    keeps the fates the next paragraph describes.
 
     **A JetStream event with no ack is retried or not depending on how the wait ended**, and the
     asymmetry is recorded rather than removed (``docs/invariants.md``, invariant 2). An ack wait
@@ -453,7 +640,11 @@ class NATSSink:
           publish_timeout: Seconds one whole :meth:`emit` may spend, floored by
             :func:`~log_foundry.sinks._retry.usable_timeout` as ``KafkaSink`` floors its flush
             (SPEC-047 FR-001). It applies to an injected ``client=`` too: it is this sink's own
-            bound over its own loop, not a request made of the driver at connect time.
+            bound over its own loop, not a request made of the driver at connect time. **Since
+            SPEC-114** it bounds each round, and ``emit`` makes up to two (FR-005). The floored
+            value is also declared, privately, as ``_log_foundry_call_budget``, which the worker
+            reads to cap a backlog batch at half of one round at the rate it measured (FR-006);
+            a later assignment to ``publish_timeout`` is not seen there.
           connect_timeout: Seconds the driver may spend on one connection attempt, or ``None``
             to pass nothing and leave the driver's own default (SPEC-047 FR-002).
           max_reconnect_attempts: Attempts the driver makes before giving up, or ``None`` to
@@ -545,6 +736,7 @@ class NATSSink:
         self._subject = subject
         self._jetstream = jetstream
         self.publish_timeout = usable_timeout(publish_timeout, DEFAULT_PUBLISH_TIMEOUT)
+        self._log_foundry_call_budget = self.publish_timeout
         self._drain_timeout = (
             DEFAULT_CLOSE_TIMEOUT
             if drain_timeout is None
@@ -782,7 +974,21 @@ class NATSSink:
 
         ``NATSSink`` takes no ``max_retries``, so the adapter makes one round, as 1.x made one
         publish pass per ``emit``: against a stalled server it still takes one ``publish_timeout``
-        and raises with ``losses()`` unchanged (SPEC-074 FR-004).
+        and raises with ``losses()`` unchanged (SPEC-074 FR-004). **SPEC-114 FR-005:** it runs at
+        most one further round, with no wait before it, when its first round published something
+        (an ``ok`` or ``abandoned`` publish) and left events ``RETRYABLE``: the tail the deadline
+        left unattempted, and a keyed JetStream publish that timed out or was abandoned. The
+        further round is part of the same run, so a resend in it is counted in ``resent``; it
+        reads no stop signal, since it is work rather than a wait, and a first round that
+        published nothing is not followed, so against a server that refuses every publish
+        ``emit`` still raises after one round. Each round keeps its own one-``publish_timeout``
+        deadline, so on an uncontended sink ``emit`` returns within two ``publish_timeout``s plus
+        :data:`CALL_SLACK`; each round takes the lock on its own, so one queued behind another
+        caller's round also waits for that round. A batch whose only publish was abandoned and
+        whose stall outlasts the window makes ``emit`` raise after those two rounds (SPEC-114
+        FR-002), where 1.x returned. The worker reaches this only through ``MultiSink`` or the
+        ``_FactorySink`` that ``configure(sink_factory=)`` installs, which call ``emit``; with the
+        sink bare or under ``FilteringSink`` or ``TransformSink`` it calls :meth:`deliver`.
 
         Args:
           batch: The events to publish. An empty batch is a no-op.
@@ -843,6 +1049,12 @@ class NATSSink:
         SPEC-102 the events a round's deadline left unattempted beside a published one are resent
         by the run's later rounds, and their line is written only by the round that ends the run.
 
+        **SPEC-114 FR-005:** a round that published something, read from its fates, and left
+        events ``RETRYABLE`` asks its run for one further round through the private
+        ``RunContext._want_further``. Only the inline adapter behind :meth:`emit` grants it, so
+        ``emit`` takes at most two rounds and the worker's and the orphan path's runs are
+        unchanged.
+
         Args:
           batch: The events this round is offered.
 
@@ -881,6 +1093,9 @@ class NATSSink:
         outcomes, counted = _verdict_of(report.published, report.unconfirmed)
         self._register(report.published, report.unconfirmed)
         context.sink_counted(counted)
+        context.may_have_landed(_marked_of(report.published))
+        if _published_something(report.published) and Outcome.RETRYABLE in outcomes:
+            context._want_further()
         return Verdict(outcomes=outcomes)
 
     def _register(self, published: _Published, unconfirmed: bool) -> None:
@@ -917,6 +1132,21 @@ class NATSSink:
         names the refused events instead. A detached round, a direct ``deliver`` outside any run,
         is its own last, so it still writes the line at once.
 
+        **SPEC-114 FR-002:** in a round that published something, the line of a keyed JetStream
+        publish that timed out (``NATSSink publish, <Type>``) and of a keyed one abandoned at the
+        deadline (``NATSSink unconfirmed, JetStream publish abandoned``) is not ``ALWAYS``:
+        :func:`_verdict_of` answers those events ``RETRYABLE``, so the run's later rounds resend
+        them, and the line is written only when the run ends on this round with them unresolved,
+        when the engine counts them through ``unresolved``. It is ``SETTLED_LAST``, and so is the
+        unattempted remainder's line, which SPEC-102 made ``LAST``: a round whose only publish is
+        a keyed abandoned one answers every event ``RETRYABLE``, so it can end a run that fails,
+        and a failed run's catcher names its events (the worker's ``batch abandoned`` or ``retry
+        declined`` line, or the raise ``emit`` makes), which a ``LAST`` line would have named a
+        second time. Before SPEC-114 no round that published something could end a failed run,
+        since its published events were ``ACCEPTED`` or ``UNKNOWN``, so for every such round
+        ``SETTLED_LAST`` and ``LAST`` write the same lines. A round that published nothing keeps
+        1.x's per-round count and ``ALWAYS`` line for every raise.
+
         Args:
           published: The round's publishes.
           unconfirmed: Whether the confirming round trip went unanswered.
@@ -929,13 +1159,18 @@ class NATSSink:
         """
         context = run_context()
         states = [state for state, _ in published.fates]
-        landed = any(state in ("ok", "abandoned") for state in states)
-        for state, kind in published.fates:
+        landed = _published_something(published)
+        for index, (state, kind) in enumerate(published.fates):
             if state != "raised":
                 continue
             if not landed:
                 context.count(self.log_foundry_counters, "failed_events", 1, when=When.ALWAYS)
-            context.announce(_publish_line(kind), when=When.ALWAYS, counted_only=not landed)
+            resent = landed and index in published.timed_out
+            context.announce(
+                _publish_line(kind),
+                when=When.SETTLED_LAST if resent else When.ALWAYS,
+                counted_only=not landed,
+            )
         unattempted = states.count("unattempted")
         timeout = self.publish_timeout
         if not landed:
@@ -957,15 +1192,19 @@ class NATSSink:
         if unattempted:
             context.announce(
                 lambda: _diag.lost("event", unattempted, f"NATSSink publish_timeout {timeout}s"),
-                when=When.LAST,
+                when=When.SETTLED_LAST,
             )
         unknown = When.LAST if context.resends_unknown(self) else When.ALWAYS
         abandoned = states.count("abandoned")
         if abandoned and published.abandoned_counted:
             what = published.kind
+            keyed = any(
+                state == "abandoned" and index in published.keyed
+                for index, state in enumerate(states)
+            )
             context.announce(
                 lambda: _diag.lost("event", abandoned, f"NATSSink unconfirmed, {what} abandoned"),
-                when=unknown,
+                when=When.SETTLED_LAST if keyed else unknown,
             )
         if unconfirmed:
             sent = states.count("ok") + (0 if published.abandoned_counted else abandoned)
@@ -1143,6 +1382,35 @@ class NATSSink:
         await asyncio.wait({task for task, _ in pending}, timeout=max(0.0, end - time.monotonic()))
         return not self._publish_stuck()
 
+    def _below_floor(self, deadline: float, prefix: str) -> str | None:
+        """Returns the resume floor's refusal text when too little budget is left (SPEC-114 FR-003).
+
+        Called only after :meth:`_await_stuck` actually waited and the abandoned publish finished.
+        The round's and the flush's texts share this one builder, so their numbers cannot drift:
+        ``left`` and the floor each to three decimals, the budget as every other message prints
+        it.
+
+        Args:
+          deadline: The ``time.monotonic()`` instant the call's own budget ends.
+          prefix: The start of the message, naming what the call would have done.
+
+        Returns:
+          The refusal's text when less than :data:`RESUME_FLOOR` of the budget is left, else
+          ``None``.
+
+        Raises:
+          None.
+        """
+        left = deadline - time.monotonic()
+        floor = RESUME_FLOOR * self.publish_timeout
+        if left >= floor:
+            return None
+        return (
+            f"{prefix}: {left:.3f}s of the {self.publish_timeout}s budget was left after waiting "
+            f"for a publish abandoned at an earlier deadline, below the resume floor of "
+            f"{floor:.3f}s"
+        )
+
     def _publish_stuck(self) -> bool:
         """Reports whether a publish abandoned at an earlier deadline is still pending.
 
@@ -1221,6 +1489,10 @@ class NATSSink:
         nothing; one still pending when the window ends refuses the round with the latch's error,
         nothing published and no counter moved. The PING latch is not read here: it is read
         before the lock only, and a probe still outstanding is waited on by :meth:`_await_probe`.
+        **SPEC-114 FR-003:** a round that did wait, and whose publish finished with less than
+        :data:`RESUME_FLOOR` of its budget left, is refused the same way, by the floor's own
+        error, rather than publishing into the sliver. Whether it waited is read before the wait,
+        with the same read :meth:`_await_stuck` makes, on the loop thread with no await between.
 
         For a client the sink connected itself, a publish is made only after the server answers a
         round trip inside the round's one ``publish_timeout`` deadline, in both core and JetStream
@@ -1244,8 +1516,9 @@ class NATSSink:
         reported. JetStream mode has no such step, since each publish already awaited its ack,
         and an injected client has none either. The second round trip is sent only while the
         client still reports itself connected. When the buffer does not drain, a probe is left
-        outstanding (:meth:`_confirm`), aged from the start of this call, so the latch already
-        holds when this call returns.
+        outstanding (:meth:`_confirm`), ~~aged from the start of this call, so the latch already
+        holds when this call returns~~ aged from when it was sent (SPEC-114 FR-004), so a call
+        within one window of it waits on it and a call after the window is refused at once.
 
         Nothing is counted on the loop thread: the round's counts and lines are registered on the
         caller's thread from the report this returns, so none depends on a context reaching the
@@ -1262,8 +1535,12 @@ class NATSSink:
         """
         deadline = time.monotonic() + self.publish_timeout
         refusal = f"NATSSink published none of {len(batch)} event(s)"
+        waited = self._publish_stuck()
         if not await self._await_stuck():
             return _Report(self._stuck_error(refusal))
+        short = self._below_floor(deadline, refusal) if waited else None
+        if short is not None:
+            return _Report(SinkDeliveryError(short))
         if not self._is_connected():
             return _Report(SinkDeliveryError(f"{refusal}: the client is disconnected"))
         probing = self._probing()
@@ -1390,9 +1667,9 @@ class NATSSink:
     def _latched(self) -> bool:
         """Reports whether the outstanding probe is known to be unanswered (SPEC-061 FR-002).
 
-        Read by caller threads **before** they take the lock and without one, so a stall costs
-        one caller one ``publish_timeout`` and every later caller is refused at once instead of
-        queueing on the lock for its own ``publish_timeout`` — which on the orphan path is the
+        Read by caller threads **before** they take the lock and without one, so once the probe's
+        window has passed every later caller is refused at once instead of queueing on the lock
+        for its own ``publish_timeout`` — which on the orphan path is the
         application's thread (invariant 4). It is a pure function of one reference load:
         ``self._probe`` is replaced only by whole-tuple assignment on the loop thread, so a load
         sees the old tuple or the new one and never a mix, and nothing here mutates. A stale load
@@ -1414,9 +1691,9 @@ class NATSSink:
 
         Returns:
           True while the outstanding probe has gone unanswered for at least ``publish_timeout``
-          since the instant it is aged from (when it was sent, or for a probe
-          :meth:`_confirm` left behind, the start of the call whose budget it spent) and the
-          driver has not reconnected since.
+          since it was sent (since SPEC-114 FR-004 for the probe :meth:`_confirm` leaves behind
+          too, which was dated from the start of the call whose budget it spent) and the driver
+          has not reconnected since.
 
         Raises:
           None.
@@ -1424,10 +1701,10 @@ class NATSSink:
         probe = self._probe
         if probe is None:
             return False
-        task, silent_since, reconnects = probe
+        task, sent_at, reconnects = probe
         return (
             not task.done()
-            and time.monotonic() - silent_since >= self.publish_timeout
+            and time.monotonic() - sent_at >= self.publish_timeout
             and self._reconnects() == reconnects
         )
 
@@ -1466,9 +1743,9 @@ class NATSSink:
         probe = self._outstanding_probe()
         if probe is None:
             probe = self._send_probe()
-        task, silent_since, reconnects = probe
+        task, sent_at, reconnects = probe
         now = time.monotonic()
-        wait = min(deadline - now, self.publish_timeout - (now - silent_since))
+        wait = min(deadline - now, self.publish_timeout - (now - sent_at))
         await asyncio.wait({task}, timeout=max(0.0, wait))
         if not task.done() or task.cancelled() or task.exception() is not None:
             return False
@@ -1486,7 +1763,7 @@ class NATSSink:
           None.
 
         Returns:
-          The pending probe's ``(task, silent_since, reconnects)``, or None when there is none.
+          The pending probe's ``(task, sent_at, reconnects)``, or None when there is none.
 
         Raises:
           None.
@@ -1496,30 +1773,28 @@ class NATSSink:
             self._probe = probe = None
         return probe
 
-    def _send_probe(
-        self, silent_since: float | None = None
-    ) -> tuple[asyncio.Task[Any], float, int]:
+    def _send_probe(self) -> tuple[asyncio.Task[Any], float, int]:
         """Sends one PING through the driver's public ``flush`` and records it as the probe.
 
         The caller has established that no probe is outstanding, so at most one ever is. The tuple
         is assigned whole, which is what lets :meth:`_latched` read it without a lock. Its second
-        field is the instant the latch ages it from, which is when the PING is sent unless the
+        field is the instant the latch ages it from, ~~which is when the PING is sent unless the
         caller dates it earlier (:meth:`_confirm` dates it from the start of the call whose budget
-        the stall spent; :data:`DRIVER_DEADLINE_MARGIN` states the rule).
+        the stall spent)~~ which since SPEC-114 FR-004 is always when the PING is sent, the probe
+        :meth:`_confirm` leaves behind included (:data:`DRIVER_DEADLINE_MARGIN` states the rule).
 
         Args:
-          silent_since: The ``time.monotonic()`` instant to age the probe from, or None for now.
+          None.
 
         Returns:
-          The new probe's ``(task, silent_since, reconnects)``.
+          The new probe's ``(task, sent_at, reconnects)``.
 
         Raises:
           None.
         """
         task = self._loop.create_task(self._client.flush(timeout=PROBE_FLUSH_TIMEOUT))
         task.add_done_callback(_retrieve)
-        since = time.monotonic() if silent_since is None else silent_since
-        probe = (task, since, self._reconnects())
+        probe = (task, time.monotonic(), self._reconnects())
         self._probe = probe
         return probe
 
@@ -1534,20 +1809,20 @@ class NATSSink:
         probe is ever outstanding, because the fresh one goes out only once the old one finished.
 
         When the buffer does not drain by the deadline nothing can confirm it, and with ``arm`` a
-        probe is left outstanding without being waited for, so :meth:`_latched` has a PING to age
-        and the callers after this one are refused at once rather than each spending a budget
-        behind a buffer that is not moving. That probe is aged from the start of the call whose
-        budget it spent, ``deadline - publish_timeout``, not from when it was sent: the drained
-        wait fails only once the deadline has passed, so the probe is already ``publish_timeout``
-        old when it is sent and the latch holds for the very next caller, deterministically. Dated
-        when the wait failed, the next caller waited a whole budget more (diff review frame 3,
-        finding 2: 1.002 s at ``publish_timeout=1.0`` on the real driver); dated when the drained
-        wait began, it still waited for whatever the probe and the publishes had taken, which made
-        the latch test flake when a slow pre-publish PONG ate the budget. Only ``emit`` and
-        ``flush`` arm, and both pass a ``publish_timeout`` deadline. That PING is sent over the
-        undrained buffer,
-        and the rule above is what keeps it from ever confirming anything. ``close()`` passes
-        ``arm=False``, since no call follows it.
+        probe is left outstanding without being waited for, so :meth:`_latched` has a PING to age.
+        ~~That probe is aged from the start of the call whose budget it spent, ``deadline -
+        publish_timeout``, not from when it was sent, so the latch holds for the very next caller
+        (diff review frame 3, finding 2).~~ **Superseded by SPEC-114 FR-004:** it is aged from the
+        instant it is sent. Dated from the start of the call, it was one window old the instant it
+        was sent, so the very next caller was refused at once, and a stall a little longer than one
+        budget lost a batch on an owned core client where every other client keeps it (M1: 163 to
+        173 of 900 events at a 1.2-budget stall, none with send-time dating). Now a caller within
+        that window reuses the probe and waits on it, for at most the rest of the window, and
+        publishes if the server answers; one after the window is refused at once, as before. In a
+        dead stall that costs the next caller one extra wait of up to a budget (M1: 0.99 s), after
+        which both datings refuse at once. Only ``emit`` and ``flush`` arm. That PING is sent over
+        the undrained buffer, and the rule above is what keeps it from ever confirming anything.
+        ``close()`` passes ``arm=False``, since no call follows it.
 
         Args:
           deadline: The ``time.monotonic()`` instant this call's own budget ends.
@@ -1561,7 +1836,7 @@ class NATSSink:
         """
         if not await self._drained(deadline):
             if arm and self._outstanding_probe() is None:
-                self._send_probe(silent_since=deadline - self.publish_timeout)
+                self._send_probe()
             return False
         if self._outstanding_probe() is not None and not await self._await_probe(deadline):
             return False
@@ -1815,6 +2090,16 @@ class NATSSink:
         a resend cannot duplicate it. It is counted and announced only if it is still unresolved
         when the run ends, by the round that ended it.
 
+        **SPEC-114 FR-001 and FR-002:** each JetStream publish of a keyed event (:func:`_key_of`)
+        carries ``Nats-Msg-Id`` ``<subject>:<log_id>``, and its index is recorded as keyed once the
+        publish was handed to the driver. A raise from the awaited publish arrives wrapped in
+        :class:`_PublishRaisedError`, so it is told apart from a raise while encoding the payload or
+        building the call, which never reached the driver: only the first records the keyed index
+        as timed out (a subclass of the builtin ``TimeoutError``, read through the type's MRO with
+        :func:`~log_foundry._diag.is_a`) or reached (not cleared by
+        :func:`~log_foundry.sinks._classify.may_have_landed`). Neither read runs any code of the
+        exception's class. A core publish is never keyed.
+
         Args:
           batch: The events to publish.
           deadline: The ``time.monotonic()`` instant the whole emit must finish by.
@@ -1827,24 +2112,50 @@ class NATSSink:
         """
         target = self._client.jetstream() if self._jetstream else self._client
         fates: list[tuple[str, str]] = []
-        for event in batch:
+        keyed: set[int] = set()
+        timed_out: set[int] = set()
+        reached: set[int] = set()
+        for index, event in enumerate(batch):
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 break
+            key = _key_of(event, self._subject) if self._jetstream else None
             try:
                 payload = json.dumps(event).encode("utf-8")
-                if not await self._publish_bounded(target, payload, remaining):
+                if not await self._publish_bounded(target, payload, remaining, key):
                     fates.append(("abandoned", ""))
+                    if key is not None:
+                        keyed.add(index)
                     break
+            except _PublishRaisedError as raised:
+                error = raised.error
+                fates.append(("raised", _diag.type_name(error)))
+                if key is not None:
+                    keyed.add(index)
+                    if _diag.is_a(error, TimeoutError):
+                        timed_out.add(index)
+                    if may_have_landed(error):
+                        reached.add(index)
             except Exception as err:
                 fates.append(("raised", _diag.type_name(err)))
             else:
                 fates.append(("ok", ""))
+                if key is not None:
+                    keyed.add(index)
         fates.extend([("unattempted", "")] * (len(batch) - len(fates)))
         kind = "JetStream publish" if self._jetstream else "publish"
-        return _Published(fates, self._jetstream or not self._probing(), kind)
+        return _Published(
+            fates,
+            self._jetstream or not self._probing(),
+            kind,
+            frozenset(keyed),
+            frozenset(timed_out),
+            frozenset(reached),
+        )
 
-    async def _publish_bounded(self, target: Any, payload: bytes, remaining: float) -> bool:
+    async def _publish_bounded(
+        self, target: Any, payload: bytes, remaining: float, key: str | None = None
+    ) -> bool:
         """Runs one publish as a task and waits for it under the remaining budget.
 
         A JetStream publish is also given the driver's ``timeout`` for its ack wait, through
@@ -1860,20 +2171,38 @@ class NATSSink:
         was abandoned, which the latch ages from (SPEC-104 FR-001), until its done callback clears
         it.
 
+        **SPEC-114 FR-001:** a JetStream publish of a keyed event passes ``headers={"Nats-Msg-Id":
+        key}``, the driver's own argument, so the server discards a second copy it has already
+        stored within its stream's ``duplicate_window``; an event that is not keyed, and every
+        core publish, passes no ``headers`` at all. An injected client whose ``publish`` refuses
+        the argument raises ``TypeError`` at the call that builds the publish, before anything
+        reaches the driver, and that raise propagates as it is. Only a raise from the awaited
+        task is wrapped in :class:`_PublishRaisedError`, which is how :meth:`_publish_all` knows the
+        driver was handed the publish.
+
         Args:
           target: The client or JetStream context to publish on.
           payload: The encoded event.
           remaining: Seconds left in the batch's deadline.
+          key: The ``Nats-Msg-Id``, ``<subject>:<log_id>``, for a keyed JetStream publish, else
+            ``None``.
 
         Returns:
           True when the publish completed within the budget, False when it was abandoned.
 
         Raises:
-          Exception: Whatever the completed publish raised.
+          _PublishRaisedError: Holding whatever the awaited publish raised.
+          Exception: Whatever building the publish call raised, unwrapped.
         """
         if self._jetstream:
+            keyed: dict[str, dict[str, str]] = (
+                {} if key is None else {"headers": {"Nats-Msg-Id": key}}
+            )
             publish = target.publish(
-                self._subject, payload, timeout=_driver_timeout(remaining, DEFAULT_ACK_TIMEOUT)
+                self._subject,
+                payload,
+                timeout=_driver_timeout(remaining, DEFAULT_ACK_TIMEOUT),
+                **keyed,
             )
         else:
             publish = target.publish(self._subject, payload)
@@ -1886,7 +2215,10 @@ class NATSSink:
             self._stuck = (*self._stuck, (task, time.monotonic()))
             task.add_done_callback(self._unstick)
             return False
-        task.result()
+        try:
+            task.result()
+        except Exception as err:
+            raise _PublishRaisedError(err) from err
         return True
 
     def _unstick(self, task: asyncio.Task[Any]) -> None:
@@ -1941,8 +2273,10 @@ class NATSSink:
         Raises:
           SinkDeliveryError: The sink is closed or closing, this is a forked child, either latch
             holds (the abandoned-publish one once its publish is one ``publish_timeout`` old, or
-            when that publish is still pending at the end of this call's wait on it), the round
-            trip went unanswered or the client is disconnected, or the backstop bound expired.
+            when that publish is still pending at the end of this call's wait on it), that
+            publish finished with less than :data:`RESUME_FLOOR` of the budget left (SPEC-114
+            FR-003), the round trip went unanswered or the client is disconnected, or the
+            backstop bound expired.
           Exception: Whatever an injected client's driver raises while flushing.
         """
         self._refuse_outside_the_lock("NATSSink cannot flush")
@@ -1963,7 +2297,11 @@ class NATSSink:
         Its first step, for every client, is :meth:`_await_stuck`, as for a round (SPEC-104
         FR-002): an abandoned publish still pending when its window ends refuses the flush with
         the latch's error before anything reaches the driver, and one that finished lets the
-        flush go on under what remains of its deadline.
+        flush go on under what remains of its deadline. **SPEC-114 FR-003:** when it did wait and
+        less than :data:`RESUME_FLOOR` of the budget is left, the flush raises the floor's error
+        instead of attempting the client's flush or :meth:`_confirm` with what is left, so a
+        refused flush leaves no probe behind and arms no latch (P1: a 5 ms injected flush right
+        after such an abandonment raised "did not return" with about 3 ms left).
 
         Args:
           None.
@@ -1972,13 +2310,18 @@ class NATSSink:
           None.
 
         Raises:
-          SinkDeliveryError: A probed client is disconnected or did not answer the round trip, or
-            an abandoned publish was still pending when its window ended.
+          SinkDeliveryError: A probed client is disconnected or did not answer the round trip, an
+            abandoned publish was still pending when its window ended, or it finished with less
+            than the resume floor of the budget left.
           Exception: Whatever an injected client's driver raises while flushing.
         """
         deadline = time.monotonic() + self.publish_timeout
+        waited = self._publish_stuck()
         if not await self._await_stuck():
             raise self._stuck_error("NATSSink cannot flush")
+        short = self._below_floor(deadline, "NATSSink cannot flush") if waited else None
+        if short is not None:
+            raise SinkDeliveryError(short)
         if not self._probing():
             await self._flush_client(deadline)
             return

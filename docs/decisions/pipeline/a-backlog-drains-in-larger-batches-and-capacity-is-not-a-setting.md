@@ -1,7 +1,7 @@
 ---
 type: Decision
 title: "A backlog drains in larger batches, and capacity is not a setting"
-description: "with an item waiting when the count trigger fires, a batch grows by whole submissions up to half a flush interval of the sink's measured rate, never past 1,000 events unless it holds at most `batch_size` submissions; with nothing waiting it is the count trigger's batch, and no argument, setting or environment variable sizes the batch, the cap, the queue or the interval. (SPEC-090)"
+description: "with an item waiting when the count trigger fires, a batch grows by whole submissions up to half a flush interval of the sink's measured rate, and at most half the per-call budget a sink declares privately (`NATSSink`'s `publish_timeout`), never past 1,000 events unless it holds at most `batch_size` submissions; with nothing waiting it is the count trigger's batch, and no argument, setting or environment variable sizes the batch, the cap, the queue or the interval. (SPEC-090, SPEC-114)"
 ---
 
 **Andrew's answer.** Asked on 2026-11-15 "For burst capacity, should the worker send larger
@@ -42,6 +42,23 @@ so the steady drain and the exit drain decide a batch boundary the same way, inv
   margin, when the exit budget's prediction would let the next batch start (*The exit drain
   declines a retry, or a later batch, predicted to end past the shutdown deadline*,
   `docs/decisions/sink-lifecycle/`). With an ample budget it never binds.
+- **A sink's declared per-call budget caps the target** (SPEC-114 FR-006). For a sink that
+  declares one, the rate rule's target is also at most `events / elapsed × budget / 2`, so a batch
+  fits half of one call at the rate just measured and a call's deadline rarely falls mid-batch.
+  `Worker._rate_target` is the one expression `_set_target` and a declined exit batch's restore
+  both use. The budget is the private `_log_foundry_call_budget`, read statically from the sink the
+  worker holds with `_engine.declared_call_budget`, an exact, finite `int` or `float` above zero
+  and anything else undeclared, a property's getter never run. `NATSSink` declares its floored
+  `publish_timeout`; `FilteringSink` and `TransformSink` forward it through `copy_budget`;
+  `MultiSink` copies nothing, and `configure(sink_factory=)`'s `_FactorySink` learns its sink only
+  after building it, so neither is capped. It only lowers a target, so the exit fit above is
+  unchanged, and at the defaults, a 10 s `publish_timeout` and a 1.0 s `flush_interval`, it never
+  binds, since it binds only when the budget is below the interval. It is not a setting: no
+  public name is added, and the budget is the sink's own existing bound. P3 (a JetStream
+  `NATSSink`, a 2 ms ack, 200 spans, a 0.15 s budget, 20 runs a cell under 20 to 40 busy loops
+  on 10 cores): SPEC-090's rule lost a tail in 4, 0 and 10 of 20 runs across three sets; with the
+  cap, 0 of 20, in batches of about 30 and about 16 `deliver` calls against 10, at no cost in
+  total time.
 - **The cap is 1,000 events**, the private constant `_BACKLOG_BATCH_CAP`, a ceiling except for a
   batch of at most `batch_size` submissions, which the count trigger sent before this rule too.
 
@@ -112,6 +129,9 @@ fast abandons its batch whole, so the cap bounds that loss.
   has. A batch holds references the queue already held, so growing it moves no memory bound.
 - **A fixed cap with no measured rate**, and **a target of a whole interval**: each measured
   against a per-event sink, above.
+- **A per-call cap from the worker's whole rounds**, `rate × (max_retries + 1) × publish_timeout
+  / 2` (SPEC-114). It also lost 0 of 40 in P3, but leaves a round's deadline free to fall
+  mid-batch, where half of one round does not.
 - **A cap of 2,000.** It dropped fewer submissions on `p13`, whose sink costs the same per call at
   any size, which no shipped sink above 1,000 events does.
 - **At exit, reading a zero target as the cap** (SPEC-103's A). A sink that recovers by exit was
@@ -140,6 +160,14 @@ exit drain's budget for the batches this sends at exit is *The exit drain declin
 later batch, predicted to end past the shutdown deadline* (`docs/decisions/sink-lifecycle/`).
 
 ## History
+
+### 2026-11-30
+
+- **Refined** by SPEC-114 FR-006: the size target is also capped at half the per-call budget a
+  sink declares under the private `_log_foundry_call_budget`, which `NATSSink` declares as its
+  `publish_timeout` and `FilteringSink` and `TransformSink` forward. The fence names the cap and
+  the sink that sets it; no public name is added, so the rest of the fence stands. The whole-rounds
+  cap is rejected, with its reason.
 
 ### 2026-11-24
 

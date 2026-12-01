@@ -156,3 +156,73 @@ def test_the_forwarded_stop_signal_cuts_an_engine_childs_backoff(
         timer.cancel()
     assert time.monotonic() - started < 10.0
     assert child.calls == 2
+
+
+# --- SPEC-114 FR-005: a NATSSink child's emit resends the tail a young stall left ---------------
+
+YOUNG_BUDGET = 0.4
+"""``spec104_nats_twin_paths.py``'s ``P``; its ``young`` stall is 1.5 of these."""
+
+
+class _ListSink:
+    """The probe's second child: keeps every batch it is handed."""
+
+    def __init__(self) -> None:
+        self.got: list[dict[str, object]] = []
+
+    def emit(self, batch: list[dict[str, object]]) -> None:
+        self.got.extend(batch)
+
+
+@pytest.mark.parametrize("phase", ["steady", "exit"])
+def test_a_natssink_child_delivers_a_young_stalls_batch_whole(
+    phase: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """SPEC-114 FR-005 AC9: ``spec104_nats_twin_paths.py multi <phase> young``, ported.
+
+    A JetStream ``NATSSink`` under ``MultiSink`` beside a list sink; the first publish after the
+    trigger stalls 1.5 budgets. ``MultiSink`` calls the child's ``emit``, whose first round
+    abandons that publish and leaves the tail unattempted, and whose further round waits for the
+    publish, which finishes with half a budget left, and resends it with the tail. Every event
+    reaches the ``NATSSink``, and neither the tail's ``publish_timeout`` line nor the abandoned
+    line is written, where before SPEC-114 the steady drain lost the tail of the stalled batch.
+    The double models the server's de-duplication, so the resent publish is held once.
+    """
+    import log_foundry
+    from conftest import install_worker
+    from log_foundry.sinks.nats import NATSSink
+    from test_sinks_nats import ExitStallClient, _traced, _wait_until
+
+    client = ExitStallClient("transient", YOUNG_BUDGET)
+    nats = NATSSink("logs", client=client, jetstream=True, publish_timeout=YOUNG_BUDGET)
+    worker = Worker(
+        MultiSink(nats, _ListSink()),
+        batch_size=50,
+        flush_interval=0.05 if phase == "steady" else 3600.0,
+    )
+    install_worker(worker)
+    if phase == "exit":
+        client.trigger = worker._stop.is_set
+        for _ in range(100):
+            _traced()
+        log_foundry.shutdown(timeout=10)
+    else:
+        trigger = threading.Event()
+        client.trigger = trigger.is_set
+        trigger.set()
+        for _ in range(25):
+            _traced()
+        assert _wait_until(lambda: bool(client.stalls), within=5.0), "the stall never began"
+        for _ in range(75):
+            _traced()
+        log_foundry.flush(timeout=10)
+        log_foundry.shutdown(timeout=10)
+    health = log_foundry.health()
+    err = capsys.readouterr().err
+
+    assert client.stalls and client.stalls[0][1] is not None, client.stalls
+    assert len(set(client.received)) == len(client.received) == health.events.accepted, (
+        f"{len(client.received)} of {health.events.accepted} events reached the NATSSink"
+    )
+    assert "NATSSink publish_timeout" not in err, err
+    assert "JetStream publish abandoned" not in err, err
