@@ -87,7 +87,9 @@ them, or fail the same way.
 A sixth joins them with SPEC-061 FR-003: a core `NATSSink` batch whose confirming round trip went
 unanswered is counted in `failed` and announced once, never retried, because the bytes are in
 flight to a server that may yet process them (five of five did after a `docker unpause`) and a
-retry would duplicate them; the next call is refused instead, so the stall is still reported.
+retry would duplicate them; the next call is refused instead (since SPEC-114 FR-004 a call within
+one `publish_timeout` of the left-behind probe's send waits on that probe first, and publishes if
+the server answers), so the stall is still reported.
 So is a `NATSSink` publish the driver never returned from within the budget, on every path where
 no confirmation will judge it — JetStream, and an injected client of either mode — counted as
 unconfirmed where it is abandoned, ~~with every later call refused while it is still pending~~
@@ -110,9 +112,32 @@ where before that could happen only in a batch's first round. For an expired Jet
 that is the duplicating half above, since the server may have persisted the event; for any other
 raise, a deterministic one such as the driver's `MaxPayloadError` or `OutboundBufferLimitError`
 included, it is an over-count of `failed` alone, which this invariant records below as `NATSSink`'s
-per-call count. The
+per-call count. ~~The
 closure is `architecture.md` §12's `Nats-Msg-Id` deduplication item, which
-makes a retry safe.
+makes a retry safe.~~ — **closed by SPEC-114 for a keyed event**, below.
+**Since SPEC-114 a keyed JetStream publish is resent, marked and counted** (FR-001, FR-002; an
+event is keyed when its `log_id` is an exact, non-empty `str`, as every assembled event's is). It
+carries `Nats-Msg-Id`, `<subject>:<log_id>` (per stream, so two sinks on two subjects of one
+stream each keep theirs), so the server discards a second copy inside its stream's
+`duplicate_window`. In a round that published something, a keyed publish whose ack wait expired or
+that was abandoned is answered `RETRYABLE`, marked as possibly landed and not counted where it
+failed; the run's later rounds resend it, each resend counted in `resent`, and its line is written
+only if the run settles on that round. In a round that published nothing, a keyed publish that
+raised from the driver is marked too, unless `_classify.may_have_landed` clears its exception. So
+the asymmetry above now holds only for a core publish and for an event with no usable `log_id`: an
+abandoned keyed JetStream publish is no longer lost, and an expired one is no longer resent
+uncounted. **A keyed JetStream batch whose only publish was abandoned now fails where it settled**,
+when the stall outlasts the rounds: nothing in the run is accepted and the event is still
+`RETRYABLE`. The worker counts it in `batch_lost` and `failed_batches` and `flush()` turns falsy; a
+bare `emit` raises the latch's `SinkDeliveryError` after its two rounds; and an orphan-path call
+counts it in `orphan_lost`, where the sink counted it in `failed`. The event is counted either way,
+by whoever caught the failure. Since SPEC-114 `emit` also runs one further round, with no wait,
+after a first round that published something and left events `RETRYABLE` (FR-005), so a `NATSSink`
+under `MultiSink`, built by `configure(sink_factory=)`, or under a wrapper's 1.x `emit` gets the
+resend of its tail too; a round whose wait for
+an abandoned publish leaves it below `RESUME_FLOOR` refuses whole rather than publishing into the
+sliver (FR-003); and the worker caps a backlog batch at half of what the sink delivers in one
+`publish_timeout` (FR-006).
 At every shipped site that decides a per-event drop, a `dropped` count is made only by an `emit`
 that returned; one that raised counts none of them, and whoever caught it — the worker, the
 orphan path or `MultiSink` — owns the batch. The sites are the drops `TransformSink`,
@@ -169,7 +194,8 @@ retry of an adapter's raise counts no drop twice. `failed_events` takes each eve
 run, never once per round, and is the same upper bound as every `failed`: an event of a failed run
 is also in its catcher's term. The engine is a fourth catcher, for a `deliver` that raised. The
 contract gives the never-retried losses above their outcomes — `UNKNOWN` for an unadjudicable
-response and both NATS cases, `REJECTED` for a sender fault, `DROPPED` for an oversized,
+response and both NATS cases (but a keyed JetStream abandoned publish, which since SPEC-114 is
+`RETRYABLE` and marked in a round that published something), `REJECTED` for a sender fault, `DROPPED` for an oversized,
 unencodable or id-callable failure, and `SKIPPED`, counted in the wrapper's own `_dropped`, for a
 wrapper's per-event failure (SPEC-072 FR-003) — and the engine resends none of them unless
 the sink declares itself idempotent, which no shipped sink does. The HTTP family defines
@@ -229,8 +255,11 @@ and `tests/test_engine_sinks_roster.py` (every engine sink's counts and the deri
 SPEC-074), `tests/test_wrapper_verdicts.py` and `tests/test_multi_engine_children.py` (a wrapper's
 ledger against the bare sink's over real HTTP, SQS and NATS sinks, and an engine child's counts
 under `MultiSink`, SPEC-075), `tests/test_sinks_nats_engine_matrix.py` (NATS held to 1.x's ledger as recorded,
-except the eight worker cells SPEC-102 names) and `tests/test_sinks_nats_unattempted.py` (a NATS
-round's unattempted tail resent and counted once, SPEC-102);
+except the eight cells SPEC-102 names on the worker path and SPEC-114 on the `emit` path) and
+`tests/test_sinks_nats_unattempted.py` (a NATS round's unattempted tail resent and counted once,
+SPEC-102); `tests/test_sinks_nats_keyed.py` (a keyed JetStream publish resent, marked and counted,
+every JetStream matrix case run keyed against unkeyed, SPEC-114) and
+`tests/test_sinks_nats_emit_rounds.py` (`emit`'s one further round, SPEC-114);
 `tests/test_file_sink_deliver.py` (the file sinks' counts once per run, the torn event's
 `UNKNOWN` and the declined-run residue, SPEC-082); `tests/test_stream_sink_deliver.py` (the stream
 sinks' counts once per run, a handed line's `UNKNOWN` or latched `REJECTED`, SPEC-084);
@@ -277,7 +306,8 @@ predicted to end past `shutdown()`'s deadline, as the 1.x `emit` loop does. Sinc
 module but the engine waits or holds a backoff constant (`pubsub`'s wait on its own futures is not a
 backoff, nor since SPEC-094 is `kafka`'s on its own delivery reports or since SPEC-093 `_socket`'s on
 the peer's acknowledgement of its own frames, and nor is `NATSSink`'s wait on its own abandoned publish, which ends one `publish_timeout`
-after the abandonment and inside the call's own deadline, SPEC-104): every SDK, driver and socket sink waits through the engine, and none holds its transport
+after the abandonment and inside the call's own deadline, SPEC-104, and after which a call left
+below `RESUME_FLOOR`, a quarter of its budget, refuses rather than publishing, SPEC-114): every SDK, driver and socket sink waits through the engine, and none holds its transport
 lock across a wait, so a `close()` during a backoff returns at once and the next round is refused.
 Since SPEC-076 the overlap of a `close()` with a call still inside one sink is bounded too: a
 `SERIAL` guard's close waits for at most the one section holding the transport lock when it
@@ -298,6 +328,15 @@ close runs inline, an explicit `shutdown(timeout=t)` over such a server can retu
 `overflow_timeout` past `t`, the shape of 1.x's close and of `KafkaSink.close()`'s
 `flush(flush_timeout)` (measured: `shutdown(timeout=1.0)` took 6.06 s at `overflow_timeout=6`;
 `architecture.md` §12, the closer-grace item).
+Since SPEC-114 FR-005 a `NATSSink` the worker reaches through `emit` — under `MultiSink`, or
+built by `configure(sink_factory=)`, whose `_FactorySink` offers no `deliver` — can take two
+`publish_timeout`s per attempt, since its `emit` runs one further round after a first round that
+published something and left events to resend. The exit drain's arithmetic, the `shutdown()`
+budget plus up to two attempts (the one in flight when the budget runs out and the exit drain's
+first batch's first attempt), counts one `publish_timeout` an attempt, so such an exit can overrun
+the budget by up to four `publish_timeout`s, beside the other children's time (`nats.py`,
+`DEFAULT_PUBLISH_TIMEOUT`). A `NATSSink` the worker holds bare or under `FilteringSink` or
+`TransformSink` is reached through `deliver`, and keeps the one-`publish_timeout` attempt.
 An engine run whose stop event's `wait` raises announces it once and sleeps the rest of its waits,
 each still capped, rather than letting the exception out or skipping a wait; and an engine sink that
 declares no `log_foundry_stop_signal` sleeps its waits on the orphan path and in the adapter, as a
@@ -410,6 +449,13 @@ That is the price of not losing a batch to a stall a little longer than one budg
 after the window is still refused at once. Probes:
 `docs/audits/2026-11-14-probes/core-pipeline/spec104_nats_queued_orphan.py`, and
 `spec104_nats_flush_overrun.py` and `spec104_nats_swap_cost.py` beside it.
+Since SPEC-114 two more such waits fall there. A level call on the orphan path that reaches the
+`NATSSink` through `emit`, under `MultiSink`, under `configure(sink_factory=)`'s `_FactorySink`
+or a wrapper's 1.x `emit`, can make two rounds of
+one `publish_timeout` each (FR-005), so it can block the caller's thread for up to two
+`publish_timeout`s, and about three when it queues on the sink's lock behind another round. And
+on an owned core client, a call made within one `publish_timeout` of the probe a confirmation left
+behind waits on that probe, where it was refused at once (FR-004).
 Since SPEC-094 a `KafkaSink` or `GooglePubSubSink` round waits for the client's reports on its own
 messages, so an `emit` costs a broker round trip on the calling thread, which on the orphan path is
 the application's own, beside core `NATSSink`'s; against a broker that never answers, a level call
@@ -676,8 +722,10 @@ the worker calls the family's `deliver` and a `REJECTED` event is final. A core
 `NATSSink` batch whose confirming round trip went unanswered leaves them too (SPEC-061 FR-003):
 `emit` returns having counted the batch in `failed` and announced it once, because its bytes are in
 flight to a server that may yet process them, and the next call is refused by the probe or its
-latch, so a sustained stall is still reported as failed batches and only the one batch that
-straddles its onset is counted rather than raised.
+latch (since SPEC-114 FR-004 a call within one `publish_timeout` of that probe's send waits on it
+and publishes if the server answers, and only a later one is refused at once), so a sustained
+stall is still reported as failed batches and only the one batch that straddles its onset is
+counted rather than raised.
 Since SPEC-093 a `SentrySink` batch with at least one event the Sentry SDK discarded at capture and
 none sent returns rather than raising, its discards counted in `discarded` (reported as `dropped`)
 and its failures in `transport_errors`, because a resend would roll the sampler again and hand
@@ -695,6 +743,12 @@ accepted, its events counted in `failed_events` and resent only by a sink that d
 a run of nothing but `DROPPED` events, counted in `dropped_events`, and a run of nothing but
 `SKIPPED` events, a deliberate non-send the engine counts nowhere. An exception escaping `deliver`
 is not this exception: no response is in hand, so its round's events fail the run.
+**A keyed JetStream `NATSSink` publish abandoned at the deadline is no longer such an `UNKNOWN`**
+(SPEC-114 FR-002, a 1.x change accepted by ruling Q9). It carries `Nats-Msg-Id`, so it is answered
+`RETRYABLE`, marked and resent, and a run of nothing else, whose stall outlasts its rounds, ends
+with nothing accepted and fails where it settled: the worker's `flush()` turns falsy and the batch
+is counted in `failed_batches`, a bare `emit` raises the latch's `SinkDeliveryError` after its two
+rounds, and the orphan path counts it in `orphan_lost`.
 A second recorded exception, separate from the may-have-landed ones above: a write that fails
 partway. ~~A stream write that fails partway can land events twice, accepted for 1.2.0 (Andrew's
 ruling, 2026-11-13). A `StdoutSink` or `StderrSink` stream that raises after it took earlier lines
@@ -1031,6 +1085,13 @@ frozen 1.x surface, so it is kept rather than refused, and its docstring says it
 `fifo=False` on a queue URL or topic ARN ending in `.fifo` is accepted on `SQSSink` and `SNSSink`,
 because AWS requires every FIFO name to end so but does not say a standard name cannot; on a real
 FIFO destination its every send fails, counted and announced (SPEC-016 FR-006, SPEC-100 FR-001).
+An injected `client=` whose JetStream `publish` refuses the `headers=` argument is accepted by
+`NATSSink`, and since SPEC-114 every keyed publish through it raises `TypeError` at the call that
+builds the publish, before anything reaches the driver: each is a raised publish, counted in
+`failed` and named on a `NATSSink publish, TypeError` line, so nothing is silent, but the client
+delivers no keyed event until it accepts the argument. Every nats-py client does. It is a 1.x
+change accepted by ruling Q9, and an exception here because the refusal surfaces on the drain
+thread rather than at the constructor that accepted the client (SPEC-114 FR-001).
 *Guarded:* `tests/test_sentry_backend.py`, `tests/test_sinks_nats.py`, the per-sink construction
 tests; `tests/test_config.py` for the stamps and, since SPEC-065, the four payload ceilings (a
 non-`int` refused, an `int` subclass stored exact); `tests/test_decorator_sync.py` for what

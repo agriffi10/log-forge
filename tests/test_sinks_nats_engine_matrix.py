@@ -17,6 +17,15 @@ and :func:`_moved` gives, per moved field, the 1.x value and the new one from SP
 each departure must differ from the fixture on exactly those fields, equal the table there, and
 equal the fixture everywhere else. Every other cell, every ``emit`` cell included, must still equal
 the fixture, so a ninth departure fails, and so does a departure whose record goes back to 1.x.
+
+**SPEC-114 FR-005: the same eight cells depart on the** ``emit`` **path too.** ``emit`` now runs
+one further round, with no wait, after a first round that published something and left events
+``RETRYABLE``, which is what these eight cells' first rounds do. Their ``emit`` records move as
+their worker records did under SPEC-102, with two rounds where the worker makes three: the
+unattempted tail's second round publishes one more and leaves three, and the round behind an
+abandoned publish waits out its window and is refused, named by the engine's refusal line.
+Every other ``emit`` cell still equals the fixture. The values were written out by hand from
+FR-005's rules before the run, and the run gave the same ones.
 """
 
 from __future__ import annotations
@@ -58,19 +67,24 @@ DEPARTURES: frozenset[str] = frozenset(
         "an-abandoned-publish-js-owned",
     }
 )
-"""The worker cells SPEC-102 moves away from the 1.x record; their ``emit`` cells do not move."""
+"""The cells whose worker record SPEC-102 moved and whose ``emit`` record SPEC-114 FR-005 moved."""
 
 
-def _moved(name: str, recorded: dict[str, Any]) -> dict[str, tuple[Any, Any]]:
-    """Returns, per field SPEC-102 moves in one departure cell, its 1.x value and its new one.
+def _moved(
+    name: str, recorded: dict[str, Any], path: str = "worker"
+) -> dict[str, tuple[Any, Any]]:
+    """Returns, per field a departure cell moves on ``path``, its 1.x value and its new one.
 
-    The values are SPEC-102 FR-004's table, written out rather than derived from the code. In the
-    ``an-abandoned-publish`` cells only the first line moves, so the new lines are the recorded
-    ones with that line replaced, and the recorded first line is pinned to the table's 1.x value.
+    The worker values are SPEC-102 FR-004's table, and the ``emit`` values SPEC-114 FR-005's rules
+    applied by hand, written out rather than derived from the code: ``emit`` makes two rounds
+    where the worker makes three. In the ``an-abandoned-publish`` cells only the first line moves,
+    so the new lines are the recorded ones with that line replaced, and the recorded first line is
+    pinned to the 1.x value.
 
     Args:
       name: A cell of :data:`DEPARTURES`.
-      recorded: The fixture's ``worker`` record for that cell.
+      recorded: The fixture's record for that cell on ``path``.
+      path: ``"worker"`` or ``"emit"``.
 
     Returns:
       ``{field: (1.x value, new value)}``.
@@ -78,16 +92,17 @@ def _moved(name: str, recorded: dict[str, Any]) -> dict[str, tuple[Any, Any]]:
     Raises:
       None.
     """
+    rounds = 3 if path == "worker" else 2
     if name.startswith("landed-beside-the-unattempted-"):
         return {
-            "calls": (1, 3),
-            "publishes": (1, 3),
-            "failed": (4, 2),
-            "lines": ([TIMEOUT_LINE.format(4)], [TIMEOUT_LINE.format(2)]),
+            "calls": (1, rounds),
+            "publishes": (1, rounds),
+            "failed": (4, 5 - rounds),
+            "lines": ([TIMEOUT_LINE.format(4)], [TIMEOUT_LINE.format(5 - rounds)]),
         }
     lines = recorded["lines"]
     return {
-        "calls": (1, 3),
+        "calls": (1, rounds),
         "lines": ([TIMEOUT_LINE.format(1), *lines[1:]], [REFUSED_LINE, *lines[1:]]),
     }
 
@@ -102,14 +117,14 @@ def test_the_departures_are_eight_cells_the_harness_names() -> None:
 def test_the_engine_matches_1x(name: str, path: str) -> None:
     observed = run_case(CASES[name], path)
     recorded = RECORDED["cases"][name][path]
-    if path != "worker" or name not in DEPARTURES:
+    if name not in DEPARTURES:
         assert observed == recorded
         return
-    moved = _moved(name, recorded)
+    moved = _moved(name, recorded, path)
     for field, (was, now) in moved.items():
         assert recorded[field] == was, f"{field}: the fixture is not the 1.x value SPEC-102 names"
         assert now != was, f"{field}: a departure must move its field"
-        assert observed[field] == now, f"{field}: {observed[field]!r} is not SPEC-102's {now!r}"
+        assert observed[field] == now, f"{field}: {observed[field]!r} is not the table's {now!r}"
     for field in sorted(set(recorded) - set(moved)):
         assert observed[field] == recorded[field], f"{field} moved, and SPEC-102 moves only {moved}"
     assert set(observed) == set(recorded)

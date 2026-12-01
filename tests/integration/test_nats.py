@@ -452,3 +452,98 @@ def test_unconfirmed_events_are_counted_and_still_land(stream, capsys) -> None:
         f"the unconfirmed batch must still land after the unpause: {landed - 1} of 5"
     )
     print(f"\nSPEC-061 landing: {landed - 1} of 5 unconfirmed events reached the stream")
+
+
+# --- SPEC-114 FR-002: the server de-duplicates a resend on Nats-Msg-Id ----------------------------
+
+
+def test_a_resent_event_is_stored_once_and_a_raw_duplicate_is_acknowledged_as_one(stream) -> None:
+    """SPEC-114 FR-002, proof 3 of *No shipped sink declares itself idempotent*.
+
+    The event goes through a JetStream ``NATSSink`` twice, as the engine's resend of a publish
+    whose ack was lost would send it, and the stream holds one message: the sink put
+    ``<subject>:<log_id>`` on the wire as ``Nats-Msg-Id`` both times and the server discarded the
+    second within its ``duplicate_window`` (120 s by default, M2). A raw nats-py publish with the
+    same id is then acknowledged with ``duplicate`` true, which is the server's word that the
+    header is what it de-duplicated on, not something else about the two sends.
+    """
+    url, subject, count = stream
+    log_id = uuid.uuid4().hex
+    event = {"n": 1, "log_id": log_id}
+    sink = NATSSink(subject, servers=url, jetstream=True)
+    try:
+        sink.emit([dict(event)])
+        sink.emit([dict(event)])
+    finally:
+        sink.close()
+
+    assert count() == 1
+    assert sink.losses() == SinkLosses(dropped=0, failed=0)
+
+    async def raw() -> bool:
+        conn = await nats.connect(url)
+        try:
+            ack = await conn.jetstream().publish(
+                subject, b"raw", headers={"Nats-Msg-Id": f"{subject}:{log_id}"}
+            )
+        finally:
+            await conn.close()
+        return bool(ack.duplicate)
+
+    assert asyncio.run(raw()) is True
+    assert count() == 1
+
+
+def test_a_fan_out_to_two_subjects_of_one_stream_stores_every_event_on_both(
+    services_are_up: dict[str, Endpoint],
+) -> None:
+    """SPEC-114 FR-001, Andrew's amendment to ruling Q9 (2026-11-30), against a real server.
+
+    JetStream de-duplicates per stream, not per subject. Two JetStream ``NATSSink``s on two
+    subjects of one stream, under ``MultiSink``, send the same keyed events; with the bare
+    ``log_id`` as ``Nats-Msg-Id`` the server stored each once and acknowledged the second sink's
+    copy as a duplicate, which the library counted delivered. With ``<subject>:<log_id>`` each
+    subject holds every event.
+    """
+    from log_foundry.sinks.multi import MultiSink
+
+    url = f"nats://{services_are_up['nats'].url_host}"
+    name = f"LF{uuid.uuid4().hex[:8].upper()}"
+    prefix = f"lf.{name.lower()}"
+
+    async def setup() -> None:
+        conn = await nats.connect(url)
+        await conn.jetstream().add_stream(name=name, subjects=[f"{prefix}.>"])
+        await conn.close()
+
+    async def held(subject: str) -> int:
+        conn = await nats.connect(url)
+        try:
+            info = await conn.jetstream().stream_info(name, subjects_filter=subject)
+        finally:
+            await conn.close()
+        return int((info.state.subjects or {}).get(subject, 0))
+
+    async def teardown() -> None:
+        conn = await nats.connect(url)
+        await conn.jetstream().delete_stream(name)
+        await conn.close()
+
+    asyncio.run(setup())
+    try:
+        first = NATSSink(f"{prefix}.all", servers=url, jetstream=True)
+        second = NATSSink(f"{prefix}.errors", servers=url, jetstream=True)
+        multi = MultiSink(first, second)
+        try:
+            multi.emit([{"n": i, "log_id": uuid.uuid4().hex} for i in range(5)])
+        finally:
+            first.close()
+            second.close()
+        counts = (asyncio.run(held(f"{prefix}.all")), asyncio.run(held(f"{prefix}.errors")))
+    finally:
+        asyncio.run(teardown())
+
+    assert counts == (5, 5)
+    assert first.losses() == SinkLosses(dropped=0, failed=0)
+    assert second.losses() == SinkLosses(dropped=0, failed=0)
+    assert multi.failed == 0

@@ -1120,16 +1120,18 @@ def test_the_register_holds_the_totals_of_fr_004() -> None:
     36 departure rows and 233 that must pass. SPEC-113 FR-003 removes the two autocommit pins,
     one row each: ``PostgresSink[autocommit]``'s now passes, and ``SQLiteSink[autocommit]``'s reads
     the ``sqlite-failed-before-raise`` departure, so 2 pins over 4 rows and two items, 37
-    departure rows, and 234 that must pass.
+    departure rows, and 234 that must pass. SPEC-114 FR-002 retires ``jetstream-ack-lost``, whose
+    two ``NATSSink`` JetStream ``reply-lost`` rows now pass: 1 pin over 2 rows, one item, 37
+    departure rows, and 236 that must pass.
     """
-    assert len(cp.PINS) == 2
+    assert len(cp.PINS) == 1
     assert len(cp.DEPARTURES) == 14
     pinned = [row for pin in cp.PINS for row in pin.rows]
     departing = [row for d in cp.DEPARTURES for row in d.rows]
-    assert len(pinned) == 4
+    assert len(pinned) == 2
     assert len(departing) == 37
-    assert len(cc.rows()) - len(pinned) - len(departing) == 234
-    assert len({pin.item for pin in cp.PINS}) == 2
+    assert len(cc.rows()) - len(pinned) - len(departing) == 236
+    assert len({pin.item for pin in cp.PINS}) == 1
 
 
 def test_each_sns_fifo_row_reads_as_its_sqs_fifo_row() -> None:
@@ -1386,7 +1388,7 @@ def test_every_pinned_row_and_only_those_carry_the_strict_mark() -> None:
         assert mark.kwargs["strict"] is True, row.id
         assert mark.kwargs["raises"] is PinnedVerdict, row.id
         marked += 1
-    assert marked == 4
+    assert marked == 2
 
 
 @pytest.mark.parametrize(

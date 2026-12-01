@@ -2259,3 +2259,36 @@ def test_the_engine_twin_completes_its_join_at_a_tight_budget(
     assert worker.stopped_reason is None, err
     assert closes_at_return == 1
     assert ledger_check.worker_problems(worker) == []
+
+
+class _BudgetedExitSink(_ExitSink):
+    """An exit sink declaring a per-call budget under the private name the worker reads."""
+
+    _log_foundry_call_budget = 0.15
+
+
+def test_a_declined_exit_batch_restores_the_capped_target(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """SPEC-114 FR-006 AC5: the declined batch's restore takes the declared budget's cap.
+
+    The restore repeats ``_set_target``'s rate rule, which since SPEC-114 caps the target at
+    ``rate * budget / 2`` for a sink that declares a per-call budget. At a recorded exit rate of
+    400 events a second, a 1 s interval and a 0.15 s budget, SPEC-090's expression gives 200 and
+    the capped one 30. The decline itself is stubbed: this asserts the target it leaves.
+    """
+    worker = Worker(_BudgetedExitSink(), batch_size=10, flush_interval=1.0)
+    try:
+        monkeypatch.setattr(worker, "_decline_exit_batch", lambda size: None)
+        worker._stopped = True
+        worker._exit_batches = 1
+        worker._exit_deadline = time.monotonic() + 60.0
+        worker._exit_declining = True
+        worker._exit_rate = 400.0
+        worker._emit_pending([[{"n": 0}, {"n": 1}]])
+        target = worker._target
+    finally:
+        worker._stopped = False
+        worker.stop()
+
+    assert target == pytest.approx(30.0)

@@ -245,6 +245,61 @@ def _seconds(value: object) -> float | None:
     return None
 
 
+CALL_BUDGET: Final = "_log_foundry_call_budget"
+"""The private name a sink declares its per-call budget under, in seconds (SPEC-114 FR-006).
+
+The worker caps a backlog batch's size target at ``rate * budget / 2`` for a sink that declares
+one, so a batch fits half of one call at the rate just measured. ``NATSSink`` declares its
+``publish_timeout`` here; ``FilteringSink`` and ``TransformSink`` forward it through
+``_wrapper.copy_budget``. No public name: the 1.x surface is frozen.
+"""
+
+
+def call_budget(value: object) -> float | None:
+    """Reads a declared per-call budget: an exact, finite ``int`` or ``float`` above zero.
+
+    A ``bool`` (whose type is not exactly ``int``), a ``str``, zero, a negative, ``nan``,
+    ``inf`` and any other type read as declared none, and so does a property, which the static
+    reader returns as the property object without running its getter. An ``int`` above
+    :data:`_MAX_WAIT_INT` reads as ``_retry.MAX_WAIT`` rather than being converted, since
+    ``float(10**400)`` raises; a budget that large never binds a target.
+
+    Args:
+      value: A ``_log_foundry_call_budget`` as read statically.
+
+    Returns:
+      The budget in seconds, or ``None`` when ``value`` declares none.
+
+    Raises:
+      None.
+    """
+    kind = type(value)
+    if kind is int:
+        whole = cast("int", value)
+        if whole <= 0:
+            return None
+        return _retry.MAX_WAIT if whole > _MAX_WAIT_INT else float(whole)
+    if kind is float:
+        seconds = cast("float", value)
+        return seconds if math.isfinite(seconds) and seconds > 0 else None
+    return None
+
+
+def declared_call_budget(sink: object) -> float | None:
+    """Returns the per-call budget ``sink`` declares, read statically (SPEC-114 FR-006).
+
+    Args:
+      sink: The sink the worker emits to, of any type.
+
+    Returns:
+      The budget in seconds, or ``None`` when it declares none.
+
+    Raises:
+      None.
+    """
+    return call_budget(_static_value(sink, CALL_BUDGET))
+
+
 def _ceiling(sink: object) -> float:
     """Returns the sink's ``max_retry_after`` when it is exactly an ``int`` or ``float``.
 
@@ -502,6 +557,7 @@ class RunContext:
         "_counted",
         "_entries",
         "_final",
+        "_further",
         "_immediate",
         "_last",
         "_lines",
@@ -537,6 +593,7 @@ class RunContext:
         self._reached: list[object] = []
         self._refused: Exception | None = None
         self._raise_on_failure: Exception | None = None
+        self._further = False
 
     @property
     def round(self) -> int:
@@ -892,6 +949,27 @@ class RunContext:
         self._reached[reached:] = [_moved(index, positions) for index in self._reached[reached:]]
         return verdict, found
 
+    def _want_further(self) -> None:
+        """Asks for one further round of an inline ``emit``'s run, with no wait (SPEC-114 FR-005).
+
+        Private to the library: only ``NATSSink``'s round calls it, when the round published
+        something (an ``ok`` or ``abandoned`` fate) and left events ``RETRYABLE``. :func:`_begin`
+        clears it, so it is the last round's answer. Only :func:`emit_via_deliver`'s run reads it
+        (:func:`_further_wanted`); the worker's and the orphan path's runs never do, so their
+        rounds stay ``(s + 1) * (w + 1)``. Outside any run it does nothing.
+
+        Args:
+          None.
+
+        Returns:
+          None.
+
+        Raises:
+          None.
+        """
+        if not self._immediate:
+            self._further = True
+
     def _in_run(self) -> bool:
         """Whether this context is an engine run's, the only kind that sets a round aside.
 
@@ -1019,6 +1097,7 @@ class RunContext:
         self._counted = []
         self._reached = []
         self._refused = None
+        self._further = False
 
     def _kept(
         self, when: When, registered: int, *, settled: bool, final: int, whole: bool = True
@@ -1158,6 +1237,25 @@ class RunContext:
         self._reached = []
         self._refused = None
         self._raise_on_failure = None
+        self._further = False
+
+
+def _further_wanted(context: RunContext) -> bool:
+    """Reports whether the run's last round asked for one further round (SPEC-114 FR-005).
+
+    The predicate :func:`emit_via_deliver` hands :func:`_run`, and the only one: it reads the flag
+    :meth:`RunContext._want_further` sets, which only ``NATSSink``'s round sets.
+
+    Args:
+      context: The run's context.
+
+    Returns:
+      True when the last round asked for a further one.
+
+    Raises:
+      None.
+    """
+    return context._further
 
 
 class _Whole:
@@ -1637,6 +1735,7 @@ def _run(
     stop: threading.Event | None,
     decline: Callable[[float], bool] | None,
     resent_into: SinkCounters | None = None,
+    further: Callable[[RunContext], bool] | None = None,
 ) -> Delivery:
     """Runs the rounds for one batch, resending only what may land, and commits once.
 
@@ -1652,7 +1751,20 @@ def _run(
     later round the engine waits: a usable hint from the previous verdict, bounded by the sink's
     ceiling; else :func:`cycle_backoff` at a cycle boundary; else the sinks' backoff, restarting
     each cycle. After the wait the decline predicate is asked with the run's longest round, and a
-    ``True`` ends the run. The first round is never declined. No lock is held while ``deliver``
+    ``True`` ends the run. The first round is never declined.
+
+    **One further round, for an inline** ``emit`` **only** (SPEC-114 FR-005). When the budget's
+    rounds are spent and events are still to send, ``further`` is asked with the run's context;
+    a ``True`` grants exactly one more round, run at once, with no wait and no decline, since it
+    is work rather than a wait, so it reads no stop signal either. Its offer of an event a send
+    may have landed is counted in ``resent`` like any other. Only :func:`emit_via_deliver` passes
+    a predicate, :func:`_further_wanted`, which reads what the last round asked for; the worker
+    and the orphan path pass none, so their rounds are the budget's. The round before a further
+    round is still called the budget's last (:attr:`RunContext.last`), because whether a further
+    round follows is decided only after it returns: a sink that holds an event back until the
+    last round (``SQSSink`` FIFO) sends it there, as it always has. Only ``NATSSink`` asks for a
+    further round, and it reads no ``last``.
+    No lock is held while ``deliver``
     runs; the counters' lock is a leaf taken only by the commit.
 
     **An ``Exception`` from ``deliver``** fails its round's events and is resent only by an
@@ -1725,6 +1837,8 @@ def _run(
       stop: The event every wait is cut short by, or ``None`` to sleep.
       decline: Asked before each further round with the run's longest round; True ends the run.
       resent_into: The counters the run's ``resent`` is committed to, when not ``counters``.
+      further: Asked once the budget's rounds are spent with events still to send; True grants
+        one further round with no wait. ``None`` grants none.
 
     Returns:
       What the run did.
@@ -1759,6 +1873,8 @@ def _run(
         longest = 0.0
         hint: float | None = None
         declined = False
+        extended = False
+        bare = False
 
         def escape(exc: Exception) -> list[int]:
             """Fails the round's events as SPEC-072's rule for an escaped exception says.
@@ -1786,15 +1902,19 @@ def _run(
 
         while True:
             if attempts:
-                cycle, position = divmod(attempts, per_cycle)
-                delay = None if hint is None else _retry.clamp_server_delay(hint, ceiling)
-                if delay is None:
-                    delay = cycle_backoff(cycle - 1) if position == 0 else _backoff(position - 1)
-                stop = _wait(delay, stop)
-                if decline is not None and decline(longest):
-                    declined = True
-                    break
+                if not bare:
+                    cycle, position = divmod(attempts, per_cycle)
+                    delay = None if hint is None else _retry.clamp_server_delay(hint, ceiling)
+                    if delay is None:
+                        delay = (
+                            cycle_backoff(cycle - 1) if position == 0 else _backoff(position - 1)
+                        )
+                    stop = _wait(delay, stop)
+                    if decline is not None and decline(longest):
+                        declined = True
+                        break
                 resent += sum(1 for index in pending if reached_of[index])
+            bare = False
             offered = batch if not attempts else [events[index] for index in pending]
             n = len(pending)
             attempts += 1
@@ -1848,8 +1968,14 @@ def _run(
                         ):
                             still.append(index)
                     pending = still
-            if not pending or attempts >= rounds_allowed:
+            if not pending:
                 break
+            if attempts >= rounds_allowed:
+                asked = further is not None and further(context)
+                if extended or not asked:
+                    break
+                extended = bare = True
+                rounds_allowed += 1
         delivery = _tally(
             fate,
             attempts,
@@ -2109,7 +2235,11 @@ def emit_via_deliver(
     ``emit`` an override reaches through ``super()``), where a ``deliver = None`` is passed over
     and the walk goes on: an opt-out means "do not offer", not "do not have". It runs one cycle
     of the sink's own ``max_retries``, waits on the sink's ``log_foundry_stop_signal`` and is
-    never declined; to the worker's prediction it is one attempt, as a 1.x ``emit`` is.
+    never declined; to the worker's prediction it is one attempt, as a 1.x ``emit`` is. Since
+    SPEC-114 FR-005 the run may take one further round, with no wait, when its last round asked
+    for one through the private :meth:`RunContext._want_further`, which only ``NATSSink``'s round
+    does: a round that published something and left events ``RETRYABLE``. The worker's and the
+    orphan path's runs never take it.
 
     Args:
       sink: The sink whose ``emit`` this is.
@@ -2158,6 +2288,7 @@ def emit_via_deliver(
         worker_retries=0,
         stop=stop_signal_of(sink),
         decline=None,
+        further=_further_wanted,
     )
     if delivery.failed:
         if delivery.refused is not None:

@@ -64,7 +64,14 @@ class _RecordingJetStream:
     def __init__(self, client: RecordingClient) -> None:
         self.client = client
 
-    async def publish(self, subject: str, payload: bytes, *, timeout: float | None = None) -> None:  # noqa: ASYNC109
+    async def publish(
+        self,
+        subject: str,
+        payload: bytes,
+        *,
+        timeout: float | None = None,  # noqa: ASYNC109
+        headers: dict[str, str] | None = None,
+    ) -> None:
         self.client.sent.append(json.loads(payload)["n"])
         await self.client.script.publish()
 

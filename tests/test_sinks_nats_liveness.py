@@ -89,7 +89,7 @@ class LiveFakeJetStream:
 
     # The signature MIRRORS `JetStreamContext.publish`, so `timeout` is the driver's API (the same
     # reason `test_sinks_nats.py` gives for its ASYNC109 waiver).
-    async def publish(self, subject: str, payload: bytes, *, timeout=None) -> None:  # noqa: ASYNC109
+    async def publish(self, subject: str, payload: bytes, *, timeout=None, headers=None) -> None:  # noqa: ASYNC109
         self._owner.subs = 1
         self._owner.js_timeouts.append(timeout)
         await self._owner._enter_publish(payload)
@@ -1344,9 +1344,26 @@ def test_a_spent_deadline_counts_without_waiting_and_leaves_the_probe_for_reuse(
     # next call, which reuses it rather than sending another. The timing is asserted before the
     # outcome because a confirmation waited for a fresh budget reaches the backstop, which closes
     # the sink and raises, and the wait is the defect this test names.
+    #
+    # SPEC-114 FR-005: the third event is left unattempted, so `emit` follows with one further
+    # round, which reuses the same pending PING for its own budget and is refused; the timing is
+    # therefore asserted on the first round, the one whose confirmation met the spent deadline, and
+    # the tail is named by the engine's refusal line rather than the first round's timeout line.
     sink, fake, _ = _build(monkeypatch, factory=SlowStallingNATS, publish_timeout=SPENT_BUDGET)
-    elapsed, error = _timed(lambda: sink.emit([{"n": 1}, {"n": 2}, {"n": 3}]))
-    assert elapsed < SPENT_CEILING, f"the spent deadline must not wait on the PING: {elapsed:.2f}s"
+    durations: list[float] = []
+    real_round = sink._round
+
+    def timed_round(batch: list[dict[str, object]]) -> Any:
+        began = time.monotonic()
+        try:
+            return real_round(batch)
+        finally:
+            durations.append(time.monotonic() - began)
+
+    sink._round = timed_round  # type: ignore[method-assign]
+    _elapsed, error = _timed(lambda: sink.emit([{"n": 1}, {"n": 2}, {"n": 3}]))
+    first = durations[0]
+    assert first < SPENT_CEILING, f"the spent deadline must not wait on the PING: {first:.2f}s"
     assert error is None
     assert sink.losses() == SinkLosses(dropped=0, failed=3)
     assert sink._probe is not None and not sink._probe[0].done(), "the probe is left for reuse"
@@ -1358,7 +1375,7 @@ def test_a_spent_deadline_counts_without_waiting_and_leaves_the_probe_for_reuse(
 
     assert fake.calls.count("flush") == flushes == 2, "the next call reused the pending PING"
     err = capsys.readouterr().err
-    assert "unconfirmed" in err and "publish_timeout" in err
+    assert "unconfirmed" in err and "refused by NATSSink after others landed" in err, err
 
 
 class SecondPublishRaisesNATS(StallsAfterFirstPublishNATS):
@@ -1501,13 +1518,16 @@ def test_a_core_publish_that_blocks_is_abandoned_inside_the_deadline_and_the_sin
     sink.close()
     err = capsys.readouterr().err
 
+    # SPEC-114 FR-005: `emit` follows the first round with one further round for the unattempted
+    # tail, which waits out the abandoned publish's window and is refused, so the call takes two
+    # budgets and the tail is named by the engine's refusal line.
     assert error is None, error
-    assert 1.0 <= elapsed <= 1.0 + MARGIN, f"{elapsed:.2f}s"
+    assert 2.0 <= elapsed <= 2.0 + MARGIN, f"{elapsed:.2f}s"
     assert losses == SinkLosses(dropped=0, failed=3)
     assert alive, "the backstop must not have fired"
     assert abandoned == 1
     assert "lost 1 event(s)" in err and "unconfirmed" in err
-    assert "lost 2 event(s)" in err and "publish_timeout" in err
+    assert "lost 2 event(s); refused by NATSSink after others landed" in err, err
     assert sink._abandoned == set(), "the abandoned publish completed once the gate opened"
 
 
@@ -2039,12 +2059,13 @@ def test_a_blocking_jetstream_publish_is_abandoned_counted_and_the_sink_stays_op
     sink.close()
     err = capsys.readouterr().err
 
+    # SPEC-114 FR-005: the further round for the tail waits out the window and is refused.
     assert error is None, error
-    assert 0.5 <= elapsed <= 0.5 + MARGIN, f"{elapsed:.2f}s"
+    assert 1.0 <= elapsed <= 1.0 + MARGIN, f"{elapsed:.2f}s"
     assert alive, "the backstop must not have fired"
     assert losses == SinkLosses(dropped=0, failed=3)
     assert "lost 1 event(s)" in err and "JetStream publish abandoned" in err
-    assert "lost 2 event(s)" in err and "publish_timeout" in err
+    assert "lost 2 event(s); refused by NATSSink after others landed" in err, err
 
 
 # --- Frame-2 finding 1: an abandoned publish is counted on every twin, and latches ------------
@@ -2094,7 +2115,8 @@ def test_an_injected_core_publish_that_never_returns_is_counted_and_announced(
     assert losses == SinkLosses(dropped=0, failed=size)
     assert "lost 1 event(s); NATSSink unconfirmed, publish abandoned" in err, err
     if size > 1:
-        assert f"lost {size - 1} event(s)" in err and "publish_timeout" in err
+        # SPEC-114 FR-005: `emit`'s further round names the tail, refused behind the publish.
+        assert f"lost {size - 1} event(s); refused by NATSSink after others landed" in err, err
 
 
 def _wait_until(predicate: Callable[[], bool], within: float = 2.0) -> bool:
@@ -2197,21 +2219,17 @@ class ParkedAndStalledNATS(StallsAfterFirstPublishNATS):
 
 
 def test_an_undrained_buffer_leaves_a_probe_for_the_latch_to_age(monkeypatch) -> None:
-    """Frame-2 finding 2: the call after an undrained batch is refused at once, not after a budget.
+    """Frame-2 finding 2: an undrained batch leaves a probe, and no caller sends a PING of its own.
 
     The confirmation's drained wait failing used to short-circuit before any PING, so no probe
     existed for the latch to age, and the next caller sent one and waited a whole budget (p11:
     0.95 s for callers queued behind a 0.5 s emit). A probe is now left outstanding when the wait
-    fails; once it has gone unanswered for ``publish_timeout`` the next call is refused before the
-    lock, sending no PING of its own.
-
-    The call is made at once. Frame-3 finding 2: the probe was dated when the drained wait
-    failed, at the deadline, so the next caller waited a whole budget more (0.50 s on the fakes,
-    1.002 s on the real driver at ``publish_timeout=1.0``); an earlier version of this test slept
-    past ``publish_timeout`` first and so could not see it. The probe is now aged from the start
-    of the call whose budget it spent. Dated when the drained wait began, as it briefly was, this
-    test flaked one run in four: the next caller still waited the time the probe and the publish
-    had taken.
+    fails. ~~It is aged from the start of the call whose budget it spent, so the next call is
+    refused before the lock at once.~~ **Superseded by SPEC-114 FR-004:** it is aged from its
+    send, so the next call, made at once, reuses it and waits on it for the rest of its window,
+    sending no PING of its own, and is refused with "no PONG" when the window ends; the call after
+    that, the window now past, is refused before the lock at once by the latch. A stall costs its
+    callers one window in all.
     """
     sink, fake, _ = _build(
         monkeypatch, factory=ParkedAndStalledNATS, publish_timeout=AT_ONCE_BUDGET
@@ -2219,16 +2237,119 @@ def test_an_undrained_buffer_leaves_a_probe_for_the_latch_to_age(monkeypatch) ->
     sink.emit([{"n": 1}])
     first = sink.losses()
     pings = fake.calls.count("flush")
-    elapsed, error = _timed(lambda: sink.emit([{"n": 2}]))
+    _, waited = _timed(lambda: sink.emit([{"n": 2}]))
+    after_wait = fake.calls.count("flush")
+    elapsed, refused = _timed(lambda: sink.emit([{"n": 3}]))
     later = fake.calls.count("flush")
     with contextlib.suppress(TimeoutError):
         sink.close()
 
     assert first == SinkLosses(dropped=0, failed=1)
     assert pings == 2, "the pre-publish probe, then the one left for the latch"
+    assert isinstance(waited, SinkDeliveryError) and "no PONG" in str(waited), waited
+    assert after_wait == pings, "the call within the window sent no PING of its own"
+    assert isinstance(refused, SinkDeliveryError), refused
+    assert "has not answered a PING" in str(refused), refused
     assert elapsed < AT_ONCE_CEILING, f"the latch must refuse at once: {elapsed:.3f}s"
-    assert isinstance(error, SinkDeliveryError) and "PING" in str(error), error
     assert later == pings, "the refused call sent no PING of its own"
+
+
+class _SendClock:
+    """Records the ``time.monotonic()`` reading just before each ``_send_probe`` call."""
+
+    def __init__(self, sink: NATSSink) -> None:
+        self.calls: list[float] = []
+        self._real = sink._send_probe
+
+    def __call__(self) -> Any:
+        self.calls.append(time.monotonic())
+        return self._real()
+
+
+def test_the_left_behind_probe_is_dated_from_its_send(monkeypatch) -> None:
+    """SPEC-114 FR-004 AC1: the probe ``_confirm`` leaves is dated no earlier than its send."""
+    sink, _fake, _ = _build(
+        monkeypatch, factory=ParkedAndStalledNATS, publish_timeout=AT_ONCE_BUDGET
+    )
+    clock = _SendClock(sink)
+    sink._send_probe = clock  # type: ignore[method-assign]
+    try:
+        sink.emit([{"n": 1}])
+        probe = sink._probe
+    finally:
+        with contextlib.suppress(TimeoutError):
+            sink.close()
+
+    assert clock.calls, "no probe was sent"
+    assert probe is not None
+    assert probe[1] >= clock.calls[-1], (
+        f"the left-behind probe is dated {clock.calls[-1] - probe[1]:.3f}s before its send"
+    )
+
+
+class StallsOnceParkedNATS(ParkedAndStalledNATS):
+    """The first batch's buffer never drains and its server goes silent; later publishes do not.
+
+    :class:`ParkedAndStalledNATS` silences the server at every publish, so a round the test lets
+    through would be unconfirmed again; this one silences it at the first publish only.
+    """
+
+    async def _enter_publish(self, payload: bytes) -> None:
+        if self.published:
+            await LiveFakeNATS._enter_publish(self, payload)
+            return
+        await super()._enter_publish(payload)
+
+
+def test_a_round_within_the_left_probes_window_waits_on_it_and_publishes(monkeypatch) -> None:
+    """SPEC-114 FR-004 AC2: the next round is not refused before the lock; it waits and publishes.
+
+    The batch's buffer does not drain, so a probe is left behind. The double then lets its flusher
+    run and answers that probe 0.2 s into the next round, which reused it rather than sending a
+    PING of its own, and so publishes.
+    """
+    sink, fake, _ = _build(
+        monkeypatch, factory=StallsOnceParkedNATS, publish_timeout=AT_ONCE_BUDGET
+    )
+    sink.emit([{"n": 1}])
+    latched = sink._latched()
+
+    async def answer_soon() -> None:
+        fake.flusher_parked = False
+        fake._run_flusher()
+        fake.answering = True
+        asyncio.get_running_loop().call_later(0.2, fake.deliver_pong)
+
+    _on_loop(sink, answer_soon())
+    before = len(fake.calls)
+    error = _timed(lambda: sink.emit([{"n": 2}]))[1]
+    calls = fake.calls[before:]
+    with contextlib.suppress(TimeoutError):
+        sink.close()
+
+    assert not latched, "the young probe latched before the next round"
+    assert error is None, error
+    assert calls[:1] == ["publish"], f"the round sent its own PING first: {calls}"
+    assert sink.losses() == SinkLosses(dropped=0, failed=1)
+
+
+def test_a_round_a_window_after_the_left_probe_is_refused_at_once(monkeypatch) -> None:
+    """SPEC-114 FR-004 AC3: one ``publish_timeout`` after the send, the latch refuses at once."""
+    sink, fake, _ = _build(
+        monkeypatch, factory=ParkedAndStalledNATS, publish_timeout=AT_ONCE_BUDGET
+    )
+    sink.emit([{"n": 1}])
+    assert _wait_until(sink._latched, within=AT_ONCE_BUDGET + 1.0), "the probe never aged"
+    pings = fake.calls.count("flush")
+    elapsed, error = _timed(lambda: sink.emit([{"n": 2}]))
+    later = fake.calls.count("flush")
+    with contextlib.suppress(TimeoutError):
+        sink.close()
+
+    assert isinstance(error, SinkDeliveryError), error
+    assert "has not answered a PING" in str(error), error
+    assert elapsed < AT_ONCE_CEILING, f"the latch must refuse at once: {elapsed:.3f}s"
+    assert later == pings
 
 
 def test_a_ping_sent_before_the_buffer_drained_never_confirms_it(monkeypatch) -> None:
@@ -2257,7 +2378,7 @@ def test_a_ping_sent_before_the_buffer_drained_never_confirms_it(monkeypatch) ->
         fake.deliver_pong()
         await asyncio.wait({sink._probe[0]}, timeout=2.0)
         assert sink._outstanding_probe() is None
-        sink._send_probe(silent_since=time.monotonic())
+        sink._send_probe()
 
     _on_loop(sink, young_liveness_probe_over_the_full_buffer())
     assert fake.pubs_at_ping == [0, 0, 0], "a young PING sent over the undrained buffer"
@@ -2303,35 +2424,38 @@ class SlowFirstPongParkedNATS(ParkedAndStalledNATS):
 def test_the_latch_holds_after_an_undrained_batch_however_late_the_drained_wait_began(
     monkeypatch,
 ) -> None:
-    """The left-behind probe is aged from the call's start, not from when its drained wait began.
+    """The left-behind probe is aged from its send, however late in the budget that came.
 
-    The pre-publish PONG takes 1.0 s of the 1.5 s budget, so the drained wait begins two thirds of
-    the way through it and fails at the deadline. Aged from the call's start, the probe is a whole
-    budget old when the emit returns, and the next emit is refused by the latch at once, sending
-    no PING of its own. Aged from when the drained wait began, it was 0.5 s old: the next emit
-    reused it and waited the remaining 1.0 s before refusing with "no PONG", which is the shape
-    that made the latch test flake one parallel run in four. The ceiling is half that wait; at the
-    earlier 0.2 s of a 0.3 s budget the wait was too short to bound above a CI stall.
+    ~~Aged from the call's start, the probe is a whole budget old when the emit returns, and the
+    next emit is refused by the latch at once.~~ **Rewritten by SPEC-114 FR-004** to the send-time
+    anchor. The pre-publish PONG takes 1.0 s of the 1.5 s budget, so the drained wait begins two
+    thirds of the way through it and fails at the deadline, where the probe is sent. Dated from
+    that send, it is young when the emit returns: the next emit is not refused by the latch, but
+    reuses the probe and waits on it, sending no PING of its own, and is refused with "no PONG"
+    when its window ends. Dated from the start of the call, as before SPEC-114, the probe was a
+    whole budget old at once and the next emit was refused by the latch with "has not answered a
+    PING", which is what this test now fails on.
     """
     sink, fake, _ = _build(
         monkeypatch, factory=SlowFirstPongParkedNATS, publish_timeout=SLOW_FIRST_PONG_BUDGET
     )
+    clock = _SendClock(sink)
+    sink._send_probe = clock  # type: ignore[method-assign]
     sink.emit([{"n": 1}])
     first = sink.losses()
+    probe = sink._probe
     pings = fake.calls.count("flush")
-    elapsed, error = _timed(lambda: sink.emit([{"n": 2}]))
+    _, error = _timed(lambda: sink.emit([{"n": 2}]))
     later = fake.calls.count("flush")
     with contextlib.suppress(TimeoutError):
         sink.close()
 
     assert first == SinkLosses(dropped=0, failed=1)
     assert pings == 2, "the slow pre-publish probe, then the one left for the latch"
-    assert elapsed < SLOW_FIRST_PONG / 2, f"the latch must refuse at once: {elapsed:.3f}s"
+    assert probe is not None and probe[1] >= clock.calls[-1], "the probe predates its send"
     assert isinstance(error, SinkDeliveryError), error
-    assert "has not answered a PING" in str(error), (
-        f"refused by a reused wait, not the latch: {error}"
-    )
-    assert later == pings, "the refused call sent no PING of its own"
+    assert "no PONG" in str(error), f"refused by the latch, not a wait on the probe: {error}"
+    assert later == pings, "the call sent no PING of its own"
 
 
 # --- SPEC-104: the abandoned-publish latch ages, and a young one is waited for -----------------
@@ -2367,7 +2491,7 @@ class _WindowJetStream:
     def __init__(self, owner: WindowJetStreamNATS) -> None:
         self._owner = owner
 
-    async def publish(self, subject: str, payload: bytes, *, timeout=None) -> None:  # noqa: ASYNC109
+    async def publish(self, subject: str, payload: bytes, *, timeout=None, headers=None) -> None:  # noqa: ASYNC109
         await self._owner._publish(payload)
 
 

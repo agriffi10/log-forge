@@ -1,7 +1,7 @@
 ---
 type: Decision
 title: "A resend after a send that may have landed is counted, and its key is the event's `log_id`"
-description: "each engine offer of an event again after a round that marked it with `RunContext.may_have_landed` is counted once in `SinkCounters.resent_events`, `SinkLosses.resent` and `Delivery.resent`, an upper bound, with one `_diag.resent` line per run; a shipped sink marks a call that may have reached its destination, every raise of a client that retries inside the call included; the key a destination may de-duplicate on is the event's own `log_id`, already in every body, and no new key goes on the wire. (SPEC-095)"
+description: "each engine offer of an event again after a round that marked it with `RunContext.may_have_landed` is counted once in `SinkCounters.resent_events`, `SinkLosses.resent` and `Delivery.resent`, an upper bound, with one `_diag.resent` line per run; a shipped sink marks a call that may have reached its destination, every raise of a client that retries inside the call included; the key a destination may de-duplicate on is the event's own `log_id`, already in every body, and the one key on the wire is a JetStream `NATSSink` publish's `Nats-Msg-Id`, `<subject>:<log_id>`, because the server de-duplicates on it per stream. (SPEC-095, SPEC-114)"
 ---
 
 **A resend after a lost reply is counted and announced, not stopped.** The resend itself is the
@@ -48,11 +48,16 @@ left as they are, because removing them would change delivery, not reporting.
 | `PostgresSink` | a raise at the commit stage whose SQLSTATE is in class `08`, `57` or `XX`, or absent: from `commit()`, or, on an `autocommit` connection, from the exit of the round's one `transaction()` block, which is its `COMMIT` (SPEC-113 FR-003) | a raise from a statement, which the transaction rolls back, on either kind of connection, and any other SQLSTATE |
 | `AzureEventHubsSink` | every retried raise: the producer retries inside the call | none |
 | `ClickHouseSink`, `RedisStreamsSink`, `RedisListSink` | every retried raise: each client retries inside the call | none |
+| `NATSSink`, JetStream (since SPEC-114) | a keyed publish (its event's `log_id` an exact, non-empty `str`) that, in a round that published something, raised a `TimeoutError` subclass or was abandoned at the deadline; and, in a round that published nothing, raised from the awaited publish anything `may_have_landed` does not clear | a raise while encoding the payload or building the publish call, any other raise in a round that published something (`REJECTED`), and an event with no usable `log_id` |
 
-`MongoDBSink`, the file sinks, the stream sinks and `NATSSink` never mark, each in the derived
-roster's `EXEMPT` with its reason: MongoDB's `_id` refuses a second copy within a run, and its
-duplicate driver-stamped `_id` on its own resend is read as delivery (FR-003); a line the file or
-stream took is never written again; `NATSSink`'s resend is §12's `Nats-Msg-Id` item. The sinks that
+`MongoDBSink`, the file sinks and the stream sinks never mark, each in the derived roster's
+`EXEMPT` with its reason: MongoDB's `_id` refuses a second copy within a run, and its duplicate
+driver-stamped `_id` on its own resend is read as delivery (FR-003); a line the file or stream took
+is never written again. A core-mode `NATSSink` never marks either: core NATS has no key to
+de-duplicate on, so a core resend stays 1.x's uncounted whole-round resend of a round that
+published nothing. The roster keys on the class and cannot hold a mode, so since SPEC-114
+`NATSSink` is on the marking side through a JetStream case, and a separate test in
+`tests/test_resend_marks.py` holds its core mode to registering no mark. The sinks that
 mark every failed call over-count on a refused one, and the conformance corpus reads those rows as
 departures, each quoting its sink's docstring.
 
@@ -72,7 +77,8 @@ hex string minted once at assembly and carried unchanged in every body every sin
 | `PostgresSink` | nothing: the `INSERT` has no conflict clause | counts |
 | `MongoDBSink` | `_id`'s unique index, permanently | reads its own resend's duplicate `_id` as delivery |
 | Redis, RabbitMQ, Event Hubs, the socket sinks | nothing | counts |
-| `NATSSink`, JetStream | `Nats-Msg-Id`, which the sink does not send | not counted; its own §12 item |
+| `NATSSink`, JetStream | `Nats-Msg-Id`, `<subject>:<log_id>` since SPEC-114 (per stream, so the subject keeps a fan-out to two subjects apart), within the stream's `duplicate_window` (120 s by default), which the sink cannot see | counts the resend; the server discards a copy inside the window. Two JetStream `NATSSink`s that publish one event to the same subject of one stream, as under `MultiSink`, send two copies and the stream keeps the first to arrive, whatever the two bodies are, while both sinks report no loss, so give each sink its own subject |
+| `NATSSink`, core | nothing, and no header is sent | not counted: core mode marks nothing |
 
 **The bound, exactly.** `resent` counts the engine's own resends of events whose previous send may
 have landed.
@@ -85,7 +91,7 @@ have landed.
     That is every failed AWS, Event Hubs, Redis and ClickHouse call the sink cannot tell apart;
   - a re-offer the sink refuses unsent, because it was closed during the backoff. The count is
     taken when the engine offers the event again, so the closed sink's refusal still counts it.
-- **It under-counts** in three ways:
+- **It under-counts** in four ways:
   - **A cleared class that did leave.** It misses a copy only if an exception FR-002 clears did in
     fact leave a request on the wire: a `urllib` `URLError`, a socket that could not connect or was
     refused, a pika channel or connection that could not open, or a PostgreSQL error before
@@ -96,11 +102,16 @@ have landed.
     answers, and the sink cannot see an earlier attempt.
   - **Copies the engine did not make**, listed in *Out of Scope*. The main one is a client's
     internal retry inside a call that then returned.
+  - **A core `NATSSink` publish that raised after nats-py buffered it** (SPEC-114). nats-py refuses
+    most core publishes before buffering them, but the forced flush inside its `_send_command` can
+    raise after the message is buffered (read from nats-py 2.16's source, not measured), so the 1.x
+    resend of a round that published nothing can put a second copy on a core subject, uncounted.
 
 The copies the engine did not make are, as SPEC-095's *Out of Scope* lists them: a client's
 internal retry inside a call that then returned, an entry a reply names as failed after an internal
 attempt had landed it, the worker's whole-batch resend of a sink with no `deliver` (`MultiSink`
-included), `NATSSink`'s resend, and a third-party sink's own loop of `deliver` calls. The mark is
+included), `NATSSink`'s resend (since SPEC-114 only a core one, or an event with no usable
+`log_id`), and a third-party sink's own loop of `deliver` calls. The mark is
 private, so a third-party engine sink's resends are not counted either.
 
 **Three choices made in session on 2026-11-16, by the orchestrating session, not by Andrew:**
@@ -121,7 +132,9 @@ round's fate and is counted lost: Andrew answered "Lost, flush falsy (Recommende
 `architecture.md` §12 holds it. (It also held SNS FIFO topics, which `SNSSink` could not write until SPEC-100 closed that item.)
 
 **Do NOT** add a key to the wire (a message attribute, header or document field) for a destination
-that does not de-duplicate on it; do NOT turn off a client's internal retries to make its raises
+that does not de-duplicate on it (JetStream's `Nats-Msg-Id` is on the wire because the server
+de-duplicates on it, and a core publish carries none); do NOT mint a key for an event with no
+usable `log_id`, since a key minted per round differs on the resend; do NOT turn off a client's internal retries to make its raises
 countable; do NOT count a resend a sink can show never left; do NOT write the resend line outside
 `_diag.resent`.
 
@@ -131,6 +144,26 @@ countable; do NOT count a resend a sink can show never left; do NOT write the re
 
 - **Refined** by SPEC-113 FR-003, on Andrew's ruling Q7: an autocommit `PostgresSink` connection runs a round inside one `transaction()` block, so a statement's raise is rolled back and no longer marked, and only the block's exit, its `COMMIT`, is read as the commit stage; the row no longer marks "any statement on an `autocommit` connection". The resend that used to write a committed chunk a second time, uncounted for classes `40` and `53`, is gone.
 - **Refined** by SPEC-113 FR-005: a raise while `RabbitMQSink` gets its channel is never marked, whatever its class, where a `StreamLostError` there was marked by the publish's class predicate and its resend counted in `resent` although nothing was published. Its row moves that case to *Not marked*. The fence is unchanged.
+- **Amended** by Andrew on 2026-11-30, after SPEC-114's second diff review: the JetStream key is
+  `<subject>:<log_id>`, the sink's own subject, a colon, then the event's `log_id`, not the bare
+  `log_id` ruling Q9 named. Per-stream de-duplication drops a fan-out to two subjects of one
+  stream: with the bare `log_id`, two `NATSSink`s under `MultiSink` on `logs.all` and
+  `logs.errors` of one stream stored each event once, the second copy acknowledged as a duplicate
+  and counted delivered. The key is still the event's own, identical on every resend by one sink.
+  Two sinks on the same subject of one stream still share a key: measured on a real server, two
+  JetStream `NATSSink`s publishing one event to one subject send two copies and the stream keeps
+  the first to arrive, whatever the bodies, so under
+  `MultiSink(NATSSink("logs"), TransformSink(NATSSink("logs"), redact))` the redacted copy is
+  acknowledged as a duplicate, while both sinks report no loss. 1.3.1 sent no header and kept
+  both. The key table's JetStream row says so and advises a subject per sink.
+- **Refined** by SPEC-114 FR-001 and FR-002, on ruling Q9: every keyed JetStream `NATSSink`
+  publish carries `Nats-Msg-Id` set to the event's `log_id` (amended above to
+  `<subject>:<log_id>`), so the fence's "no new key goes on
+  the wire" now names that one key, which the server de-duplicates on. JetStream `NATSSink` leaves
+  `EXEMPT` and marks by the row added to the marking table; core mode stays unmarked, for the
+  reason given beside the roster. The key table's JetStream row now says the server discards a
+  copy inside its window and the resend is counted, and the under-count list gains a core publish
+  that raised after nats-py buffered it. The rule is unchanged.
 
 ### 2026-11-24
 

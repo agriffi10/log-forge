@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import io
 import json
 import os
 import pathlib
@@ -43,8 +45,9 @@ class FakeJetStream:
     # ASYNC109 wants `asyncio.timeout` instead, which does not apply: this signature MIRRORS
     # `JetStreamContext.publish`, so the parameter is the driver's API and not a design choice
     # of ours. Renaming it would stop the double catching a wrong keyword in the sink.
-    async def publish(self, subject, payload, *, timeout=None) -> None:  # noqa: ASYNC109
+    async def publish(self, subject, payload, *, timeout=None, headers=None) -> None:  # noqa: ASYNC109
         self._owner.js_timeouts.append(timeout)
+        self._owner.js_headers.append(headers)
         self._owner.js_published.append((subject, payload))
 
 
@@ -53,6 +56,7 @@ class FakeNATS:
         self.published: list[tuple] = []
         self.js_published: list[tuple] = []
         self.js_timeouts: list[float | None] = []
+        self.js_headers: list[dict[str, str] | None] = []
         self.drained = False
         self.closed = False
         self._fail = fail
@@ -196,7 +200,7 @@ class SlowJetStream:
     # ASYNC109 wants `asyncio.timeout` instead, which does not apply: this signature MIRRORS
     # `JetStreamContext.publish`, so the parameter is the driver's API and not a design choice
     # of ours. Renaming it would stop the double catching a wrong keyword in the sink.
-    async def publish(self, subject, payload, *, timeout=None) -> None:  # noqa: ASYNC109
+    async def publish(self, subject, payload, *, timeout=None, headers=None) -> None:  # noqa: ASYNC109
         self._owner.timeouts.append(timeout)
         self._owner.calls += 1
         await self._owner.spend()
@@ -263,7 +267,7 @@ class AlternatingJetStream:
     def __init__(self, owner: AlternatingNATS) -> None:
         self._owner = owner
 
-    async def publish(self, subject, payload, *, timeout=None) -> None:  # noqa: ASYNC109
+    async def publish(self, subject, payload, *, timeout=None, headers=None) -> None:  # noqa: ASYNC109
         self._owner.timeouts.append(timeout)
         self._owner.calls += 1
         self._owner._n += 1
@@ -892,8 +896,8 @@ class _ExitStallJetStream:
     def __init__(self, owner: ExitStallClient) -> None:
         self._owner = owner
 
-    async def publish(self, subject, payload, *, timeout=None) -> None:  # noqa: ASYNC109
-        await self._owner._publish(payload)
+    async def publish(self, subject, payload, *, timeout=None, headers=None) -> None:  # noqa: ASYNC109
+        await self._owner._publish(payload, headers)
 
 
 class ExitStallClient:
@@ -908,7 +912,10 @@ class ExitStallClient:
         event's for a steady one.
       stalls: ``[start, end]`` of every stalled publish, ``end`` ``None`` until it acks.
       received: The payload of every publish that acked, in order; each event's bytes are its
-        identity, and no two events here serialize alike.
+        identity, and no two events here serialize alike. Since SPEC-114 the double models the
+        server's de-duplication on ``Nats-Msg-Id``: a resend of a stalled publish that landed is
+        acknowledged and counted in ``duplicates`` rather than received twice.
+      duplicates: Copies discarded on their ``Nats-Msg-Id``.
     """
 
     def __init__(self, mode: str, budget: float) -> None:
@@ -917,12 +924,14 @@ class ExitStallClient:
         self.trigger: Callable[[], bool] = lambda: False
         self.stalls: list[list[float | None]] = []
         self.received: list[bytes] = []
+        self.ids: set[str] = set()
+        self.duplicates = 0
         self.is_connected = True
 
     def jetstream(self) -> _ExitStallJetStream:
         return _ExitStallJetStream(self)
 
-    async def _publish(self, payload: bytes) -> None:
+    async def _publish(self, payload: bytes, headers: dict[str, str] | None = None) -> None:
         if self.trigger() and (self.mode == "slow" or not self.stalls):
             entry: list[float | None] = [time.monotonic(), None]
             self.stalls.append(entry)
@@ -930,6 +939,12 @@ class ExitStallClient:
             entry[1] = time.monotonic()
         else:
             await asyncio.sleep(0.001)
+        msg_id = None if headers is None else headers.get("Nats-Msg-Id")
+        if msg_id is not None and msg_id in self.ids:
+            self.duplicates += 1
+            return
+        if msg_id is not None:
+            self.ids.add(msg_id)
         self.received.append(payload)
 
     async def flush(self) -> None:
@@ -1142,3 +1157,470 @@ def test_a_long_stall_costs_one_window_in_all(capsys) -> None:
     assert events.unaccounted == 0, events
     lost = events.batch_lost + events.sink_lost + events.orphan_lost
     assert _lost_total(err) == lost, f"{lost} events lost, {_lost_total(err)} announced: {err}"
+
+
+# --- SPEC-114 FR-001: every keyed JetStream publish carries Nats-Msg-Id, <subject>:<log_id> ------
+
+
+class _HeaderJetStream:
+    def __init__(self, owner: HeaderClient) -> None:
+        self._owner = owner
+
+    async def publish(self, subject, payload, **kwargs) -> None:
+        self._owner.calls.append(("js", json.loads(payload), dict(kwargs)))
+
+
+class HeaderClient:
+    """A ``nats-py``-shaped client recording every publish's decoded body and keyword arguments.
+
+    It takes ``**kwargs`` on purpose, unlike the doubles above: these tests assert the exact set
+    of keywords the sink passed, which is the stricter check, so a wrong name still fails here.
+    """
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, dict[str, object], dict[str, object]]] = []
+        self.is_connected = True
+        self.pending_data_size = 0
+        self.stats = {"reconnects": 0}
+
+    async def publish(self, subject, payload, **kwargs) -> None:
+        self.calls.append(("core", json.loads(payload), dict(kwargs)))
+
+    def jetstream(self) -> _HeaderJetStream:
+        return _HeaderJetStream(self)
+
+    async def flush(self, timeout=None) -> None:  # noqa: ASYNC109
+        return None
+
+    async def close(self) -> None:
+        return None
+
+
+def _header_sink(owned: bool, jetstream: bool) -> tuple[NATSSink, HeaderClient]:
+    """A sink over a :class:`HeaderClient`, injected or connected through the harness's stub."""
+    import nats_engine_matrix_harness as harness
+
+    client = HeaderClient()
+    if not owned:
+        return NATSSink("logs", client=client, jetstream=jetstream), client
+    case = harness.Case(("ok",), ("ok",), jetstream, True)
+    return harness._build(case, client), client  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("owned", [False, True], ids=["injected", "owned"])
+def test_a_keyed_jetstream_publish_carries_its_log_id_as_nats_msg_id(owned: bool) -> None:
+    """SPEC-114 FR-001 AC1: the driver's own ``headers=``, ``<subject>:<log_id>`` of the body's.
+
+    The subject prefix is Andrew's amendment to ruling Q9 (2026-11-30): JetStream de-duplicates per
+    stream, so a bare ``log_id`` dropped a fan-out to two subjects of one stream.
+    """
+    sink, client = _header_sink(owned, jetstream=True)
+    ids = ["0123456789abcdef0123456789abcdef", "fedcba9876543210fedcba9876543210"]
+    try:
+        sink.emit([{"n": i, "log_id": log_id} for i, log_id in enumerate(ids)])
+    finally:
+        sink.close()
+
+    assert [kind for kind, _, _ in client.calls] == ["js", "js"]
+    for (_, body, kwargs), log_id in zip(client.calls, ids, strict=True):
+        assert set(kwargs) == {"timeout", "headers"}, kwargs
+        assert kwargs["headers"] == {"Nats-Msg-Id": f"logs:{log_id}"}
+        assert kwargs["headers"] == {"Nats-Msg-Id": f"logs:{body['log_id']}"}
+
+
+class _StrSubclass(str):
+    """A ``str`` subclass: not an exact ``str``, so never a key."""
+
+    __slots__ = ()
+
+
+@pytest.mark.parametrize(
+    "event",
+    [
+        {"n": 0},
+        {"n": 0, "log_id": ""},
+        {"n": 0, "log_id": 7},
+        {"n": 0, "log_id": None},
+        {"n": 0, "log_id": _StrSubclass("0123456789abcdef0123456789abcdef")},
+    ],
+    ids=["missing", "empty", "int", "none", "str-subclass"],
+)
+def test_an_event_without_a_usable_log_id_is_published_without_headers(
+    event: dict[str, object],
+) -> None:
+    """SPEC-114 FR-001 AC2: an event that is not keyed is published with no ``headers`` keyword."""
+    sink, client = _header_sink(False, jetstream=True)
+    try:
+        sink.emit([event])
+    finally:
+        sink.close()
+
+    assert [(kind, set(kwargs)) for kind, _, kwargs in client.calls] == [("js", {"timeout"})]
+
+
+def test_a_hostile_log_id_runs_none_of_its_code() -> None:
+    """SPEC-114 FR-001 AC2: the key read runs no ``__eq__``, ``__hash__`` or ``__str__`` of it.
+
+    Each probe's every hook records and raises while armed; the read must touch none of them, a
+    ``str`` subclass whose every method is a spy included, and an object whose metaclass and
+    ``__class__`` property are traps too.
+    """
+    from conftest import armed, object_probe, str_probe
+
+    probes = [
+        str_probe("0123456789abcdef0123456789abcdef", raising="all"),
+        object_probe("Hostile", raising=frozenset({"__eq__", "__hash__", "__str__"})),
+        object_probe("Meta", class_property="raise", meta=True),
+    ]
+    with armed() as calls:
+        keys = [nats_sink_module._key_of({"n": 0, "log_id": probe}, "logs") for probe in probes]
+    assert keys == [None, None, None]
+    assert calls == []
+
+
+@pytest.mark.parametrize("owned", [False, True], ids=["injected", "owned"])
+def test_a_core_publish_never_carries_headers(owned: bool) -> None:
+    """SPEC-114 FR-001 AC3: core NATS de-duplicates nothing, so a core publish is never keyed."""
+    sink, client = _header_sink(owned, jetstream=False)
+    try:
+        sink.emit([{"n": 0, "log_id": "0123456789abcdef0123456789abcdef"}])
+    finally:
+        sink.close()
+
+    assert [(kind, kwargs) for kind, _, kwargs in client.calls] == [("core", {})]
+
+
+class _NoHeadersJetStream:
+    """A JetStream context whose ``publish`` takes no ``headers``, as no nats-py client's does."""
+
+    def __init__(self, owner: NoHeadersClient) -> None:
+        self._owner = owner
+
+    async def publish(self, subject, payload, *, timeout=None) -> None:  # noqa: ASYNC109
+        self._owner.published.append(payload)
+
+
+class NoHeadersClient:
+    """An injected client whose JetStream ``publish`` refuses ``headers=``, on purpose."""
+
+    def __init__(self) -> None:
+        self.published: list[bytes] = []
+        self.is_connected = True
+
+    def jetstream(self) -> _NoHeadersJetStream:
+        return _NoHeadersJetStream(self)
+
+    async def close(self) -> None:
+        return None
+
+
+def test_a_jetstream_client_refusing_headers_fails_every_keyed_publish_unmarked(
+    monkeypatch, capsys
+) -> None:
+    """SPEC-114 FR-001 AC4: the refusal is a raised publish, counted and named, and never marked.
+
+    The ``TypeError`` comes from the call that builds the publish, before anything reaches the
+    driver, so nothing is published, ``failed`` moves by one per publish per round as for any
+    raised publish, and no mark is registered.
+    """
+    from log_foundry.sinks import _engine
+
+    marked: list[object] = []
+    original = _engine.RunContext.may_have_landed
+
+    def spy(self: _engine.RunContext, indices: Any) -> None:
+        found = list(indices)
+        marked.extend(found)
+        original(self, found)
+
+    monkeypatch.setattr(_engine.RunContext, "may_have_landed", spy)
+    client = NoHeadersClient()
+    sink = NATSSink("logs", client=client, jetstream=True)
+    try:
+        with pytest.raises(SinkDeliveryError):
+            sink.emit([{"n": i, "log_id": f"{i:032x}"} for i in range(3)])
+    finally:
+        sink.close()
+    err = capsys.readouterr().err
+
+    assert client.published == []
+    assert sink.losses().failed == 3
+    assert err.count("lost 1 event(s); NATSSink publish, TypeError") == 3
+    assert marked == []
+    assert sink.losses().resent == 0
+
+
+# --- SPEC-114 FR-003: a round or flush left below a quarter of its budget after the wait --------
+
+FLOOR_BUDGET = 2.0
+"""The ``publish_timeout`` of the floor's unit cases.
+
+At 1.995 budgets the round after the wait has 0.005 budget left plus however late the runner
+starts it, and the floor is a quarter of the budget: the case holds while that start is under
+0.245 budget late, 0.49 s here. At 1.5 budgets it has 0.5 left, less the same lateness, so it
+publishes while the start is under 0.25 budget late. The tolerance is intrinsic to the rule, a
+round refused by the floor must start within a quarter budget of the abandonment, so it is bought
+with a larger budget. At 1.0 s one parallel run of about twenty failed these cases together with
+the twin-paths port, and the failure did not recur in sixteen reruns, three of them under load;
+its cause was not captured, so a late start is the likely reason rather than a measured one.
+"""
+
+ROUND_FLOOR_TEXT = re.compile(
+    r"^NATSSink published none of 2 event\(s\): -?\d+\.\d{3}s of the 2\.0s budget was left after "
+    r"waiting for a publish abandoned at an earlier deadline, below the resume floor of 0\.500s$"
+)
+FLUSH_FLOOR_TEXT = re.compile(
+    r"^NATSSink cannot flush: -?\d+\.\d{3}s of the 2\.0s budget was left after waiting for a "
+    r"publish abandoned at an earlier deadline, below the resume floor of 0\.500s$"
+)
+
+
+class _FirstStallJetStream:
+    def __init__(self, owner: FirstStallClient) -> None:
+        self._owner = owner
+
+    async def publish(self, subject, payload, *, timeout=None, headers=None) -> None:  # noqa: ASYNC109
+        await self._owner._publish(payload)
+
+
+class FirstStallClient:
+    """A JetStream client whose first publish takes ``stall`` budgets, every other 1 ms.
+
+    Attributes:
+      started: The decoded body of every publish, in the order the double saw them.
+      flushes: How many times its ``flush`` was called.
+    """
+
+    def __init__(self, stall: float, budget: float) -> None:
+        self.stall = stall
+        self.budget = budget
+        self.started: list[dict[str, object]] = []
+        self.flushes = 0
+        self.is_connected = True
+        self.pending_data_size = 0
+        self.stats = {"reconnects": 0}
+
+    def jetstream(self) -> _FirstStallJetStream:
+        return _FirstStallJetStream(self)
+
+    async def _publish(self, payload: bytes) -> None:
+        self.started.append(json.loads(payload))
+        if len(self.started) == 1:
+            await asyncio.sleep(self.stall * self.budget)
+        else:
+            await asyncio.sleep(0.001)
+
+    async def publish(self, subject, payload) -> None:
+        await self._publish(payload)
+
+    async def flush(self, timeout=None) -> None:  # noqa: ASYNC109
+        self.flushes += 1
+
+    async def close(self) -> None:
+        return None
+
+
+def test_the_resume_floor_is_a_quarter_and_its_docstring_cites_its_measurements() -> None:
+    """SPEC-114 FR-003 AC1: ``RESUME_FLOOR = 0.25``, its docstring citing P1's grid and M3."""
+    import ast
+
+    assert nats_sink_module.RESUME_FLOOR == 0.25
+    tree = ast.parse(pathlib.Path(nats_sink_module.__file__).read_text(encoding="utf-8"))
+    body = tree.body
+    doc = next(
+        body[i + 1].value.value  # type: ignore[attr-defined]
+        for i, node in enumerate(body)
+        if isinstance(node, ast.Assign)
+        and [ast.unparse(t) for t in node.targets] == ["RESUME_FLOOR"]
+    )
+    flat = " ".join(doc.split())
+    for clause in ("14 of 15", "6 of 15", "2 of 15", "0 of 15 at 0.25", "108 ms", "135 ms", "M3"):
+        assert clause in flat, clause
+
+
+def test_a_round_left_below_the_floor_after_the_wait_refuses_whole() -> None:
+    """SPEC-114 FR-003 AC2: the first publish takes 1.995 budgets; the round after the wait refuses.
+
+    The first emit abandons X at its deadline (an unkeyed event, so it settles as 1.x did). The next
+    emit's round waits for X, which finishes with about 0.005 budget left: it is refused whole,
+    ``RETRYABLE``, with nothing published, no counter moved and the floor's own text.
+    """
+    client = FirstStallClient(1.995, FLOOR_BUDGET)
+    sink = NATSSink("logs", client=client, jetstream=True, publish_timeout=FLOOR_BUDGET)
+    try:
+        with contextlib.redirect_stderr(io.StringIO()):
+            sink.emit([{"n": "X"}])
+        before = sink.losses()
+        verdict = sink.deliver([{"n": "Y"}, {"n": "Z"}])
+        after = sink.losses()
+        started = [event["n"] for event in client.started]
+    finally:
+        sink.close()
+
+    assert set(verdict.outcomes) == {Outcome.RETRYABLE}
+    assert started == ["X"], started
+    assert after == before
+
+
+def _timed_error(call: Callable[[], object]) -> BaseException | None:
+    try:
+        call()
+    except Exception as err:
+        return err
+    return None
+
+
+def test_a_round_refused_by_the_floor_carries_its_text() -> None:
+    """SPEC-114 FR-003 AC2: the refusal ``emit`` raises is the floor's, with its numbers."""
+    client = FirstStallClient(1.995, FLOOR_BUDGET)
+    sink = NATSSink("logs", client=client, jetstream=True, publish_timeout=FLOOR_BUDGET)
+    try:
+        with contextlib.redirect_stderr(io.StringIO()):
+            sink.emit([{"n": "X"}])
+        error = _timed_error(lambda: sink.emit([{"n": "Y"}, {"n": "Z"}]))
+    finally:
+        sink.close()
+
+    assert isinstance(error, SinkDeliveryError), error
+    assert ROUND_FLOOR_TEXT.match(str(error)), str(error)
+    assert [event["n"] for event in client.started] == ["X"], client.started
+
+
+def test_a_round_left_above_the_floor_after_the_wait_publishes() -> None:
+    """SPEC-114 FR-003 AC3: the first publish takes 1.5 budgets; the round after the wait publishes."""
+    client = FirstStallClient(1.5, FLOOR_BUDGET)
+    sink = NATSSink("logs", client=client, jetstream=True, publish_timeout=FLOOR_BUDGET)
+    try:
+        with contextlib.redirect_stderr(io.StringIO()):
+            sink.emit([{"n": "X"}])
+        verdict = sink.deliver([{"n": "Y"}, {"n": "Z"}])
+    finally:
+        sink.close()
+
+    assert set(verdict.outcomes) == {Outcome.ACCEPTED}
+    assert [event["n"] for event in client.started] == ["X", "Y", "Z"]
+
+
+def test_a_flush_left_below_the_floor_after_the_wait_raises_and_touches_nothing(
+    monkeypatch,
+) -> None:
+    """SPEC-114 FR-003 AC4: ``flush()`` after such an abandonment raises the floor's text.
+
+    The client is the sink's own, so ``flush()`` would otherwise confirm through ``_confirm`` and
+    the client's ``flush``: neither is called, and ``_probe`` is the object it was.
+    """
+    import nats_engine_matrix_harness as harness
+
+    client = FirstStallClient(1.995, FLOOR_BUDGET)
+    case = harness.Case(("ok",), ("ok",), True, True)
+    sink = harness._build(case, client)  # type: ignore[arg-type]
+    sink.publish_timeout = FLOOR_BUDGET
+    confirms: list[object] = []
+    real_confirm = sink._confirm
+
+    async def watched(deadline: float, *, arm: bool) -> bool:
+        confirms.append(deadline)
+        return await real_confirm(deadline, arm=arm)
+
+    try:
+        with contextlib.redirect_stderr(io.StringIO()):
+            sink.emit([{"n": "X"}])
+        flushes = client.flushes
+        probe = sink._probe
+        sink._confirm = watched  # type: ignore[method-assign]
+        error = _timed_error(sink.flush)
+        unchanged = sink._probe is probe
+        flushed = client.flushes - flushes
+        confirmed = list(confirms)
+    finally:
+        sink.close()
+
+    assert isinstance(error, SinkDeliveryError), error
+    assert FLUSH_FLOOR_TEXT.match(str(error)), str(error)
+    assert flushed == 0
+    assert confirmed == []
+    assert unchanged
+
+
+class _FactorStallClient(ExitStallClient):
+    """:class:`ExitStallClient`'s ``transient`` shape with the stall's length a parameter.
+
+    Its first publish after :attr:`trigger` sleeps ``factor`` budgets, as
+    ``spec104_nats_twin_paths.py``'s ``Client`` does for a numeric stall.
+    """
+
+    def __init__(self, factor: float, budget: float) -> None:
+        super().__init__("transient", budget)
+        self.factor = factor
+
+    async def _publish(self, payload: bytes, headers: dict[str, str] | None = None) -> None:
+        if self.trigger() and not self.stalls:
+            entry: list[float | None] = [time.monotonic(), None]
+            self.stalls.append(entry)
+            await asyncio.sleep(self.factor * self.budget)
+            entry[1] = time.monotonic()
+            await self._land(payload, headers)
+            return
+        await asyncio.sleep(0.001)
+        await self._land(payload, headers)
+
+    async def _land(self, payload: bytes, headers: dict[str, str] | None) -> None:
+        msg_id = None if headers is None else headers.get("Nats-Msg-Id")
+        if msg_id is not None and msg_id in self.ids:
+            self.duplicates += 1
+            return
+        if msg_id is not None:
+            self.ids.add(msg_id)
+        self.received.append(payload)
+
+
+TWIN_BUDGET = 1.0
+"""The port's ``P``. ``spec104_nats_twin_paths.py`` ran every stall at 0.4 s; the port runs at 1.0 s.
+
+The claim is that only the stalled publish is abandoned, and at 0.4 s a loaded runner abandoned a
+second, healthy one by load alone: one of ten parallel runs at a load average near 50 saw two
+abandonments at ``m = 2.0``. The floor's arithmetic is the same at any budget, since every stall
+is stated in budgets, and a whole second puts a publish that acks in 1 ms out of load's reach.
+"""
+
+
+@pytest.mark.parametrize("factor", [1.9, 1.95, 1.98, 1.995, 2.0])
+def test_the_twin_paths_port_abandons_once_and_resends_once(factor: float, capsys) -> None:
+    """SPEC-114 FR-003 AC5: ``spec104_nats_twin_paths.py bare steady <m>``, ported.
+
+    A bare JetStream ``NATSSink`` under the steady drain; the first publish after the trigger
+    stalls ``m`` budgets. ``_publish_bounded`` returns ``False`` once, the original abandonment:
+    the round after the wait, left below the floor or refused at the window's end, publishes
+    nothing into the sliver, and a later round resends the batch with a fresh budget.
+    """
+    client = _FactorStallClient(factor, TWIN_BUDGET)
+    sink = NATSSink("logs", client=client, jetstream=True, publish_timeout=TWIN_BUDGET)
+    abandoned: list[bool] = []
+    real = sink._publish_bounded
+
+    async def counted(*args: Any, **kwargs: Any) -> bool:
+        result = await real(*args, **kwargs)
+        if not result:
+            abandoned.append(True)
+        return result
+
+    sink._publish_bounded = counted  # type: ignore[method-assign]
+    trigger = threading.Event()
+    client.trigger = trigger.is_set
+    worker = Worker(sink, batch_size=50, flush_interval=0.05)
+    install_worker(worker)
+    trigger.set()
+    for _ in range(25):
+        _traced()
+    began = _wait_until(lambda: bool(client.stalls), within=5.0)
+    for _ in range(75):
+        _traced()
+    log_foundry.flush(timeout=10)
+    health = log_foundry.health()
+    log_foundry.shutdown(timeout=10)
+    capsys.readouterr()
+
+    assert began, "the stall never began"
+    assert abandoned == [True], f"{len(abandoned)} publishes abandoned"
+    assert sink.losses().resent == 1
+    assert health.events.sink_lost == 0, health.events

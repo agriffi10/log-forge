@@ -750,6 +750,13 @@ specs:
     depends_on: []
     arc: "section-12-triage"
     path: "docs/specs/SPEC-113-sink-side-delivery-fixes.md"
+  - id: "SPEC-114"
+    title: "NATSSink under a stall and on retry"
+    description: "Gives every JetStream publish a Nats-Msg-Id of the sink's subject and the event's log_id so a timed-out or abandoned publish is resent and counted rather than lost or silently duplicated, and closes four ways a NATSSink stall still costs a caller events: a round that publishes into the last milliseconds of its budget, a left-behind probe dated from the start of its call, an emit that never resends its tail, and a backlog batch longer than the worker's rounds."
+    spec_status: "Completed"
+    depends_on: ["SPEC-047", "SPEC-061", "SPEC-074", "SPEC-075", "SPEC-090", "SPEC-095", "SPEC-102", "SPEC-104", "SPEC-105"]
+    arc: "section-12-triage"
+    path: "docs/specs/SPEC-114-nats-under-a-stall-and-on-retry.md"
   - id: "SPEC-115"
     title: "CI and Gate Hygiene"
     description: "Closes four open items in architecture.md §12 about what CI and the repository's own gates can see: CI measures coverage and every workflow job carries a timeout, the five same-repository references take the self-repository form, the integration floors rise to what each module passes, and a roster predicate reads the keyword spelling, for the maintainers who rely on those gates."
@@ -795,7 +802,7 @@ arcs:
   - name: "robustness"
     order: ["SPEC-017", "SPEC-018", "SPEC-019", "SPEC-020", "SPEC-021"]
   - name: "section-12-triage"
-    order: ["SPEC-113", "SPEC-115"]
+    order: ["SPEC-113", "SPEC-114", "SPEC-115"]
   - name: "serverless-usability"
     order: ["SPEC-013"]
   - name: "sink-delivery-correctness"

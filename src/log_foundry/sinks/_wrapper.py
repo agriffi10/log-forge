@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Protocol, cast
 
-from log_foundry.sinks._engine import _seconds, declared_count
+from log_foundry.sinks._engine import CALL_BUDGET, _seconds, call_budget, declared_count
 from log_foundry.sinks.base import _static_value
 from log_foundry.sinks.verdict import Outcome, SinkCounters, _probe
 
@@ -142,6 +142,11 @@ def copy_budget(wrapper: object, inner: object | None) -> None:
     the wrapper's own ``__dict__``, past the read-only descriptor, so a public read never returns
     the descriptor object. A later assignment to the wrapped sink is not seen.
 
+    **SPEC-114 FR-006:** the per-call budget a sink declares under the private
+    ``_log_foundry_call_budget`` is forwarded the same way, through
+    :func:`~log_foundry.sinks._engine.call_budget`, so the worker caps a wrapped ``NATSSink``'s
+    backlog batch as it caps a bare one. ``None`` where the wrapped sink declares none.
+
     Args:
       wrapper: The wrapper being built.
       inner: The wrapped sink or backend, or ``None`` when the wrapper offers no ``deliver``.
@@ -154,8 +159,10 @@ def copy_budget(wrapper: object, inner: object | None) -> None:
     """
     retries = None if inner is None else _static_value(inner, "max_retries")
     ceiling = None if inner is None else _static_value(inner, "max_retry_after")
+    budget = None if inner is None else _static_value(inner, CALL_BUDGET)
     vars(wrapper)["max_retries"] = declared_count(retries)
     vars(wrapper)["max_retry_after"] = _seconds(ceiling)
+    vars(wrapper)[CALL_BUDGET] = call_budget(budget)
 
 
 def current_deliver(inner: object, counters: SinkCounters | None) -> Deliver | None:

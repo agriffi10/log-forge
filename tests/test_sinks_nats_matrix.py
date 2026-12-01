@@ -125,6 +125,10 @@ STUCK_QUEUED_BOUND = 2.5 * P
 It waits out the abandoning call, at most ``P``, then finds the abandoned publish younger than one
 window and waits on the loop until that window ends, about ``2 * P`` in all; one that then spent
 its own budget as well would take ``3 * P``. The bound sits half a budget clear of both.
+
+Since SPEC-114 FR-004 it is also the bound of a caller queued behind an undrained core batch: the
+probe that batch's confirmation leaves behind is dated from its send, so the queued caller finds it
+younger than one window, reuses it and waits on it until the window ends, the same ``2 * P``.
 """
 
 YOUNG_ENTRY = P / 2
@@ -152,6 +156,15 @@ to its own deadline instead would take this whole budget, twice the ceiling.
 """
 
 UNATTEMPTED = f"NATSSink publish_timeout {P}s"
+
+REFUSED_BEHIND = "refused by NATSSink after others landed, SinkDeliveryError"
+"""The line that names an ``emit``'s unattempted tail since SPEC-114 FR-005.
+
+``emit`` now follows a first round that published something and left events ``RETRYABLE`` with
+one further round, which here meets the publish the first round abandoned, waits out its window
+and is refused; the engine then names the tail with this line, where the first round's
+:data:`UNATTEMPTED` line named it before. The counts are unchanged.
+"""
 NO_PONG = "NATSSink unconfirmed, no PONG after the batch"
 ABANDONED = "NATSSink unconfirmed, publish abandoned"
 JS_ABANDONED = "NATSSink unconfirmed, JetStream publish abandoned"
@@ -165,7 +178,7 @@ class StarvedJetStream:
     def __init__(self, owner: MatrixFake) -> None:
         self._owner = owner
 
-    async def publish(self, subject: str, payload: bytes, *, timeout=None) -> None:  # noqa: ASYNC109
+    async def publish(self, subject: str, payload: bytes, *, timeout=None, headers=None) -> None:  # noqa: ASYNC109
         self._owner._record("publish")
         self._owner.publish_entered.set()
         never = asyncio.get_running_loop().create_future()
@@ -315,7 +328,7 @@ def _cells() -> dict[str, Cell]:
                 call="emit3",
                 fake={"block_at": 0},
                 failed=3,
-                lines=((2, UNATTEMPTED), (1, abandoned)),
+                lines=((2, REFUSED_BEHIND), (1, abandoned)),
                 next_refused=stuck,
                 **base,
             )
@@ -325,7 +338,7 @@ def _cells() -> dict[str, Cell]:
                 call="emit3",
                 fake={"block_at": 1},
                 failed=1 + second,
-                lines=((1, UNATTEMPTED), (second, abandoned)),
+                lines=((1, REFUSED_BEHIND), (second, abandoned)),
                 next_refused=stuck,
                 **base,
             )
@@ -337,7 +350,7 @@ def _cells() -> dict[str, Cell]:
                 call="emit3",
                 fake={"hold_at": 1},
                 failed=1 + second,
-                lines=((1, UNATTEMPTED), (second, abandoned)),
+                lines=((1, REFUSED_BEHIND), (second, abandoned)),
                 **base,
             )
             add(
@@ -450,6 +463,7 @@ def _cells() -> dict[str, Cell]:
             lines=((size, NO_PONG),),
             next_refused="has not answered a PING",
             queued_refused=size == 1,
+            queued_bound=STUCK_QUEUED_BOUND,
         )
         add(
             f"owned-js-emit{size}-confirmation",
@@ -476,6 +490,7 @@ def _cells() -> dict[str, Cell]:
         pings=2,
         next_refused="has not answered a PING",
         queued_refused=True,
+        queued_bound=STUCK_QUEUED_BOUND,
     )
     add(
         "owned-core-emit1-undrained-answering",
@@ -934,7 +949,7 @@ def test_matrix_a_liveness_ping_never_confirms_the_buffer(monkeypatch) -> None:
             fake.deliver_pong()
             await asyncio.wait({sink._probe[0]}, timeout=2.0)
             assert sink._outstanding_probe() is None
-            sink._send_probe(silent_since=time.monotonic())
+            sink._send_probe()
 
         _on_loop(sink, young_liveness_probe())
         assert fake.pubs_at_ping == [0, 0, 0]
@@ -1019,6 +1034,12 @@ def test_matrix_an_orphan_level_call_waits_out_a_young_window_and_is_refused_at_
     A level call with no span reaches the sink on the caller's own thread. Made in the young
     window it waits for the window's end and is refused there; made after it, it is refused
     before the lock at once. Each refused call is one ``orphan_lost``, and the ledger balances.
+
+    **SPEC-114 FR-002 moved the abandoning call's count.** Its event is keyed (assembly mints a
+    ``log_id``), so its abandoned JetStream publish is answered ``RETRYABLE`` and marked rather
+    than an ``UNKNOWN`` that settles: the orphan path's one round then ends with nothing accepted
+    and the run fails, so that call is an ``orphan_lost`` too, where before SPEC-114 it settled and
+    the sink counted it. Three ``orphan_lost`` in all, where SPEC-104 saw two.
     """
     fake = MatrixFake(block_at=0)
     sink = NATSSink("logs", client=fake, jetstream=True, publish_timeout=ORPHAN_BUDGET)
@@ -1045,7 +1066,7 @@ def test_matrix_an_orphan_level_call_waits_out_a_young_window_and_is_refused_at_
         f"the young call returned {young_returned - stalled_returned:.2f}s after the abandoning one"
     )
     assert aged_elapsed < NEXT_BOUND, f"the aged call took {aged_elapsed:.3f}s"
-    assert health.orphan_lost == 2, health
+    assert health.orphan_lost == 3, health
     assert health.events.unaccounted == 0, health.events
 
 

@@ -2821,7 +2821,9 @@ class Worker:
         already taken at the lowered target, but every later one is declined too, so the decline
         sets the target back to ``min(cap, _exit_rate * flush_interval / 2)``, which is exactly
         what :meth:`_set_target` gave the batch that recorded the rate, the same expression in
-        the same order, and the rest of the backlog is cut at the rate rule's target: at most one
+        the same order (since SPEC-114 FR-006 the one :meth:`_rate_target` both call, with the
+        cap a sink's declared per-call budget sets), and the rest of the backlog is cut at the
+        rate rule's target: at most one
         declined batch more than that target alone would cut the same backlog into, where
         without the restore it went out in ``batch_size``-submission batches. Measured on
         SPEC-105's fake clock: 9 declined batches, against 8 at the rate rule's target and 49
@@ -2862,9 +2864,7 @@ class Worker:
         ):
             self._decline_exit_batch(size)
             if self._exit_rate > 0:
-                self._target = min(
-                    float(_BACKLOG_BATCH_CAP), self._exit_rate * self.flush_interval / 2
-                )
+                self._target = self._rate_target(self._exit_rate)
             pending.clear()
             self._pending_events = 0
             return
@@ -2985,8 +2985,10 @@ class Worker:
         resolution, which is the limit of an unbounded rate, and the cap is
         what bounds that limit; keeping the previous target instead would let a frozen clock pin
         whatever it last measured, and dividing by zero on this thread would end it. Otherwise
-        ``min(cap, events / elapsed * flush_interval / 2)``: half an interval of the sink's own
-        rate, so an emit stays shorter than the time trigger's interval and a per-event sink
+        ``min(cap, events / elapsed * flush_interval / 2)``, and since SPEC-114 FR-006 at most
+        ``events / elapsed * budget / 2`` for a sink that declares a per-call budget
+        (:meth:`_rate_target`): half an interval of the sink's own rate, so an emit stays
+        shorter than the time trigger's interval and a per-event sink
         settles near half an interval's worth rather than growing its calls — qualified
         (SPEC-105): while the sink keeps the rate it was measured at. On the exit drain this
         target is then lowered, never raised, to what the most recent delivered exit batch's
@@ -3014,8 +3016,41 @@ class Worker:
         elif elapsed <= 0:
             self._target = cap
         else:
-            self._target = min(cap, events / elapsed * self.flush_interval / 2)
+            self._target = self._rate_target(events / elapsed)
         self._target_generation = generation
+
+    def _rate_target(self, rate: float) -> float:
+        """Returns the rate rule's size target for a sink measured at ``rate`` events a second.
+
+        ``min(cap, rate * flush_interval / 2)``, SPEC-090's rule, and since SPEC-114 FR-006 also
+        at most ``rate * budget / 2`` for a sink that declares a per-call budget under the private
+        ``_log_foundry_call_budget``, read statically with
+        :func:`~log_foundry.sinks._engine.declared_call_budget` from the sink the worker holds:
+        a batch then fits half of one call at the rate just measured, so a call's deadline rarely
+        falls mid-batch. It is the first sink attribute the worker reads to size a batch, and it
+        only ever lowers a target. ``NATSSink`` declares its ``publish_timeout``, and
+        ``FilteringSink`` and ``TransformSink`` forward it; ``MultiSink`` and ``_FactorySink``
+        forward none, the second because it learns its sink only after building it. At the
+        defaults, a 10 s ``publish_timeout`` and a 1.0 s ``flush_interval``, the cap never binds,
+        since it binds only when the budget is below ``flush_interval``. P3: at a 0.15 s budget
+        under a 2 ms ack, SPEC-090's rule lost a tail in 4, 0 and 10 of 20 runs across three sets,
+        and with this cap 0 of 20. The one expression both :meth:`_set_target` and a declined exit
+        batch's restore use, so the two cannot drift.
+
+        Args:
+          rate: Events a second, as the batch just emitted measured it; above zero.
+
+        Returns:
+          The target, in events.
+
+        Raises:
+          None.
+        """
+        target = min(float(_BACKLOG_BATCH_CAP), rate * self.flush_interval / 2)
+        budget = _engine.declared_call_budget(self.sink)
+        if budget is not None:
+            target = min(target, rate * budget / 2)
+        return target
 
     def _fit_exit_target(self) -> None:
         """Lowers the size target to what the recorded exit rate fits in the time left (SPEC-105).

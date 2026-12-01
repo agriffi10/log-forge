@@ -556,6 +556,57 @@ def test_a_client_that_retries_inside_the_call_marks_every_raise(
     assert delivery.resent == 1
 
 
+def _nats(jetstream: bool, owned: bool, step: str) -> tuple[Any, Any]:
+    """A ``NATSSink`` over the engine matrix harness's client, its first publish running ``step``.
+
+    Args:
+      jetstream: Whether the sink publishes through JetStream.
+      owned: Whether the sink connects the client itself, over the harness's ``nats`` stub.
+      step: What the first publish does, in the harness's script vocabulary; later ones land.
+
+    Returns:
+      The sink and its client.
+    """
+    import nats_engine_matrix_harness as harness
+
+    client = harness.Client(harness.Script([step]))
+    case = harness.Case((step,), ("ok",), jetstream, owned)
+    return harness._build(case, client), client
+
+
+@pytest.mark.parametrize("owned", [False, True], ids=["injected", "owned"])
+@pytest.mark.parametrize("step", ["ack", "raise"], ids=["timeout", "raise"])
+def test_a_core_natssink_marks_nothing(
+    owned: bool, step: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """SPEC-114 FR-002: core NATS de-duplicates nothing, so a core publish is never marked.
+
+    Ruling Q9 reaches the JetStream path only: core NATS has no ``Nats-Msg-Id`` to de-duplicate
+    on, so a core publish carries no key, a core resend stays the 1.x whole-round resend of a
+    round that published nothing, and it is not counted in ``resent``. Its first publish here
+    times out or raises, which marks a JetStream publish, and the second round resends it, so the
+    silence is about the mark and not the lack of a resend.
+    """
+    seen: list[object] = []
+    original = _engine.RunContext.may_have_landed
+
+    def spy(self: _engine.RunContext, indices: Any) -> None:
+        marked = list(indices)
+        seen.extend(marked)
+        original(self, marked)
+
+    monkeypatch.setattr(_engine.RunContext, "may_have_landed", spy)
+    sink, client = _nats(False, owned, step)
+    try:
+        delivery = run_once(sink, n=1)
+    finally:
+        sink.close()
+    assert client.script.publishes == 2, "the round was not resent"
+    assert delivery.attempts == 2 and not delivery.failed
+    assert seen == []
+    assert delivery.resent == 0
+
+
 # --- AC6: the roster ------------------------------------------------------------------------
 
 EXEMPT: dict[str, str] = {
@@ -564,7 +615,6 @@ EXEMPT: dict[str, str] = {
     "RotatingFileSink": "a line the file took is never written again (SPEC-082)",
     "StdoutSink": "a handed line is never handed again (SPEC-084)",
     "StderrSink": "a handed line is never handed again (SPEC-084)",
-    "NATSSink": "its resend is the Nats-Msg-Id item of §12, out of SPEC-095's scope",
     "KafkaSink": (
         "a report it waited for and did not get is UNKNOWN, never resent; a produce() that "
         "raised never queued the message (SPEC-094)"
@@ -582,6 +632,12 @@ NEVER_RESENT = frozenset({"StdoutSink", "StderrSink"})
 
 def _marking(name: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> int:
     """The resends one marking case of ``name`` counts."""
+    if name == "NATSSink":
+        sink, _client = _nats(True, False, "ack")
+        try:
+            return run_once(sink, n=1).resent
+        finally:
+            sink.close()
     if name == "PostgresSink":
         psycopg = standins.install(monkeypatch, standins.PSYCOPG)
         sink = PostgresSink("t", connection=_PG("commit", _pg_error(psycopg, "08006")))

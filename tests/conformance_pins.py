@@ -96,24 +96,21 @@ PINS: tuple[Pin, ...] = (
         verdict=("lost-but-held",),
         item=_LANDED_THEN_LOST,
     ),
-    Pin(
-        name="jetstream-ack-lost",
-        rows=_each(("NATSSink[jetstream]", "NATSSink[jetstream-injected]"), "reply-lost"),
-        verdict=("lost-but-held",),
-        item="A timed-out JetStream publish is not retried, and cannot safely be",
-    ),
 )
-"""The two pins after SPEC-113 FR-003: 4 rows over two open items.
+"""The one pin after SPEC-113 FR-003 and SPEC-114 FR-002: 2 rows over one open item.
 
-SPEC-113 FR-003 removed `autocommit-postgres` and `autocommit-sqlite`, whose two rows read green
-once both database sinks write a round all-or-nothing on an autocommit connection (Andrew's
-ruling Q7). Before it, SPEC-095 FR-004, SPEC-093 FR-005 and SPEC-094 FR-003 had left four pins
+SPEC-113 FR-003 removed `autocommit-postgres` and `autocommit-sqlite`, whose two rows read
+green once both database sinks write a round all-or-nothing on an autocommit connection (Andrew's
+ruling Q7). Before them, SPEC-095 FR-004, SPEC-093 FR-005 and SPEC-094 FR-003 had left four pins
 over 6 rows and three open items.
 
 SPEC-092 FR-004 set twelve pins over 74 rows. SPEC-095 removed `reply-resent`, whose 50 rows read
 green once a counted resend may leave a second copy, and moved `MongoDBSink`'s two
 `reply-counted-lost` rows to green, its duplicate `_id` now read as delivery. SPEC-093 FR-005
-removed five pins and SPEC-094 FR-003 two, every row in them green.
+removed five pins and SPEC-094 FR-003 two, every row in them green. SPEC-114 FR-002 retired
+`jetstream-ack-lost`: its two `NATSSink` JetStream `reply-lost` rows read green once each publish
+carries `<subject>:<log_id>` as `Nats-Msg-Id` and the timed-out publish's resend is counted, which Andrew
+heard why through ruling Q9.
 """
 
 DEPARTURES: tuple[Departure, ...] = (
