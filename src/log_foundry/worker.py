@@ -3971,7 +3971,6 @@ class Worker:
         longest = 0.0
         size = len(batch)
         fold = exit_batch and self._exit_abandoned_seen
-        sink = self.sink
         to_deadline = (
             _engine.ToDeadline(
                 room=self._exit_room,

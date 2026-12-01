@@ -518,6 +518,49 @@ def test_a_retry_that_straddles_the_reassign_arms_the_sink_it_writes() -> None:
     assert _last_close_after_last_write(r) and _no_repeat(r), r
 
 
+def test_an_engine_batch_writes_the_sink_its_check_read(monkeypatch: pytest.MonkeyPatch) -> None:
+    """FR-002, the engine path's twin of the window: the run writes the sink the check read.
+
+    The worker's sink is reassigned from A to R, both engine sinks and R withheld, just after the batch's
+    check read A. The batch goes to A, the sink its check covered, and R is written only by the
+    next batch, whose check arms it first; R is closed after its last write. Read twice, as the
+    engine path did once SPEC-120's own read landed below the check, the run handed R a batch
+    with R still withheld.
+    """
+    r, a = _Delivering("R"), _Delivering("A")
+    worker = _worker_on(a)
+    _withhold(r)
+    assert _entry(r) is not None
+    real = _state._closes.owed_ordinarily
+    fired = {"done": False}
+
+    def owed_ordinarily(sink: Any) -> bool:
+        answer = real(sink)
+        if (
+            not fired["done"]
+            and sink is a
+            and threading.current_thread().name.startswith("log-foundry-worker")
+        ):
+            fired["done"] = True
+            with worker._lock:
+                worker.sink = r
+        return answer
+
+    monkeypatch.setattr(_state._closes, "owed_ordinarily", owed_ordinarily)
+    a.owed_at_entry.clear()
+    r.owed_at_entry.clear()
+    _traced()
+    log_foundry.flush(timeout=5.0)
+    assert fired["done"] and a.owed_at_entry == [True], (fired, a.owed_at_entry)
+    assert r.owed_at_entry == [], r.owed_at_entry
+    _traced()
+    log_foundry.flush(timeout=5.0)
+    monkeypatch.undo()
+    assert r.owed_at_entry and all(r.owed_at_entry), r.owed_at_entry
+    log_foundry.shutdown(timeout=5.0)
+    assert _last_close_after_last_write(r) and _no_repeat(r), r
+
+
 def test_a_withheld_sink_with_no_deliver_retargeted_before_the_first_attempt_stays_withheld(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -583,26 +626,74 @@ def test_an_ordinary_arm_of_a_recorded_member_removes_it_from_the_entry() -> Non
     assert k.closes == 0 and _owed(k), k
 
 
+class _DrainCountingLock:
+    """Wraps `_state._lock` and counts the acquisitions made on the drain thread."""
+
+    def __init__(self, real: Any) -> None:
+        self.real = real
+        self.count = 0
+
+    def _note(self) -> None:
+        if threading.current_thread().name.startswith("log-foundry-worker"):
+            self.count += 1
+
+    def acquire(self, *args: Any, **kwargs: Any) -> bool:
+        self._note()
+        return bool(self.real.acquire(*args, **kwargs))
+
+    def release(self) -> None:
+        self.real.release()
+
+    def __enter__(self) -> bool:
+        self._note()
+        return bool(self.real.__enter__())
+
+    def __exit__(self, *exc: object) -> None:
+        self.real.__exit__(*exc)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self.real, name)
+
+
+class _Batches(_Watched):
+    """Counts the batches it is handed."""
+
+    def __init__(self, name: str) -> None:
+        super().__init__(name)
+        self.batches = 0
+
+    def emit(self, batch: list[dict[str, object]]) -> None:
+        """Counts the batch, then the events."""
+        self.batches += 1
+        super().emit(batch)
+
+
 def test_the_workers_check_takes_no_lock_on_an_owed_sink(monkeypatch: pytest.MonkeyPatch) -> None:
-    """FR-002: 1,000 batches to an owed sink never re-arm; a withheld one re-arms once."""
-    r = _Watched("R")
+    """FR-002: 1,000 batches to an owed sink take `_state._lock` 0 times on the drain thread.
+
+    Each traced call is flushed before the next, so each is a batch of its own. A batch to a
+    withheld sink then enters one `_state._lock` section on the drain thread, the re-arm's.
+    """
+    r = _Batches("R")
     _worker_on(r)
-    calls: list[str] = []
-    real = _lifecycle.rearm_if_released
-
-    def counting(sink: Any) -> None:
-        calls.append(threading.current_thread().name)
-        real(sink)
-
-    monkeypatch.setattr(_lifecycle, "rearm_if_released", counting)
+    before = r.batches
+    lock = _DrainCountingLock(_state._lock)
+    monkeypatch.setattr(_state, "_lock", lock)
     for _ in range(1000):
         _traced()
-    log_foundry.flush(timeout=10.0)
-    assert calls == [], calls[:3]
+        log_foundry.flush(timeout=5.0)
+    owed_count = lock.count
+    monkeypatch.undo()
+    assert r.batches - before == 1000, r.batches - before
+    assert owed_count == 0, owed_count
     _withhold(r)
+    lock = _DrainCountingLock(_state._lock)
+    monkeypatch.setattr(_state, "_lock", lock)
     _traced()
     log_foundry.flush(timeout=5.0)
-    assert len(calls) == 1 and calls[0].startswith("log-foundry-worker"), calls
+    withheld_count = lock.count
+    monkeypatch.undo()
+    assert withheld_count == 1 and _entry(r) is None, (withheld_count, _entry(r))
 
 
 def test_the_drain_thread_reaches_rearm_holding_no_library_lock(
@@ -1029,6 +1120,67 @@ def test_a_member_armed_after_the_graph_read_is_attached_at_the_cede(
         assert _counts(k) == [k.events, k.events] and not k.overlaps, k
     else:
         assert _counts(k) == [k.events], k
+
+
+def test_a_no_worker_withheld_cede_attaches_a_member_armed_after_the_graph_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """FR-004 on the no-worker withheld branch: the cede into a withheld arm attaches K.
+
+    The change installs R, a caller's wrapper over K that does not forward its close. After R's
+    graph read and SPEC-101's attach, a log with no span that read K as the configured sink arms
+    and writes K, and a stop's take closes R and marks the change withheld. The change, with no
+    worker, cedes K into a withheld arm of R and attaches K beneath R. A log then writes R, which
+    turns the arm ordinary, and the last `shutdown()` closes R and then K, after K's last write.
+    Without the attach, K is written and never closed.
+    """
+    k = _Watched("K")
+    r = _Wrap("R", k, forward=False)
+    log_foundry.configure(service="withheld-attach", sink=k)
+    stale_gate = _ParkStaleOrphan(monkeypatch, k)
+    stale = threading.Thread(target=lambda: log_foundry.info("stale"), name="stale", daemon=True)
+    stale.start()
+    assert stale_gate.parked.wait(GATE_WAIT)
+    real = _lifecycle._attach_written
+    real_open = _lifecycle.open_command_swap
+    published: list[Any] = []
+    ops: list[Any] = []
+
+    def open_swap(budget: Any, installing: Any, change: Any) -> Any:
+        op = real_open(budget, installing, change)
+        if installing is r:
+            published.append(op)
+        return op
+
+    def attach_written(root: Any, graph: Any, holders: Any) -> None:
+        real(root, graph, holders)
+        if root is not r or ops:
+            return
+        stale_gate.release.set()
+        stale.join(GATE_WAIT)
+        op = published[0]
+        with _state._lock:
+            _state._closes.arm(r)
+            taken = _state._closes.take(r, _lifecycle._Rule.JOINED)
+            op.withheld = True
+            op.withheld_entry = taken
+        _lifecycle.release(r, closing=taken)
+        ops.append(op)
+
+    monkeypatch.setattr(_lifecycle, "open_command_swap", open_swap)
+    monkeypatch.setattr(_lifecycle, "_attach_written", attach_written)
+    try:
+        log_foundry.configure(sink=r)
+    finally:
+        stale_gate.release.set()
+    monkeypatch.undo()
+    assert ops and _state.worker_exists() is None
+    assert _entry(r) is not None and not _owed(k) and k.events == 1, (_entry(r), _owed(k))
+    log_foundry.info("a write to R")
+    assert _entry(r) is None and _owed(r)
+    log_foundry.shutdown(timeout=5.0)
+    assert _counts(k) == [k.events], k
+    assert _last_close_after_last_write(r), r
 
 
 def test_a_ceded_member_with_no_callers_wrapper_or_never_written_is_attached_to_nothing() -> None:

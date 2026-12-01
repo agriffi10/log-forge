@@ -14,9 +14,13 @@
   no site. `flush()` skips a withheld sink by reading the withheld record, not `released()`.
 - **The writers** (FR-002). `_CloseRegistry.owed_ordinarily` is the lock-free check, and
   `rearm_if_released` and `_note_orphan_emit` read "owed and not withheld". The worker census
-  found two attempt kinds in `Worker._emit`. The engine run reads `self.sink` once for the offer,
-  the arm and `run_delivery`, and on a miss arms only a sink `read_deliver` says the engine will
-  write. Each 1.x attempt arms the sink its own `sink = self.sink` read returned.
+  found two attempt kinds in `Worker._emit`. The engine run reads `self.sink` once, and that one
+  local is the sink the offer, the arm check, SPEC-120's `ToDeadline` and `package_graph` and
+  `run_delivery` all use; on a miss it arms only a sink `read_deliver` says the engine will write.
+  Each 1.x attempt arms the sink its own `sink = self.sink` read returned, and writes and judges
+  that sink. The rebase over SPEC-120 had left that spec's own second read below the check, so the
+  run was handed a re-read sink the check never saw; the second read is deleted, and
+  `test_an_engine_batch_writes_the_sink_its_check_read` holds it.
 - **The takes** (FR-003). `_close_owed`'s take, the stale loop and the fenced branch settle a
   withheld sink (`_CloseRegistry.settle`): its members are taken in its place and the sink is not
   closed. The model and soak record `ArmWithheld` and `Settle`, and `pair_takes` walks a settle as
@@ -30,8 +34,10 @@
   caller's outcome, and a forced variant proves the refusal. New tests are in
   `tests/test_swap_residual.py`.
 - **Premises.**
-  - P1 fails as planned: `.s119/p1_probe.py` measured `released` False and `closes == 0` after a
-    GRACED marking take whose closer never starts. Rule A was built for it.
+  - P1 fails as planned: `spec-119-p1_probe.py` (kept outside the repository, with the session's
+    notes) measured `released` False and `closes == 0` after a GRACED marking take whose closer
+    never starts. Rule A was built for it. P3's and P6's plugins and the mutation harness are kept
+    there too (`spec-119-p3_plugin.py`, `spec-119-p6_plugin.py`, `spec-119-mutate.py`).
   - P2 is false as worded: a sink whose `emit` logs with no span already reaches
     `_note_orphan_emit` on the drain thread, and recurses into an absorbed `RecursionError`.
   - P3 holds: no wait under `_state._lock` across 355 tests at `-n 0`. P4 holds by reasoning,
@@ -60,6 +66,11 @@
      and several FR-003 tests build the arm with `_withhold`.
   8. `scripts/model-soak-report.py` wiring went from 9 to 11.
   9. `spec108_cede.py`'s `cede` wrapper takes `*folded`.
+  10. Diff review frame 1, after the rebase over SPEC-120: the engine path's second `self.sink`
+     read is deleted (above); a no-worker withheld cede's attach gains a test of its own
+     (`test_a_no_worker_withheld_cede_attaches_a_member_armed_after_the_graph_read`); the
+     lock-count test makes 1,000 real batches and counts `_state._lock` on the drain thread; and
+     the last caller's refusal is compared against literal messages.
 
 ## What changed from earlier specs?
 

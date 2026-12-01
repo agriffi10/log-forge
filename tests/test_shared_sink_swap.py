@@ -1340,6 +1340,19 @@ def _last_caller(graph: Any) -> tuple[threading.Thread, list[Any]]:
     return threading.Thread(target=call, name="last"), outcome
 
 
+_REFUSED_ROOT = (
+    "sink has already been closed by the library, or is being closed; build a new sink, or pass "
+    "sink_factory= to build one in each process"
+)
+"""SPEC-112's refusal of a root the library closed, as a caller reads it (literal, on purpose)."""
+
+_REFUSED_MEMBER = (
+    "sink holds a sink the library has already closed, or is closing; build a new sink, or pass "
+    "sink_factory= to build one in each process"
+)
+"""SPEC-112's refusal of a graph holding a sink the library closed, as a caller reads it."""
+
+
 def _assert_installed_or_refused(last: threading.Thread, outcome: list[Any], a: object) -> None:
     """The last caller installed its graph, or was refused at the call with SPEC-112's error."""
     assert not last.is_alive(), "the last caller's configure() never returned"
@@ -1347,7 +1360,7 @@ def _assert_installed_or_refused(last: threading.Thread, outcome: list[Any], a: 
     built, result = outcome
     if result == "ok":
         return
-    expected = _lifecycle._RELEASED_ROOT if built is a else _lifecycle._RELEASED_MEMBER
+    expected = _REFUSED_ROOT if built is a else _REFUSED_MEMBER
     assert type(result) is ValueError and str(result) == expected, repr(result)
 
 
