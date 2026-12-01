@@ -29,7 +29,9 @@ so the steady drain and the exit drain decide a batch boundary the same way, inv
   `retarget`, for a new worker and in a forked child. A batch the exit drain declines, or
   abandons, leaves it as it was, except that once an exit batch's rate is recorded a declined one
   restores the rate rule's target, which the exit bound may have lowered (SPEC-105, below): at
-  exit nothing waits for a failing sink to recover, and a reset
+  exit no later batch waits for a failing sink to recover (since SPEC-120 a batch of a bare shipped
+  engine sink waits within its own run, until the deadline, and then every later one is
+  declined), and a reset
   cut a dead sink's backlog into `batch_size` submissions, each paying the sink's own calls and
   lines. The trade is a sink that fails because a batch is too large: at exit it is now handed
   the target every time rather than ten spans after its first failure. It is no regression
@@ -41,7 +43,12 @@ so the steady drain and the exit drain decide a batch boundary the same way, inv
   delivered exit batch's rate fits in the time left before the `shutdown()` deadline less the join
   margin, when the exit budget's prediction would let the next batch start (*The exit drain
   declines a retry, or a later batch, predicted to end past the shutdown deadline*,
-  `docs/decisions/sink-lifecycle/`). With an ample budget it never binds.
+  `docs/decisions/sink-lifecycle/`). With an ample budget it never binds. **An exit batch whose
+  run went past its retry budget records no rate** (SPEC-120): its time includes the waits for a
+  destination to come back and the delivering round may have carried only a remainder, so it
+  describes the outage, not the sink. The worker treats it as a failed exit batch, keeping its
+  target and letting the bound lower it to the time left, and the next exit batch delivered
+  within its budget records a true rate.
 - **A sink's declared per-call budget caps the target** (SPEC-114 FR-006). For a sink that
   declares one, the rate rule's target is also at most `events / elapsed × budget / 2`, so a batch
   fits half of one call at the rate just measured and a call's deadline rarely falls mid-batch.
@@ -160,6 +167,14 @@ exit drain's budget for the batches this sends at exit is *The exit drain declin
 later batch, predicted to end past the shutdown deadline* (`docs/decisions/sink-lifecycle/`).
 
 ## History
+
+### 2026-12-01
+
+- **Refined** by SPEC-120 FR-001, on Andrew's rulings Q5 and Q17 of 2026-11-30 and his ruling of
+  2026-12-01: "at exit nothing waits for a failing sink to recover" now reads that no later batch
+  waits, since an exit batch of a bare shipped engine sink waits within its own run until the
+  deadline; and such a batch, once past its retry budget, records no rate and keeps its target,
+  as a failed exit batch does. The fence is unchanged, since neither touches how a batch is sized.
 
 ### 2026-11-30
 

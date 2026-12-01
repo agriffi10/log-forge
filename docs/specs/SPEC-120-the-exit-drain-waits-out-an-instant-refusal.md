@@ -3,7 +3,7 @@ type: Spec
 id: SPEC-120
 title: "The Exit Drain Waits Out an Instant Refusal"
 description: "Closes architecture.md §12's item where a destination that refuses at once during the stop loses the whole exit backlog in milliseconds: once the 1.x retry budget is spent, the exit drain keeps retrying a shipped sink configured bare through the delivery engine, with spaced waits, until the shutdown() deadline, so a destination back inside the caller's budget takes the backlog, at the cost, stated to callers, that a dead destination now holds shutdown() and the exit for their whole timeout."
-spec_status: In Progress
+spec_status: Completed
 depends_on: [SPEC-062, SPEC-068, SPEC-072, SPEC-074, SPEC-090, SPEC-098, SPEC-105, SPEC-112, SPEC-116, SPEC-117]
 arc: section-12-triage
 arc_order: 9

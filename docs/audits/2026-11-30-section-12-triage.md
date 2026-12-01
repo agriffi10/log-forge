@@ -81,7 +81,7 @@ does avoids it.
 | 27 | An owned core `NATSSink` refuses later callers through the PING latch | BUILD | Spec H; measure first |
 | 28 | A `NATSSink` under `MultiSink` gets no resend of the tail | BUILD | Spec H |
 | 29 | A publish into the last-milliseconds sliver is abandoned too | BUILD | Spec H: Q9's header removes the duplicate, and the item's own closer (a floor before `_publish_all`) removes the false loss and the re-armed latch |
-| 30 | An instant refusal at the stop loses the whole exit backlog | BUILD (ruled, Q5) | Spec E |
+| 30 | An instant refusal at the stop loses the whole exit backlog | BUILD (ruled, Q5) | Spec E; landed by SPEC-120 |
 | 31 | Five sink modules' stop-signal docstrings | SPEC-111 | |
 | 32 | A reinstall's clear can cut an expired stop's close | RECORD, after a measurement | Spec R measures it first, as its closer asks, then §13 with an exception in invariant 3 |
 | 33 | A child forked during another thread's first setter runs it | RECORD | §13: do not fork while another thread may be making its first delivery to a newly installed sink; build a child's sink with `sink_factory=` |
@@ -261,7 +261,7 @@ touch the take and the swap; Spec D and Spec E both touch the exit drain; and Sp
 | B — the orphan path's inside-emit mark | #22, #20, #21 | L | Ruling Q4; retires a soak `KNOWN` row |
 | C — the swap's residual and cede cost | #37, possibly #38 and #61 | L | Ruling Q12; not yet designed |
 | D — shutdown accounting | #17, #19, #34 | S–M | Landed as SPEC-117: all three items are under §12 *Resolved*, and five residuals are new §12 *Open* items. |
-| E — the exit drain waits out an instant refusal | #30 | M–L | Rulings Q5 and Q17; the delivery engine only |
+| E — the exit drain waits out an instant refusal | #30 | M–L | Rulings Q5 and Q17, and Andrew's ruling of 2026-12-01, "Keep the split". Landed as SPEC-120: #30 is under §12 *Resolved*, and three residuals are new §12 *Open* items: the `sink_factory=` and `MultiSink` parity gap, the late recovery that can outrun the deadline by one round, and a child forked inside a round. |
 | F — ownership and argument doors | #72, #73, #15, #16 | S–M | Ruling Q10; the injected-argument roster |
 | G — sink-side delivery fixes | #52, #65, #53, #58, #60, #23, #1 | M; may split | Rulings Q6–Q8 and Q14 |
 | H — `NATSSink` under a stall and on retry | #9, #25, #27, #28, #29 | M–L | Ruling Q9 |

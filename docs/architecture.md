@@ -526,7 +526,15 @@ path, `s + 1` on the orphan path and in the adapter, `s` and `w` the sink's and 
 `max_retries` read as exact `int`s — and the 1.x wait schedule: the sinks' 0.1 s backoff restarting
 each cycle, the worker's `cycle_backoff` between cycles, a usable hint replacing the wait it falls
 on under the sink's `max_retry_after` (30 s when it declares none), every wait cut short by the
-stop event when there is one, and SPEC-062's prediction asked before every further round. The worker does not resend a whole
+stop event when there is one, and SPEC-062's prediction asked before every further round.
+> **Past that total, at exit, a run goes on (SPEC-120, 2026-12-01).** An exit batch of a shipped
+> engine sink configured bare, under a `shutdown()` deadline, makes the total as above and then
+> keeps retrying, each wait the continued backoff capped to the room before the deadline, on the
+> worker's private `_exit_wake` rather than the stop event, until a round is declined. Every other
+> run keeps the total and the cut-short waits. The decision: *The exit drain declines a retry, or
+> a later batch, predicted to end past the shutdown deadline* (`docs/decisions/sink-lifecycle/`).
+
+The worker does not resend a whole
 batch around an engine run. The engine holds no lock while `deliver` runs.
 
 The engine is the one writer of the sink's `SinkCounters`, at the end of the run through one
@@ -707,7 +715,11 @@ futures its rounds left unconfirmed, kept for `close()` to wait on, *corrected 2
   collapse while every attempt is still made: the cost Andrew accepted on 2026-11-16 (option 2),
   which supersedes SPEC-033 FR-004 AC-6's "the same sink logged to again". A sink installed again
   backs off as before. The worker's own retry and its drain loop wait on the worker's stop event,
-  which no sink is handed.
+  which no sink is handed, and so do the delivery engine's waits between a worker run's budget
+  rounds. Since SPEC-120 one wait is on neither event: an exit batch of a bare shipped engine sink
+  waits past its budget on `Worker._exit_wake`, which no sink is handed either, capped to the room before the `shutdown()` deadline (*The exit drain declines a
+  retry, or a later batch, predicted to end past the shutdown deadline*,
+  `docs/decisions/sink-lifecycle/`).
 - **"Retries with backoff on failure" means: on a failure the sink reports.** The worker can
   only retry what reaches it as an exception, so the guarantee is conditional on §8's
   raise-on-total-failure rule. A sink that swallows its own total failure gets no retry, no
@@ -1475,34 +1487,23 @@ an item leaves this list when a spec closes it, not because the arc names it.
   since each request here is well inside any. ~~SPEC-105's text still names this item by the
   title SPEC-103's growth branch gave it~~ — SPEC-105 was revised on 2026-11-24 and names this
   item by this title.
+- **An exit run past its retry budget can outrun the deadline by one round when the destination
+  comes back near it** (SPEC-120, Out of Scope; invariants 3 and 5; reasoned from the code, not
+  measured). Since SPEC-120 an exit batch of a bare shipped engine sink retries past its budget
+  until `Worker._retry_declined` refuses a round, and that rule predicts the next round from the
+  run's longest so far. After instant refusals the longest is a refused connect, so a destination
+  that comes back just inside the deadline less `_JOIN_MARGIN` can make a first good round many
+  times longer, a whole batch's send, and run past the deadline by that round: the join expires,
+  `shutdown()` returns at its timeout with `stopped_reason` `"ShutdownTimeout"`, and the sink is
+  left open. It is invariant 3's "plus the sink's one in-flight call", and the shape of the item
+  above, a prediction from an attempt that failed at once; SPEC-120 builds no guard for it.
+  **Closed by** the per-call bound the item above names as its candidate, or by recording this
+  case in §13 with that item when it moves there.
 - ~~**A `NATSSink` whose abandoned-publish latch is armed refuses every round of the worker's at once, so a stall a little longer than one `publish_timeout` loses every batch the drain makes during it, and at the stop the whole backlog**~~ → **closed by SPEC-104**; struck and moved under *Resolved*.
 - ~~**An owned core `NATSSink` whose abandoned publish leaves its buffer undrained refuses at once, through the PING latch, every caller that arrives after the abandoning round returned**~~ → **closed by SPEC-114**; struck and moved under *Resolved*.
 - ~~**A `NATSSink` under `MultiSink`, or under any wrapper that calls its `emit`, gets no resend of the tail a stalled round left unattempted**~~ → **closed by SPEC-114**; struck and moved under *Resolved*.
 - ~~**A round whose wait for an abandoned publish ends in the last milliseconds of its deadline publishes into the sliver left, so its next healthy publish is abandoned too**~~ → **closed by SPEC-114**; struck and moved under *Resolved*.
-- **A destination that refuses at once during the stop loses the whole exit backlog in
-  milliseconds, even when it would be back long before the deadline** (found while measuring the
-  item above, 2026-11-17; invariants 2 and 3). The exit drain's waits between rounds are zero for
-  every sink, as the item above describes for the delivery engine and as the 1.x `emit` loop's
-  `self._stop.wait` makes them too (`src/log_foundry/worker.py:3099`), so a refusal that costs nothing, such as a
-  `NATSSink` client that reports itself disconnected (`src/log_foundry/sinks/nats.py:1113`),
-  spends a batch's rounds at once, and every later exit batch does the same. Nothing is in flight
-  for the sink to wait on, which is why SPEC-104 leaves this case alone. `spec104_nats_exit_latch.py
-  reconnect exit 1000 2 10`, where the client reports itself disconnected from the first round
-  after the stop until 1 s after the stop, at `03dbf502`, two runs each on 3.13.1 and 3.12.12:
-  the rounds begun after the stop acked nothing, `batch_lost` read 1,980 and the call returned in
-  0.02 s, long before the client came back. `dead`, where it never comes back, measured the same,
-  as it should. Every event is counted and announced. A prototype that kept the engine's backoff
-  on the exit drain, ending each wait at the deadline rather than at the stop, returned in 0.47 to
-  0.67 s on `reconnect` in the same four runs and still lost 1,980. It too was over before the
-  client came back, so keeping the backoff does not close this item on its own.
-  **Closed by** a decision, not yet made, on whether the exit drain should wait for a destination
-  to come back within the caller's budget: what it would wait on, how many rounds it would spend,
-  and how long a destination that is dead rather than recovering would then hold the process,
-  which is what `shutdown(timeout)` at interpreter exit would pay. A wait there reverses part of
-  *A sink's wait is bounded, interruptible, and never taken on a destination's word*
-  (`docs/decisions/sink-lifecycle/`) and invariant 3's sentence that a shutdown cuts every backoff
-  short. The alternative is to record it as a trade beside *A shutdown shortens a wait; it must
-  never skip work*. It shares the exit drain with the dead-sink item above.
+- ~~**A destination that refuses at once during the stop loses the whole exit backlog in milliseconds, even when it would be back long before the deadline**~~ → **closed by SPEC-120**; struck and moved under *Resolved*.
 - ~~**`shutdown()` called from a signal handler deadlocks for good when the signal interrupts a library lock section**~~ → **closed by SPEC-097**; struck and moved under *Resolved*.
 - ~~**`shutdown()` called from a sink's own `close()` waits out the closer grace on that same close**~~ → **closed by SPEC-097**; struck and moved under *Resolved*.
 - ~~**One stable stop signal per sink changes a documented public protocol, and with the one-owner command path it deletes mechanisms that settled decisions fence; neither is specified yet**~~ → **closed by SPEC-098** for the stable signal; struck and moved under *Resolved*.
@@ -2147,6 +2148,15 @@ an item leaves this list when a spec closes it, not because the arc names it.
   verdict. All of them still hold the 1.0 s bound strictly, by Andrew's choice, and can still
   fail on a loaded runner; a night that fails a wiring item on load is still filed under this
   item.
+  **A sighting on 2026-12-01, recorded by SPEC-120.** On PR #451, run 46719938352 attempt 1,
+  py3.13,
+  `tests/test_invariants_model.py::test_the_accounting_identity_holds_under_every_interleaving[emit-seed15]`
+  failed with `Stalled:span, own time 1.952 s` at load 10.2 / 4.3 / 1.6 on 4 CPUs. Measured on
+  2026-12-01 against `7974ffa3` (before SPEC-116 and SPEC-117) and `11508cdd`, on py3.13.1, the two
+  trees run together: alone, a maximum own time of 0.005 s against 0.011 s; under `-n 12` at load
+  17 to 23, 0.26 s against 0.34 s; at load up to 49, 0.40 s against 0.35 s. No run went over 1.0 s
+  and none came from a closer grace (seed 15 runs no shutdown during the mix, and the 2.0 s grace
+  predates both commits). So neither SPEC-116 nor SPEC-117 raised it; it was a starved run.
   **Closed by** a remedy for those items that keeps a real stall visible, or a decision recorded
   as a Known Constraint that the gating job may flake under load. Either way, the change that
   closes it files the soak half as an item of its own under `### Open` and moves the
@@ -2592,7 +2602,74 @@ an item leaves this list when a spec closes it, not because the arc names it.
   put moving outside both locks by some other means of keeping a losing claim from returning before
   it lands.
 
+- **A shipped engine sink built by `sink_factory=` or placed under `MultiSink` keeps the 1.x exit,
+  where the same sink configured bare retries to the deadline** (SPEC-120, Andrew's ruling of
+  2026-12-01, "Keep the split", which asked for this gap to be filed for a later spec; invariants 2
+  and 6). `_FactorySink` and `MultiSink` offer no `deliver`, so the worker reaches both through the
+  1.x `emit` loop, which ruling Q17 leaves untouched: their exit batches make the budget's rounds
+  with zero waits, and a destination that refuses at once loses the exit backlog in milliseconds,
+  the item SPEC-120 closed for the bare sink. The README's simplest advice under gunicorn, uWSGI
+  and Celery is `sink_factory=`, so every deployment that follows it keeps the 1.x exit; one that
+  configures the sink bare from gunicorn's `post_fork` hook gets the retry. Invariant 6 records the
+  difference. **Closed by** a later spec giving the two shapes the bare sink's exit, or a decision
+  recording the split as final.
+- **A child forked from inside a round on the drain thread retries, idly, until the parent's
+  deadline** (SPEC-120 FR-004, an accepted trade; invariants 3 and 12; reasoned from the code, not
+  measured). A caller's opener, hook or callback that forks inside a round of an exit run to the
+  deadline leaves the child a copy of the drain thread that returns into the engine run. That copy
+  holds the parent's `ToDeadline`, whose `wake` is the pre-fork event nothing in the child sets,
+  and a retired child keeps the parent's `_exit_deadline` (`Worker._reinit_after_fork`). So the
+  child goes on retrying, idle, until the room against the parent's deadline is spent, and then
+  ends declined; a sink that refuses in a forked child with its final refusal ends it at the next
+  round instead. Before SPEC-120 the same copy finished the budget's zero-wait rounds at once.
+  Accepted rather than guarded: the wait is bounded by the parent caller's deadline and idle, and
+  only caller code forking inside a library round reaches it. The guard rejected: a pid recorded by
+  `claim_stop` and checked by `Worker._exit_room`, which adds state to the claim for a shape no
+  shipped sink produces. **Closed by** that guard, if a shipped sink or a caller's report produces
+  the shape, or by moving it to §13 as a stated constraint.
+
 ### Resolved
+
+- ~~**A destination that refuses at once during the stop loses the whole exit backlog in
+  milliseconds, even when it would be back long before the deadline**~~ (found while measuring the
+  item above, 2026-11-17; invariants 2 and 3). The exit drain's waits between rounds are zero for
+  every sink, as the item above describes for the delivery engine and as the 1.x `emit` loop's
+  `self._stop.wait` makes them too (`src/log_foundry/worker.py:3099`), so a refusal that costs nothing, such as a
+  `NATSSink` client that reports itself disconnected (`src/log_foundry/sinks/nats.py:1113`),
+  spends a batch's rounds at once, and every later exit batch does the same. Nothing is in flight
+  for the sink to wait on, which is why SPEC-104 leaves this case alone. `spec104_nats_exit_latch.py
+  reconnect exit 1000 2 10`, where the client reports itself disconnected from the first round
+  after the stop until 1 s after the stop, at `03dbf502`, two runs each on 3.13.1 and 3.12.12:
+  the rounds begun after the stop acked nothing, `batch_lost` read 1,980 and the call returned in
+  0.02 s, long before the client came back. `dead`, where it never comes back, measured the same,
+  as it should. Every event is counted and announced. A prototype that kept the engine's backoff
+  on the exit drain, ending each wait at the deadline rather than at the stop, returned in 0.47 to
+  0.67 s on `reconnect` in the same four runs and still lost 1,980. It too was over before the
+  client came back, so keeping the backoff does not close this item on its own.
+  **Closed by** a decision, not yet made, on whether the exit drain should wait for a destination
+  to come back within the caller's budget: what it would wait on, how many rounds it would spend,
+  and how long a destination that is dead rather than recovering would then hold the process,
+  which is what `shutdown(timeout)` at interpreter exit would pay. A wait there reverses part of
+  *A sink's wait is bounded, interruptible, and never taken on a destination's word*
+  (`docs/decisions/sink-lifecycle/`) and invariant 3's sentence that a shutdown cuts every backoff
+  short. The alternative is to record it as a trade beside *A shutdown shortens a wait; it must
+  never skip work*. It shares the exit drain with the dead-sink item above.
+  → **closed by SPEC-120 FR-001 and FR-002** (2026-12-01), on Andrew's rulings Q5 and Q17 of
+  2026-11-30 and his ruling of 2026-12-01, "Keep the split". The decision went to waiting: an exit
+  batch of a shipped engine sink configured bare makes its `(s + 1) × (w + 1)` budget rounds exactly
+  as before and then keeps retrying, each wait the continued backoff capped to `Worker._exit_room`
+  and taken on the worker's private `_exit_wake`, until a round is declined. A dead destination
+  ends declined by the deadline and the latch declines every later exit batch, so it costs the
+  timeout once. Measured at `2d379c5f` with a copy of `spec104_nats_exit_latch.py` whose two fake
+  `publish` methods take `**kwargs` (the audit file itself fails at base and head alike, since its
+  fake rejects the keyword arguments `NATSSink` now passes, and stays frozen), on 3.13.1 and
+  3.12.12, two runs each: `reconnect exit 1000 2 10` delivered all 2,000 with `batch_lost=0` in 3.5
+  to 3.7 s, where the same copy at the base lost 1,980 in 0.02 s; `dead exit 1000 2 10` returned in
+  9.90 to 9.91 s with every event acked or in `batch_lost` and `lines=2`, as `dead exit 1000 2 3`
+  did in 2.90 to 2.91 s. The cost, stated to callers in the README and the release notes: a dead
+  destination holds `shutdown()` and the exit for the whole timeout. What it leaves open is under
+  *Open*: the `sink_factory=` and `MultiSink` shapes, which keep the 1.x exit by the ruling, the
+  late recovery that can outrun the deadline by one round, and a child forked inside a round.
 
 - ~~**A shutdown sentinel can still strand behind the final drain on the ordinary path**~~ (SPEC-068
   diff review; invariant 2). The first caller queues `_SHUTDOWN` and then sets the stop event, but

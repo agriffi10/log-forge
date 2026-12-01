@@ -212,7 +212,9 @@ class Sink(Protocol):
     (``max_retries`` + 1 times the worker's ``max_retries`` + 1, the sink's own ``max_retries``
     read as an exact ``int``), waits the 1.x backoff on the stop signal, honours a verdict's
     ``retry_after`` under the sink's ``max_retry_after`` (30 seconds when it declares none), and
-    counts what did not land into the counters at the end of the run. Two more optional
+    counts what did not land into the counters at the end of the run. That total holds for a
+    sink of yours at exit too: only a shipped sink configured bare goes on past it there, until
+    the ``shutdown()`` deadline (SPEC-120). Two more optional
     attributes refine it: ``log_foundry_idempotent = True`` (exactly ``True``) lets an
     ``UNKNOWN`` outcome, an unreadable verdict or an exception escaping ``deliver`` be resent,
     the last only when the sink's ``_retryable_error`` accepts it. Such a sink's ``emit`` should

@@ -300,11 +300,24 @@ declines, a retry or a later exit batch predicted to end past `shutdown()`'s dea
 the process gets, and the first attempt of the exit drain's first batch is always made (*The exit
 drain declines a retry, or a later batch, predicted to end past the shutdown deadline*,
 `docs/decisions/sink-lifecycle/`; SPEC-062, refined by SPEC-090). The delivery engine's waits
-between rounds are the same (SPEC-072): each goes through `sinks._retry.wait`, capped at `MAX_WAIT`,
+between the budget's rounds are the same (SPEC-072): each goes through `sinks._retry.wait`, capped at `MAX_WAIT`,
 on the worker's `_stop` or, on the orphan path and in the inline adapter, on the sink's
 `log_foundry_stop_signal`; a server's hint is bounded by the sink's `max_retry_after`; and SPEC-062's
 prediction is asked before every further round, so on the exit drain an engine run declines a round
-predicted to end past `shutdown()`'s deadline, as the 1.x `emit` loop does. Since SPEC-074 no sink
+predicted to end past `shutdown()`'s deadline, as the 1.x `emit` loop does. **Past the budget, at
+exit, the wait is bounded by the deadline rather than cut short by the stop** (SPEC-120, Andrew's
+rulings Q5 and Q17 of 2026-11-30 and of 2026-12-01): an exit batch of a shipped engine sink
+configured bare (its graph the package's own, under a `shutdown()` deadline) makes its
+`(s + 1) × (w + 1)` budget rounds as above, their waits collapsed on the set `_stop` while every
+attempt is still made, and then goes on with the backoff continued, each wait `min(delay, room)`
+where the room is `Worker._exit_room`, the decline rule above read as time left, taken through
+`sinks._retry.wait` on the worker's private `_exit_wake` (never a sink's signal nor `_stop`), and
+ending declined once the room is spent. It holds no lock and is idle, and a takeover that records
+a shorter deadline wakes it. So such a run leaves the drain thread by the deadline less the join
+margin, plus at most one round longer than the run's longest so far, and a destination that is dead
+rather than recovering holds `shutdown(timeout)`, and the exit, for the whole timeout. Every other
+route, the 1.x `emit` loop, `sink_factory=`, `MultiSink`, a sink of the caller's and
+`shutdown(timeout=None)` included, keeps the budget and the collapsed waits. Since SPEC-074 no sink
 module but the engine waits or holds a backoff constant (`pubsub`'s wait on its own futures is not a
 backoff, nor since SPEC-094 is `kafka`'s on its own delivery reports or since SPEC-093 `_socket`'s on
 the peer's acknowledgement of its own frames, and nor is `NATSSink`'s wait on its own abandoned publish, which ends one `publish_timeout`
@@ -369,7 +382,11 @@ as a mutation-gated corpus, including the next and the queued caller's latency),
 retries fit the `shutdown()` budget, SPEC-062 — qualified: as far as each attempt is no longer than
 predicted, so a retry after a call that failed at once, a sink that slows during the exit and a
 first exit batch longer than the budget can still overrun it, `architecture.md` §12, "The exit drain
-sizes a batch from a rate it measured earlier…"), `tests/test_exit_drain_batches.py` (a later exit
+sizes a batch from a rate it measured earlier…", and so can the first good round of a destination
+that comes back near the deadline after instant refusals, the item beside it),
+`tests/test_exit_to_deadline.py` (an exit run past its budget waits capped to the room, idly, ends
+declined by the deadline, and is woken by a takeover; every route outside it keeps the budget,
+SPEC-120), `tests/test_exit_drain_batches.py` (a later exit
 batch held to what the last delivered exit batch's rate fits in the time left, SPEC-105), `tests/test_concurrent_configure.py` (a
 `configure(sink=…)` waiting on a concurrent one spends its own swap budget, idly), `tests/test_shutdown_mid_swap.py` (a `shutdown()` waiting on a sink change spends its own budget: one closer grace at most, never the drain's share, never on itself, and never on a no-worker swap's stop-signal setter) and `tests/test_delivery_paths.py` (the same cases
 through `deliver`, SPEC-072); the CPU half by `tests/test_sinks_pubsub.py`,
@@ -725,6 +742,17 @@ now. Kafka's `BufferError` and Pub/Sub's `FlowControlLimitError`, on a future or
 `resent`, and one still refused when the rounds run out is counted once in `failed`
 (`docs/decisions/sink-delivery/`, *A delivery report is `REJECTED` only when no attempt could have
 written the event*).
+
+**At exit, a bare shipped engine sink retries to the deadline and every other shape keeps the 1.x
+budget: a recorded difference** (SPEC-120, Andrew's ruling of 2026-12-01, "Keep the split"). An
+exit batch whose sink graph is the package's own and offers `deliver` (a shipped engine sink alone,
+or under `FilteringSink` or `TransformSink`) goes on past its retry budget until the `shutdown()`
+deadline; the same sink built by `configure(sink_factory=…)` or placed under `MultiSink`, both of
+which the worker reaches through the 1.x `emit` loop, a sink of the caller's own or a subclass,
+and any exit under `shutdown(timeout=None)` keep the 1.x budget and its collapsed waits. Each
+twin still delivers or counts and announces every event once; what differs is how long the exit
+waits for a destination to come back. The gap between the bare sink and the `sink_factory=` and
+`MultiSink` shapes is open in `architecture.md` §12 for a later spec.
 
 **At the final take, the two paths differ at exit** (SPEC-116, Andrew's ruling of 2026-12-01).
 A sink an expired stop's drain thread is still inside is left unclosed at exit on the worker path
