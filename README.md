@@ -278,10 +278,14 @@ the exit, and `flush()` is unchanged. It does **not** apply to a sink built by
 `configure(sink_factory=…)` or placed under `MultiSink`, which keep the 1.x exit (their retries at
 once, then counted and announced), so a deployment that follows the gunicorn, uWSGI and Celery
 advice under *Forking* (in *Sinks*, below) and uses `sink_factory=` keeps the 1.x exit, while one that calls
-`configure()` from gunicorn's `post_fork` hook gets the retry. Nor does it apply to `KafkaSink` or
-`GooglePubSubSink`, which gain nothing, since a broker that is down leaves their batch unconfirmed
-in one round and nothing sends it again; to a sink of your own or a subclass of a built-in one; or
-to `shutdown(timeout=None)`, which has no deadline to retry until and keeps the 1.x exit. If your
+`configure()` from gunicorn's `post_fork` hook gets the retry. `KafkaSink` and `GooglePubSubSink`
+are built-in sinks like the rest, with one difference in what they retry: a batch a broker that
+is down leaves unconfirmed is settled as unknown in one round and never sent again, so that case
+gains no wait; but a full local queue (librdkafka's `BufferError`, Pub/Sub's
+`FlowControlLimitError`) is retried until the deadline like any refusal, so a long outage that
+fills the client's queue makes the exit wait its full timeout. The retry does not apply to a sink
+of your own or a subclass of a built-in one, or to `shutdown(timeout=None)`, which has no
+deadline to retry until and keeps the 1.x exit. If your
 exit cannot afford the wait, pass `shutdown()` a shorter `timeout`.
 
 Once one batch

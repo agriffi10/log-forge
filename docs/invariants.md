@@ -749,7 +749,10 @@ exit batch whose sink graph is the package's own and offers `deliver` (a shipped
 or under `FilteringSink` or `TransformSink`) goes on past its retry budget until the `shutdown()`
 deadline; the same sink built by `configure(sink_factory=…)` or placed under `MultiSink`, both of
 which the worker reaches through the 1.x `emit` loop, a sink of the caller's own or a subclass,
-and any exit under `shutdown(timeout=None)` keep the 1.x budget and its collapsed waits. Each
+and any exit under `shutdown(timeout=None)` keep the 1.x budget and its collapsed waits.
+`KafkaSink` and `GooglePubSubSink` are bare shipped engine sinks too: a batch a down broker leaves
+unconfirmed settles `UNKNOWN` in one round and gains no wait, while a full local queue answers
+`RETRYABLE` and is retried until the deadline like any refusal. Each
 twin still delivers or counts and announces every event once; what differs is how long the exit
 waits for a destination to come back. The gap between the bare sink and the `sink_factory=` and
 `MultiSink` shapes is open in `architecture.md` §12 for a later spec.

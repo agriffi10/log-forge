@@ -231,7 +231,7 @@ class KafkaSink:
     the worker a run has the worker's rounds, the 1.x total of attempts, past which an exit batch
     of the sink configured bare goes on until the ``shutdown()`` deadline while an event is still
     ``RETRYABLE``, such as one refused by a full local queue; a message left ``UNKNOWN`` by a
-    broker that is down is never resent, so that case gains nothing (SPEC-120).
+    broker that is down is never resent, so that case gains no wait (SPEC-120).
 
     **The bound is ``librdkafka``'s, and since SPEC-047 FR-003 it is reachable.** ``message.
     timeout.ms`` is what decides how long an accepted message is retried, five minutes by

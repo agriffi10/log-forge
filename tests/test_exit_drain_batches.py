@@ -759,7 +759,10 @@ class _CallersHTTPSink(HTTPSink):
 
 
 class _CallersSQSSink(SQSSink):
-    """An ``SQSSink`` subclass, kept to the 1.x exit budget for :class:`_CallersHTTPSink`'s reason."""
+    """An ``SQSSink`` subclass, kept to the 1.x exit budget for :class:`_CallersHTTPSink`'s reason.
+
+    Its exit batches are each one budget, as the batch-cut tests here measure.
+    """
 
 
 def test_a_refused_http_sink_at_exit_is_handed_batches_at_the_cap(

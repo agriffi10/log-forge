@@ -1097,6 +1097,69 @@ def test_kafka_and_pubsub_settle_unknown_in_one_round(family: str) -> None:
     assert worker._sink_lost == 5
 
 
+class _FullProducer:
+    """A Kafka producer whose local queue is always full: every ``produce`` raises."""
+
+    def produce(self, topic: str, value: object = None, key: object = None, callback: Any = None):
+        """Refuses, as librdkafka does with its queue full."""
+        raise BufferError("Local: Queue full")
+
+    def poll(self, timeout: float) -> int:
+        """Serves nothing."""
+        return 0
+
+    def flush(self, timeout: float | None = None) -> int:
+        """Holds nothing."""
+        return 0
+
+
+class _FullPublisher:
+    """A Pub/Sub publisher whose flow controller refuses every publish."""
+
+    def __init__(self, refusal: type[Exception]) -> None:
+        self.refusal = refusal
+
+    def publish(self, topic: str, data: bytes = b"", **attrs: object) -> Any:
+        """Raises the client's full-queue error."""
+        raise self.refusal("full")
+
+
+@pytest.mark.parametrize("family", ["kafka", "pubsub"])
+def test_a_full_local_queue_is_retried_until_the_deadline(
+    family: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """FR-003's census, corrected: a full local queue answers ``RETRYABLE`` and is retried.
+
+    Unlike a down broker's unconfirmed batch, librdkafka's ``BufferError`` and Pub/Sub's
+    ``FlowControlLimitError`` are transient by ruling Q6, so a bare sink's exit batch refused by
+    one goes on past its budget until the deadline: the shutdown takes its timeout, the run
+    waits past its budget more than once, and every exit event is counted lost.
+    """
+    import driver_standins as standins
+
+    sink: Any
+    if family == "kafka":
+        from log_foundry.sinks.kafka import KafkaSink
+
+        sink = KafkaSink("t", producer=_FullProducer(), flush_timeout=0.2)
+    else:
+        from log_foundry.sinks.pubsub import GooglePubSubSink
+
+        module = standins.install(monkeypatch, standins.PUBSUB_PUBLISHER)
+        sink = GooglePubSubSink(
+            "projects/p/topics/t",
+            client=_FullPublisher(module.FlowControlLimitError),
+            overflow_timeout=0.2,
+        )
+    worker, wake = _worker(sink, spans=5)
+    start = time.monotonic()
+    retire_process(None, _DEAD_TIMEOUT)
+    elapsed = time.monotonic() - start
+    assert len(wake.waits) > 1, "the full queue was not retried past the budget"
+    assert _DEAD_FLOOR <= elapsed <= _DEAD_CEILING, elapsed
+    assert worker._batch_lost + worker._sink_lost == 5
+
+
 # --------------------------------------------------------------------------- FR-004 overlaps
 
 

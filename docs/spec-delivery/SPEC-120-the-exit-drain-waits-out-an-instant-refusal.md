@@ -52,7 +52,10 @@ The copy at the base lost 1,980 in 0.02 s on `reconnect`. The audit file stays f
 **The stop-signal census (FR-003), re-run at the build's base `9f212b92`** (its `src/` is
 `11508cdd`'s), over `src/log_foundry/sinks/` for `log_foundry_stop_signal`, `stop_signal_of`,
 `_retry.wait`, `pause_on` and `.is_set()`: the readers inside a round are `KafkaSink._await_reports`
-and `GooglePubSubSink._await_round` (each answers `UNKNOWN` once the set signal ends its wait) and
+and `GooglePubSubSink._await_round` (each answers `UNKNOWN` once the set signal ends its wait, so a
+down broker's batch gains no wait; a full local queue, `BufferError` or `FlowControlLimitError`,
+answers `RETRYABLE` and is retried until the deadline, which the diff review found and a test row
+now pins) and
 `HTTPSink._send`'s nested run (off `deliver`'s chunk path). Every other hit is a constructor
 attribute, a docstring, a wrapper's forwarding setter (`FilteringSink`, `TransformSink`,
 `LogstashSink`, `MultiSink`, `SentrySink`, `_FactorySink`, `_wrapper`) or the engine's own reads.

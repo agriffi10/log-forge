@@ -3826,7 +3826,8 @@ class Worker:
         attempt begins after the stop was claimed. Every 1.x attempt of such a batch is timed,
         on success as on failure, and an engine run is timed whole and counted as one attempt,
         which overstates it and so declines no later than the true attempts would, less any
-        waits past its budget (SPEC-120); the longest is kept in ``_exit_longest`` for the decision before the next exit batch. A declined
+        waits past its budget (SPEC-120); the longest is kept in ``_exit_longest`` for the
+        decision before the next exit batch. A declined
         retry of an exit batch, through the 1.x loop or an engine run that reports
         ``declined``, sets ``_exit_declining``, so every later exit batch is declined
         unattempted while a deadline stands; a deadline of ``None`` declines nothing, as

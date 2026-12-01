@@ -75,8 +75,11 @@ alternative, gets the retry.
 - **The public stop-signal protocol.** Every sink's `log_foundry_stop_signal` is still set when a
   shutdown starts and the README's section on it is unchanged; a custom sink's own waits still end
   at the stop (Q17).
-- **`KafkaSink` and `GooglePubSubSink` gain nothing.** Their report wait ends at the set signal, so
-  a down broker settles `UNKNOWN` in one round, which nothing resends (FR-003's census).
+- **`KafkaSink` and `GooglePubSubSink` gain no wait from a down broker.** Their report wait ends
+  at the set signal, so a batch a down broker leaves unconfirmed settles `UNKNOWN` in one round,
+  which nothing resends (FR-003's census). A full local queue is not out of scope: librdkafka's
+  `BufferError` and Pub/Sub's `FlowControlLimitError` answer `RETRYABLE` (SPEC-113, ruling Q6), so
+  an exit batch refused by one is retried until the deadline like any refusal.
 - **A per-round bound on a round that runs longer than predicted.** The decline predicate assumes
   the next round is no longer than the run's longest so far. A destination that comes back near
   the deadline after instant refusals can make a first good round longer than that, which can run
@@ -312,8 +315,9 @@ Every other reference is a constructor's attribute, a wrapper's forwarding sette
 the engine's own `stop_signal_of`. `_socket`'s acknowledgement wait and every `NATSSink` wait read
 no signal. **No shipped `deliver` answers `RETRYABLE` because its signal is set**: the two readers
 answer `UNKNOWN`, which a run resends only for a sink declaring `log_foundry_idempotent`, which no
-shipped sink does (*No shipped sink declares itself idempotent*). So `KafkaSink` and
-`GooglePubSubSink` gain nothing from this spec. The plan re-runs the census on its base commit.
+shipped sink does (*No shipped sink declares itself idempotent*). So a down broker's unconfirmed
+batch gains no wait in `KafkaSink` or `GooglePubSubSink`; their full local queue, which answers
+`RETRYABLE`, is retried until the deadline as every refusal is. The plan re-runs the census on its base commit.
 
 #### Acceptance Criteria:
 
@@ -493,9 +497,10 @@ Invariants, architecture, README, audits, release notes:
   extension that calls `shutdown(timeout)` pays that timeout, a frozen container never runs
   `atexit`, and `flush()` is unchanged) and who pays it: a shipped engine sink configured bare;
   not one built by `sink_factory=` or under `MultiSink`, which the README's gunicorn, uWSGI and
-  Celery advice recommends, so those deployments keep the 1.x exit; not `KafkaSink` or
-  `GooglePubSubSink`, whose down broker settles `UNKNOWN` in one round; not a sink of yours; and
-  not under `shutdown(timeout=None)`, which keeps the 1.x exit. Also the sentence that the Redis,
+  Celery advice recommends, so those deployments keep the 1.x exit; for `KafkaSink` and
+  `GooglePubSubSink`, a down broker's batch settles `UNKNOWN` in one round while a full local
+  queue is retried to the deadline; not a sink of yours; and not under `shutdown(timeout=None)`,
+  which keeps the 1.x exit. Also the sentence that the Redis,
   RabbitMQ and Event Hubs sinks' backoff is "cut short by a shutdown", and *Reporting per event:
   `deliver`*'s "Retries keep the 1.x numbers", which gains that this holds for a sink of yours at
   exit too.
@@ -543,8 +548,9 @@ No test or docstring names item #30 (`git grep -n -E "#30\b"` over `tests/` and 
       past the budget; the delivery doc lists each hit and its verdict.
 - [ ] The README states the cost in a sentence naming `shutdown()`'s timeout, the 30 s exit and
       Lambda, and names who keeps the 1.x exit: `sink_factory=` (with the gunicorn, uWSGI and
-      Celery advice), `MultiSink`, `KafkaSink` and `GooglePubSubSink`, a sink of yours, and
-      `shutdown(timeout=None)`.
+      Celery advice), `MultiSink`, a sink of yours, and `shutdown(timeout=None)`, and says that
+      `KafkaSink` and `GooglePubSubSink` gain no wait from a down broker's unconfirmed batch but
+      retry a full local queue until the deadline.
 - [ ] The release notes name the change, its cost and its scope; the triage page's row 30 and row
       E say "landed by SPEC-120".
 - [ ] `sh scripts/docs-lint.sh`, `sh scripts/spec-lint.sh` and `poetry run python
@@ -671,3 +677,7 @@ docs/                        # FR-005's sites
   past a zero-retry budget ends within 0.5 s and the takeover's missing wake could not expire the
   join; it and the hint criterion now name the unrun `close()` as what turns red, since the call
   returns by its timeout either way.
+- 2026-12-01, after the first diff review (a reversible correction): *Out of Scope* and FR-003's
+  census said `KafkaSink` and `GooglePubSubSink` gain nothing. That holds for a down broker's
+  unconfirmed batch only: a full local queue answers `RETRYABLE` and is retried until the
+  deadline, as Q5 and Q6 together have it, and FR-003 gains a test row for each.
