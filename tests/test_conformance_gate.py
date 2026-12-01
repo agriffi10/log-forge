@@ -1388,7 +1388,7 @@ def test_every_pinned_row_and_only_those_carry_the_strict_mark() -> None:
         assert mark.kwargs["strict"] is True, row.id
         assert mark.kwargs["raises"] is PinnedVerdict, row.id
         marked += 1
-    assert marked == 4
+    assert marked == 2
 
 
 @pytest.mark.parametrize(

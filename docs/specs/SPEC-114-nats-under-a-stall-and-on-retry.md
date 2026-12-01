@@ -318,8 +318,9 @@ and records `headers=`, and compares each record with the same case run unkeyed:
 - [ ] `NATSSink` declares no `log_foundry_idempotent`, and `RunContext.resends_unknown` is False for
       it.
 - [ ] `jetstream-ack-lost` is gone from `PINS`, both its rows pass, and
-      `test_the_register_holds_the_totals_of_fr_004` asserts 3 pins over 4 rows, two items and 235
-      rows that must pass.
+      `test_the_register_holds_the_totals_of_fr_004` asserts 1 pin over 2 rows, one item, 37
+      departure rows and 236 rows that must pass, after SPEC-113 FR-003 also retired its two
+      autocommit pins.
 - [ ] `NATSSink` is absent from `EXEMPT`, `test_every_engine_sink_marks_or_is_exempt` passes with a
       JetStream marking case, and a core-mode test asserts no mark on an owned and an injected core
       client, its docstring giving the reason above.
@@ -877,3 +878,7 @@ resent; FR-003's and FR-005's criteria assert the outcome with FR-002 in place.
     2.01 budgets in two rounds).
 - **2026-11-30, revision review of the key change.** FR-005's exit-drain overrun names a sink built
   by `configure(sink_factory=)` beside `MultiSink`, since the worker reaches it through `emit` too.
+- **2026-11-30, rebased onto SPEC-113 and SPEC-115.** SPEC-113 FR-003 retired the two autocommit
+  pins while this spec was in review, so the conformance register's totals after both are 1 pin
+  over 2 rows, one item, 37 departure rows and 236 rows that must pass, and the strict-mark count
+  is 2; FR-002's criterion names those totals.
