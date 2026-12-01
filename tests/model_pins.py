@@ -186,26 +186,11 @@ def _cell(personality: str, site: str, path: str, *script: str) -> Cell:
 
 PINS: tuple[Pin, ...] = (
     Pin(
-        "orphan-arm-in-close",
-        tuple(_cell("reentrant", "close", path, "configure", "info") for path in PATHS),
-        frozenset({"CloseBroken:never-closed@1"}),
-        "A sink first written by an orphan log made inside a `shutdown()`'s close is not closed "
-        "by that `shutdown()`",
-    ),
-    Pin(
         "fork-mid-swap",
         (_cell("forker", "swap-emit", "worker", "fork"),),
         frozenset({"ChildBroken:two-sinks"}),
         "A child forked while a sink change is in flight sends its spans to the old sink and its "
         "orphan logs to the new one",
-    ),
-    Pin(
-        "orphan-write-after-close",
-        (),
-        frozenset({"CloseBroken:unreleased@1"}),
-        "An orphan log that passed its owed check before a `shutdown()` took its sink writes after "
-        "the close, and the sink is owed nothing",
-        reproduction="test_an_orphan_log_parked_after_its_owed_check_writes_after_the_close",
     ),
 )
 """The pins, fixed by measurement at the branch head (FR-004)."""

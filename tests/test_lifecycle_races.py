@@ -874,19 +874,27 @@ def test_every_site_that_clears_the_orphan_record_declares_its_disposition() -> 
             "(SPEC-035 FR-003)"
         ),
         ("_swap_sink", "take", 0): (
-            "removed per sink, closed after its holder — a stale sink beneath a caller's wrapper "
-            "the same take releases is taken with its entry and attached to that wrapper, before "
-            "any of the take's closers starts, and closed once by the wrapper's release after the "
-            "wrapper's own close, which discharges it; a refused or thread-less release of the "
-            "wrapper releases it on its own (SPEC-101 FR-002)"
+            "removed per sink — every stale sink the swap chose is taken first, its close recorded "
+            "in flight in the same call (SPEC-054 FR-003); then the marks are read again and a "
+            "sink a call on some thread is inside is put back, with any taken sink beneath it "
+            "(SPEC-116 FR-002); only then is each remaining sink either attached to a caller's "
+            "wrapper the same take releases, closed once after that wrapper's own close (SPEC-101 "
+            "FR-002), or released detached"
         ),
         ("_swap_sink", "take", 1): (
-            "removed per sink — the swap releases a superseded sink itself, detached, and the "
-            "take records that close in flight in the same call (SPEC-054 FR-003)"
-        ),
-        ("_swap_sink", "take", 2): (
             "removed per sink — the previous sink, once the worker confirmed its fence, so "
-            "nothing can still be inside it; released detached and joined to the swap's budget"
+            "nothing can still be inside it through the worker; released detached and joined to "
+            "the swap's budget, unless the marks read after the take name it (SPEC-116 FR-002)"
+        ),
+        ("_swap_sink", "put_back", 0): (
+            "re-armed — the fenced branch's put-back: the displaced sink the take withdrew is "
+            "marked by a log outside a span on some thread, so it is put back before any close is "
+            "handed off and left owed for a later call (SPEC-116 FR-002)"
+        ),
+        ("_swap_sink", "put_back", 1): (
+            "re-armed — the fenced branch's interrupt handler: a displaced sink the take withdrew "
+            "and never handed to a closer or put back, because an interrupt landed between the "
+            "two, goes back to the record rather than being owed by nobody (SPEC-116)"
         ),
         ("_swap_sink", "cede", 0): (
             "removed with no close — no live worker: an owed sink the graph this swap installs "
@@ -915,7 +923,9 @@ def test_every_site_that_clears_the_orphan_record_declares_its_disposition() -> 
             "another member's close raised a BaseException (`_release_ordered`) or an interrupt "
             "landed after the holder's close before they were handed off (`_release_after`, "
             "`release`'s own finally), through `_put_back_rest`, every entry discharged once "
-            "(FR-003)"
+            "(FR-003). Since SPEC-116 it is also how every take puts back a sink the marks it "
+            "reads after its withdrawal name, in the take's own section, and, at the swap's stale "
+            "loop, any taken sink beneath such a sink (FR-002)"
         ),
     }
     found = set(_orphan_record_sites()[0])

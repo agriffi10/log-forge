@@ -771,6 +771,13 @@ specs:
     depends_on: []
     arc: "section-12-triage"
     path: "docs/specs/SPEC-115-ci-and-gate-hygiene.md"
+  - id: "SPEC-116"
+    title: "The Orphan Path's Inside-Emit Mark"
+    description: "Closes three open items in architecture.md §12 about a sink closed while a log outside any span is still delivering to it: each such delivery, and the sink flush flush() makes on the caller's thread, marks the sink on its own thread, every take consults the mark after it withdraws the sink, a shutdown() or sink change made from inside that call leaves the sink for later, a shutdown() waits within its one closer grace for another thread's call to end, and a sink an orphan log first reaches during a shutdown()'s own closes is closed by that shutdown(), for every caller who logs outside a span."
+    spec_status: "Completed"
+    depends_on: ["SPEC-078", "SPEC-085", "SPEC-087", "SPEC-097", "SPEC-098", "SPEC-099", "SPEC-108", "SPEC-110", "SPEC-112"]
+    arc: "section-12-triage"
+    path: "docs/specs/SPEC-116-the-orphan-paths-inside-emit-mark.md"
   - id: "SPEC-117"
     title: "Shutdown Accounting"
     description: "Closes three open items in architecture.md §12 where shutdown() leaves a count or a line that is false: the shutdown sentinel is queued by the claim that wins the stop so it can never strand behind the final drain, the after-shutdown loss line is written only for a submission no drain will take, and a sink a sink_factory returns again after a shutdown() has its stop signal cleared when it is built, for callers who read health() and stderr and for sinks that back off."
@@ -816,7 +823,7 @@ arcs:
   - name: "robustness"
     order: ["SPEC-017", "SPEC-018", "SPEC-019", "SPEC-020", "SPEC-021"]
   - name: "section-12-triage"
-    order: ["SPEC-112", "SPEC-113", "SPEC-114", "SPEC-115", "SPEC-117"]
+    order: ["SPEC-112", "SPEC-113", "SPEC-114", "SPEC-115", "SPEC-116", "SPEC-117"]
   - name: "serverless-usability"
     order: ["SPEC-013"]
   - name: "sink-delivery-correctness"

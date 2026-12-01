@@ -1204,8 +1204,9 @@ def _install(monkeypatch: pytest.MonkeyPatch, soak: _SoakRecord) -> None:
     library's take pops the sink from the owed record in its first statement, and the orphan path
     reads that record without ``_state._lock``. Recorded first, a ``Take`` could precede the
     ``Note`` of a log whose owed read still found the sink owed, in the few bytecodes before the
-    pop: that log arms nothing and writes after the close, which is §12's orphan late write, and
-    its record said the log entered after the take, which no known row may explain.
+    pop: that log armed nothing and wrote after the close, which was §12's orphan late write until
+    SPEC-116 had every take read the marks after its pop and put such a sink back, and its record
+    said the log entered after the take, which no known row may explain.
 
     Recorded after the pop, and still under the ``_state._lock`` every caller of ``take`` holds,
     the order guarantees one direction. A log whose owed read came before the pop made its
@@ -1219,7 +1220,9 @@ def _install(monkeypatch: pytest.MonkeyPatch, soak: _SoakRecord) -> None:
     after the ``Take``. Or it finds the sink owed because the library put the taken sink back
     (``_CloseRegistry.put_back``, for a take whose close was never handed off), which arms
     nothing. The soak records that as a ``PutBack``, once the library's put-back has returned and
-    the sink is owed again, under the ``_state._lock`` its one caller holds, so its order against
+    the sink is owed again, under the ``_state._lock`` each of its callers holds (since SPEC-116
+    they include every take's second read of the marks, which puts back a sink a log is inside),
+    so its order against
     every ``Arm`` and ``Take`` is the true one too (SPEC-110).
 
     So a ``Note`` before a ``Take`` with no ``Arm`` after that ``Take`` can only be a log that

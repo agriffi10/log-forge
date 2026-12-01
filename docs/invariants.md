@@ -320,8 +320,11 @@ at most `CLOSE_OVERLAP_WAIT` before it releases.
 *Recorded exceptions:* `Sink.close()` takes no timeout and is unbounded on both delivery paths:
 the release itself is as unbounded as the driver's, and a `SERIAL` close's wait for its one
 section is bounded only by that driver call's own timeout, where it has one (SPEC-076);
-`DEFAULT_CLOSER_GRACE`, carved from the shutdown budget, bounds only the wait for a swapped-out
-sink's close, which runs detached on a closer thread; the live sink's close runs inline on the
+`DEFAULT_CLOSER_GRACE`, carved from the shutdown budget, bounds the wait for a swapped-out
+sink's close, which runs detached on a closer thread, and since SPEC-116 the wait of a
+`shutdown()` or the exit for another thread's log call outside a span, or the sink flush
+`flush()` makes, still inside a sink it would close, both within the call's one grace; the live
+sink's close runs inline on the
 thread that called `shutdown()`, or on the exit drain's, and is unbounded, so a slow one holds
 `shutdown(timeout=t)` and the exit past `t` (`architecture.md` §13, *`shutdown()`'s timeout
 bounds the drain, not the sink's `close()`*; Andrew's ruling Q13 of 2026-11-30). A sink blocked *inside* a network call holds the thread for that call.
@@ -469,7 +472,13 @@ default) or `overflow_timeout` (30 s), measured at 0.50 s for a 0.5 s timeout on
 prototype (`architecture.md` §13). Since SPEC-093 a TCP `SyslogSink` or `LogstashSink` round waits
 up to 0.25 s for the peer's acknowledgement, on the caller's thread on the orphan path, unless
 `ack_wait=False`.
+Since SPEC-116 the orphan path marks the sink it is inside, on its own thread, with no lock
+and no wait: the caller's thread gains a dictionary store on the way in and one on the way out,
+and a wake-up only while a stop waits on a mark.
 *Guarded:* `tests/test_api.py` (which path each call takes), `tests/test_sink_concurrency.py`;
+`tests/test_stable_stop_signal.py` that a marked orphan log on an armed, handed sink takes no
+lock, and `tests/test_orphan_mark.py` that the mark's wake-up re-enters without hanging
+(SPEC-116);
 the NATS exception's bound by `tests/test_sinks_nats_matrix.py` (the orphan level call in and
 after a young window); its `flush()` and `configure(sink=…)` routes by no test; the Kafka and
 Pub/Sub waits' bound by `tests/test_kafka_report_wait.py` and `tests/test_pubsub_round_wait.py`,
@@ -585,6 +594,36 @@ holder that is not one of them, the exit closes none of them and says so on one 
 finds a handed sink the exit closed already closed, as it finds a written one the drain closed,
 so what it logs there may be refused, counted and announced, and nothing closes that sink again
 (SPEC-112; Andrew's ruling Q15 of 2026-11-30).
+Since SPEC-116 a log outside a span, or a sink flush `flush()` makes on the caller's thread, marks
+the sink it is inside, and no take hands off a sink a mark names when it reads the marks after its
+withdrawal; a late writer whose log marks after that read misses the owed record, arms the sink
+again and may overlap the close the take handed off (the SPEC-030/045 race), and is owed a second
+close after its write. The observable above is false in five more cases, each recorded in
+`architecture.md` §13 with its remedy:
+
+1. **the caller's own mark**: a `shutdown()` or `configure(sink=…)` made from a sink's own `emit`,
+   stop-signal setter or `flush()` on the caller's thread leaves that sink owed, and a later
+   `shutdown()` or the exit closes it once, after that call returned. *Remedy:* make the call from
+   outside the sink's code;
+2. **another thread's mark at `shutdown()`'s final take**: a sink another thread is still inside
+   when the grace runs out, or is inside again by the final take, is left owed for a later
+   `shutdown()` or the exit, so **in a frozen serverless process, which never runs the exit, it is
+   never closed** unless a later `shutdown()` closes it. *Remedy:* stop the threads that log
+   outside a span before `shutdown()`, or have them log inside a span;
+3. **a sink an orphan log reaches inside the final pass's own closes** is left owed for a later
+   call or the exit, since the final pass runs once. *Remedy:* do not log from a sink's `close()`
+   to a sink that close configured; otherwise call `shutdown()` again;
+4. **the exit's close of a sink another thread is still inside**: by Andrew's ruling of
+   2026-12-01 the exit drain's final take closes it after its wait, so that thread's write lands
+   on a closed sink, or is refused and counted. *Remedy:* stop daemon threads that log outside a
+   span before the process exits, or have them log inside a span;
+5. **a leaked mark**: an asynchronous exception landing in the few bytecodes around the mark's
+   store leaves it for good, so a later `shutdown()` leaves the sink owed, at once on the thread
+   that leaked it and after its grace on any other. The exit closes it: at once for a mark leaked
+   on the exit's own thread, the main thread, where signals are delivered and whose every frame
+   has unwound by then, so the exit ignores marks on its own thread; after its grace for a mark
+   leaked on another thread. Nothing a caller does avoids it, short of not interrupting the
+   library with an exception raised from a signal handler.
 *Guarded:* `tests/test_handed_sink_exit_close.py` that each handed sink nothing wrote to is closed
 once at exit by its owner, row by row of SPEC-112's table, never by `shutdown()`, within the
 exit's one closer grace, and not in a forked child that inherited it (SPEC-112);
@@ -622,14 +661,19 @@ owner, and `tests/test_fork_heap_marking.py` that a last-resort child closes the
 built and no `sink=` (SPEC-081); `tests/test_model_cells.py` that, with a sink that calls back
 from its own code, every sink written to has had a close when the `shutdown()` returns, no two closes enter at one
 count unless two sink changes overlapped, and no write enters after the last close once the exit
-drain has run, except in the cells and the reproduction pinned to `architecture.md` §12 open items
+drain has run, except in the cells pinned to `architecture.md` §12 open items
 and the cells those pins withhold (SPEC-085);
 `tests/test_shared_sink_swap.py` that a sink both graphs hold is closed once, after its last event, for every shipped wrapper in each direction and on every
 twin path, and that each recorded exception above for a caller's wrapper holds as stated
 (SPEC-087); and `tests/test_after_holder_close.py` that a written sink beneath a caller's wrapper
 is closed after each library close of it, once behind a wrapper that leaves it alone and twice in
 sequence behind one that closes it, on every twin path, through an interrupt and in a forked child
-(SPEC-101).
+(SPEC-101); `tests/test_orphan_mark.py` that no take hands off a sink a log outside a span is
+inside, at each take site and on either side of the withdrawal, `tests/test_orphan_mark_wait.py`
+that a stop passes its own thread's mark over, waits for another thread's within one grace and
+leaves or closes what is still marked as the five cases above say, and
+`tests/test_orphan_mark_final_pass.py` that a sink an orphan log first reaches during a
+`shutdown()`'s closes is closed by it (SPEC-116).
 
 ## 6. Twin paths keep the same promises
 
@@ -681,6 +725,14 @@ now. Kafka's `BufferError` and Pub/Sub's `FlowControlLimitError`, on a future or
 `resent`, and one still refused when the rounds run out is counted once in `failed`
 (`docs/decisions/sink-delivery/`, *A delivery report is `REJECTED` only when no attempt could have
 written the event*).
+
+**At the final take, the two paths differ at exit** (SPEC-116, Andrew's ruling of 2026-12-01).
+A sink an expired stop's drain thread is still inside is left unclosed at exit on the worker path
+(SPEC-027 FR-004, decided final by SPEC-068); a sink another thread is still inside on the orphan
+path, a log outside a span or a sink flush, is closed by the exit drain's final take after its
+wait. Before the exit the two agree: a `shutdown()` leaves either sink owed for a later call, and a
+call made from the sink's own code on the thread inside it leaves it to a later call too, through
+`Worker.may_be_inside` on the drain thread and the caller's own mark on the orphan path.
 
 *Observable:* a probe run against one twin and its sibling produces the same ledger.
 *Guarded:* `tests/test_worker_predicate_roster.py` derives the guard sites from the AST rather
@@ -1052,6 +1104,11 @@ SPEC-042, SPEC-079, SPEC-081). For the file sinks that value is no longer a buff
 is unbuffered, so there is nothing to strand, and what a child inherits is the parent's pending
 tail, the rest of a line a write cut partway, which the child's hook drops unwritten because the
 parent finishes it (SPEC-082).
+
+A child keeps only the forking thread's marks (SPEC-116 FR-001): every other thread's mark names a
+call whose thread is not in the child, so `_clear_after_fork` drops it, with every waiting stop's
+queue, while a sink that forks from inside its own orphan delivery is still inside it in the
+child, under the same thread ident, until the child's `finally` clears it.
 
 *Observable:* a child forked mid-drain delivers its own events, never hangs on a parent's lock,
 and closes no transport the parent opened.

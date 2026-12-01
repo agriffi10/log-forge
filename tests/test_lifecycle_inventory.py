@@ -1091,6 +1091,17 @@ INVENTORY: dict[Key, Row] = {
     ),
     _rt("_swaps_running"): Row("Runtime", TOKEN_SETS_CHILD, "swap tokens, observer-only"),
     _rt("_stops_running"): Row("Runtime", TOKEN_SETS_CHILD, "stop tokens, observer-only"),
+    _rt("_inside"): Row(
+        "Runtime",
+        ("reset: _lifecycle._clear_after_fork",),
+        "each thread's marks of the calls it is inside; a child keeps the forking thread's "
+        "(SPEC-116)",
+    ),
+    _rt("_mark_waiters"): Row(
+        "Runtime",
+        ("reset: _lifecycle._clear_after_fork",),
+        "each stop's private wake-up queue while it waits on marks; a child has none (SPEC-116)",
+    ),
     _rt("_deferred_taker"): Row(
         "Runtime",
         ("reset: _lifecycle._clear_after_fork",),

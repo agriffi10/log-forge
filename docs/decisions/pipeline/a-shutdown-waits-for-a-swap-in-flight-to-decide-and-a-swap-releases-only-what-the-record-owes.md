@@ -226,8 +226,11 @@ withheld still arms the sink it installs…* and invariant 5 record:
   already closed, is closed a second time in sequence at the same write count. Its member is closed
   after its last write where the wrapper forwards its close or the member was armed before the swap
   read the graph. §12 holds the member that neither reaches as an open item of its own.
-- **The orphan-log sliver.** An orphan log that passed its owed check before the take writes after
-  the close and is owed nothing, which §12's orphan late-write item records.
+- ~~**The orphan-log sliver.** An orphan log that passed its owed check before the take writes after
+  the close and is owed nothing, which §12's orphan late-write item records.~~ Closed by SPEC-116:
+  the log marks the sink before its owed check, and every take reads the marks after it withdraws
+  a sink and puts a marked one back (*A call on the caller's thread marks the sink it is inside,
+  and no take hands off a marked sink*, in this area).
 
 What the keyed withhold never opens: **the four-guard window.** A withhold on every `fenced` or
 `unfenced` verdict would leave a live worker's sink owed by nothing until that worker's next write.
@@ -247,6 +250,13 @@ now merged into the running stop, deferred to the change's end or held on its th
 drains under the change and none waits on the close it is inside.
 
 ## History
+
+### 2026-12-01
+
+- **Narrowed** by SPEC-116, on Andrew's ruling Q4 of 2026-11-30 and his ruling of 2026-12-01: the
+  orphan-log sliver is closed, struck in *Not covered*. A take puts back a sink a log outside a
+  span is inside, so the late write the withheld change used to close again by accident cannot
+  happen, and SPEC-108's accepted widening lapses with the item.
 
 ### 2026-11-30
 

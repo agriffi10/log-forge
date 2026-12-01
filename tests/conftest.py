@@ -658,6 +658,11 @@ def _reset_worker() -> None:
     the later test's sink. That is isolation, not a measured leak: no test was seen to fail for
     want of it. They are cleared after the worker is stopped, so its exit sweep has already taken
     what it will.
+
+    SPEC-116 adds the marks and the waiter table. A mark is cleared by the ``finally`` of the call
+    that made it, so one is left only by a thread a test parked inside a sink and never released,
+    or by a test that stores one by hand; left in place, every later ``shutdown()`` in the worker
+    would wait out its closer grace for it and leave its sink owed.
     """
     try:
         from log_foundry import _lifecycle, decorator
@@ -685,6 +690,8 @@ def _reset_worker() -> None:
     _lifecycle._state._calls_here = _lifecycle._CallsHere()
     _lifecycle._state._deferred_taker = None
     _lifecycle._state._handed_closes_ran = False
+    _lifecycle._state._inside.clear()
+    _lifecycle._state._mark_waiters.clear()
     from log_foundry import config as config_module
 
     config_module._sink_holder = None

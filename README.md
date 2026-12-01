@@ -353,16 +353,19 @@ reading: `health().closing_sinks` is how many swapped-out sinks are inside `clos
 you ask. Non-zero once is a swap in progress; non-zero every time you look is a destination that
 is not coming back, still holding its resources.
 
-**What happens to that background close when the process exits.** The exit is not just one call
-to `shutdown()`. It runs the same drain, which drains the live sink and, unless its timeout
-expires first, closes it (a forked child does not close a sink it inherited, as the end of this
-section says), and then closes, once, each sink you passed to `configure(sink=…)` that never
-received an event; `shutdown()` alone never closes those. It then gives any still-running
-swapped-out close a short grace — 2 s, per call, carved from that call's own timeout — to
-finish. A close that was merely slow completes. One that is genuinely stuck is abandoned there,
-and **its own buffered data is lost**: for a sink whose `close()` still pushes a client buffer, like
-`KafkaSink.close()` flushing the producer, that is whatever the producer still held, messages a
-batch already counted as may-have-landed when its wait for their reports ran out.
+**What happens to that background close when the process exits.** The exit is not just one call to
+`shutdown()`. It runs the same drain, which drains the live sink and, unless its timeout expires
+first, closes it (a forked child does not close a sink it inherited, as the end of this section
+says), and then closes, once, each sink you passed to `configure(sink=…)` that never received an
+event; `shutdown()` alone never closes those. It then gives any still-running swapped-out close a
+short grace — 2 s, per call, carved from that call's own timeout — to finish. The same 2 s also
+bounds its wait for another thread's log call outside a span, or the sink flush `flush()` makes,
+that is still inside a sink it is about to close: the exit waits for that call to end, then closes
+the sink even if the thread is inside it again, so a daemon thread still logging outside a span at
+exit may write to a closed sink. A close that was merely slow completes. One that is genuinely stuck
+is abandoned there, and **its own buffered data is lost**: for a sink whose `close()` still pushes a
+client buffer, like `KafkaSink.close()` flushing the producer, that is whatever the producer still
+held, messages a batch already counted as may-have-landed when its wait for their reports ran out.
 `health().closing_sinks` is the only warning you get, which is why it is worth watching.
 
 The closer runs as a daemon thread deliberately. A non-daemon one is worse: CPython joins
@@ -397,7 +400,19 @@ wrapper has read what it holds (*Leave the member's close out of your wrapper's 
 *Sinks*). A fourth is described nowhere else: an `atexit` handler of yours that runs after the
 library's own exit handler finds every sink the library closed at exit already closed — one that
 took events, and one you passed here and never logged to — so what it logs there may be refused,
-counted and announced, and the sink is not closed again. A sink can be closed more than once:
+counted and announced, and the sink is not closed again. And since 1.3.2 a sink a log outside a span
+is inside is not closed under it (a log that reaches the sink just after a `shutdown()` took it
+can still overlap that close, and the sink is closed again after its write), which leaves five
+shapes: a `shutdown()` or `configure(sink=…)`
+made from a sink's own `emit`, stop-signal setter or `flush()` leaves that sink to a later
+`shutdown()` or the exit (make the call from outside the sink's code); a `shutdown()` that still
+finds another thread logging to a sink outside a span once its 2 s grace is spent leaves it to a
+later call or the exit, so a frozen serverless process never closes it (stop such threads, or log
+inside a span, before `shutdown()`); a sink you first log to from inside a `close()` that
+`shutdown()`'s last pass runs is left to a later call (call `shutdown()` again); the exit closes a
+sink a daemon thread is still logging to outside a span, and that write lands on a closed sink (stop
+such threads first); and an exception raised from a signal handler at the wrong instant can leave a
+sink only the exit closes. A sink can be closed more than once:
 after it takes events again following a close, as when it is logged to after `shutdown()`; and, in
 a narrow race between `shutdown()` and `configure(sink=…)`, a second time with nothing written
 between. The protocol's idempotent `close()` absorbs each of these. A shipped sink that never
@@ -1768,7 +1783,7 @@ docstring states its own worst case.
 | | `flush()` | `shutdown()` |
 |---|---|---|
 | Drains buffered events | yes | yes |
-| Closes the sink | no | yes, unless its timeout expires first, and a forked child does not close a sink it inherited; a sink you passed to `configure()` that never received an event is closed by the exit, not by `shutdown()` |
+| Closes the sink | no | yes, unless its timeout expires first, and a forked child does not close a sink it inherited; a sink you passed to `configure()` that never received an event is closed by the exit, not by `shutdown()`; a sink a log outside a span is still inside — one made from the sink's own code, or another thread's after the 2 s grace — is left to a later call or the exit (see *`configure()` is still a startup call*) |
 | Worker survives | yes | **no**, once it has stopped one; after a `shutdown()` that found no worker, a later traced call starts one |
 | Repeatable | yes | yes: a later call closes what was written since, and stops a worker started since |
 | Use it | before returning from a handler, or at a checkpoint | once, as the process exits |
@@ -1804,6 +1819,11 @@ and a signal handler or finalizer that interrupts the library, can call `flush()
   you. Only an interrupt landing in the library's last step of the change, where it ends it, drops
   the shutdown, and then it is never left for a later call: the next `shutdown()`, or the exit,
   runs as it would have.
+- **A `shutdown()` or `configure(sink=...)` made from a sink's own `emit` or `flush()` on your
+  thread**, a log outside a span or a `flush()` reaching that sink, returns without closing it:
+  the sink is still inside the call that made it, so it is left owed, and the next `shutdown()`,
+  or the exit, closes it once, after that call has returned. A `shutdown()` made there does not
+  wait on the call it is inside.
 - **A signal handler or a finalizer** runs wherever it interrupts the thread, which can be inside
   one of the library's locks. A `shutdown()` or `configure()` made there returns at once and runs
   when the interrupted library call returns, before any later `shutdown()`; a `flush()` made there

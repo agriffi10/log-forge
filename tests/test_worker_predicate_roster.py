@@ -70,6 +70,11 @@ from log_foundry import _lifecycle, decorator
 # (`_lifecycle` 46, `decorator` 2), so they over-match nothing here — and over-matching is the
 # safe direction anyway, since it demands a classification rather than skipping one.
 #
+# SPEC-116 adds `marked_by`, the read of the marks a call on a caller's thread leaves while it is
+# inside a sink: `held` now answers from it too, and every take site reads it a second time after
+# its withdrawal, so a site that stopped reading it would close a sink under an orphan write with
+# the suite green unless the roster demands a row.
+#
 # These are the *base*. The set actually used is derived per-tree by
 # :func:`_accessor_names`, which adds any function that hands the worker back, because a
 # hand-written token list is the one hand-list left in a file whose whole argument is that
@@ -84,6 +89,7 @@ _BASE_SENTINELS = (
     "in_flight",
     "held",
     "may_be_inside",
+    "marked_by",
 )
 
 EXISTENCE = "existence — is there a worker at all, and therefore anything to do"
@@ -96,7 +102,8 @@ MOMENT = (
     "moment — is anything using this sink right now. **Two predicates**, because an abandoned "
     "drain answers them oppositely: `in_flight` reads `draining`, for the signal refresh, where "
     "an abandoned drain counts as over; `held` reads thread liveness, for the close, where it "
-    "counts as still inside. `worker.claim_stop(deadline)` is the same question asked as a "
+    "counts as still inside, and since SPEC-116 also the marks a call on a caller's thread leaves "
+    "while it is inside the sink (`marked_by`). `worker.claim_stop(deadline)` is the same question asked as a "
     "transition (sets `_stopped`, records the deadline, takes `Worker._lock`), not a third "
     "predicate"
 )
@@ -786,6 +793,47 @@ ROSTER: dict[tuple[str, str, int], tuple[str, str]] = {
             "thread has ended answers False here and must, because then nothing is inside it."
         ),
     ),
+    ("Runtime.held", "self._closes.in_flight(sink)", 0): (
+        MOMENT,
+        (
+            "a registered release counts as inside, so a second caller finding a close already "
+            "running leaves the sink alone rather than closing it twice; written as its own test "
+            "since SPEC-116 added the mark term after it."
+        ),
+    ),
+    ("Runtime.held", "marks and bool(self.marked_by(sink))", 0): (
+        MOMENT,
+        (
+            "SPEC-116 FR-002: an orphan delivery or a sink flush on a caller's thread is inside the "
+            "sink, so the swap's takes pass it over. `marks=False` is what every `_close_owed` "
+            "pass asks, reading the marks itself through `marked_by`, since whose mark it is "
+            "decides what that take does (FR-003, FR-004)."
+        ),
+    ),
+    ("_swap_sink", "[(stale, close) for stale, close in pairs if _state.marked_by(stale)]", 0): (
+        MOMENT,
+        (
+            "SPEC-116 FR-002 at the swap's stale loop: every stale sink is taken first, then the "
+            "marks are read and a marked sink put back, with any taken sink beneath it, before "
+            "the keep and the order are built and any release starts."
+        ),
+    ),
+    ("_swap_sink", "_state.marked_by(previous)", 0): (
+        MOMENT,
+        (
+            "SPEC-116 FR-002 at the fenced branch: the displaced sink is taken, then the marks "
+            "are read, and a marked one is put back instead of released."
+        ),
+    ),
+    ("_flush_live_sink", "released(sink)", 0): (
+        MOMENT,
+        (
+            "SPEC-116 FR-001's flush twin, asked after the flush has marked the sink: whether the "
+            "library is closing or has closed it, in which case its close is in hand and the flush "
+            "skips it. Not the owed record, which a sink a swap kept and ceded has left while it is "
+            "still live (the system-frame review's f6)."
+        ),
+    ),
     ("Runtime._move", "self.live_worker()", 0): (
         LIVENESS,
         (
@@ -853,7 +901,10 @@ ROSTER: dict[tuple[str, str, int], tuple[str, str]] = {
     ),
     (
         "_shutdown_worker",
-        "late_worker is None and (not waited) and (op.publishing_worker is None)",
+        (
+            "late_worker is None and (not waited) and (op.publishing_worker is None) and (not "
+            "reached_untaken)"
+        ),
         0,
     ): (
         EXISTENCE,
@@ -864,7 +915,9 @@ ROSTER: dict[tuple[str, str, int], tuple[str, str]] = {
             "which bounds the declining swap (SPEC-078 FR-004). The third term is the fix after "
             "SPEC-079 for a late build's signal: a declined take leaves the call a retake, a join "
             "and a final pass, and marking it drained here would let the hands refresh the "
-            "signal through that join."
+            "signal through that join. The fourth is SPEC-116 FR-005's: an orphan log reached a "
+            "sink after the first take that the call did not take, so the final pass still takes "
+            "it, and the call is not drained before it."
         ),
     ),
     ("_close_owed", "_state.worker_exists()", 0): (
@@ -875,14 +928,7 @@ ROSTER: dict[tuple[str, str, int], tuple[str, str]] = {
             "which is exactly what must stop the closer taking it (SPEC-027 FR-004)."
         ),
     ),
-    (
-        "_close_owed",
-        (
-            "[] if declined else [sink for sink in list(_state._closes.owed.values()) if not "
-            "_state.held(sink)]"
-        ),
-        0,
-    ): (
+    ("_close_owed", "_state.held(sink, marks=False)", 0): (
         MOMENT,
         (
             "the take: every owed sink nothing may be inside, decided in the same critical "
@@ -890,7 +936,27 @@ ROSTER: dict[tuple[str, str, int], tuple[str, str]] = {
             "the take declines for a worker built since the stop's entry. What is left behind is "
             "either inside a live drain thread or already being closed by somebody else, and the "
             "two are answered differently below - a registration is waited on, a drain thread "
-            "costs no grace."
+            "costs no grace. Asked without the marks since SPEC-116, which the next rows read "
+            "apart, because whose mark it is decides what the take does."
+        ),
+    ),
+    ("_close_owed", "_state.marked_by(sink)", 0): (
+        MOMENT,
+        (
+            "SPEC-116 FR-003: who is inside the sink on a caller's thread. The call's own thread "
+            "is passed over and never waited for, since its mark cannot clear while the call "
+            "runs (#20); another thread's is passed over and its marks waited for by a first "
+            "pass, passed over by a shutdown()'s final pass, and taken by the exit's (FR-004)."
+        ),
+    ),
+    ("_close_owed", "_state.marked_by(sink)", 1): (
+        MOMENT,
+        (
+            "SPEC-116 FR-002: the second read of the marks, after the take withdrew the sinks. An "
+            "orphan log marks before its owed check, so a mark written before this read is seen "
+            "and the sink put back; one written after belongs to a log whose owed check misses "
+            "and arms the sink again. Moved before the take, the late write comes back. Only the "
+            "exit's final pass keeps a sink another thread is inside (FR-004)."
         ),
     ),
     ("_close_owed", "_take_declines(operation, worker)", 0): (
@@ -915,8 +981,8 @@ ROSTER: dict[tuple[str, str, int], tuple[str, str]] = {
     (
         "_close_owed",
         (
-            "operation.publishing_worker is None and (not bystander_wait or not (waiting or "
-            "operation.late_possible))"
+            "operation.publishing_worker is None and (not seen) and (not bystander_wait or not "
+            "(waiting or operation.late_possible))"
         ),
         0,
     ): (
@@ -927,7 +993,9 @@ ROSTER: dict[tuple[str, str, int], tuple[str, str]] = {
             "be stopped, since the retake after its event is set and the final pass after its "
             "join both follow. Measured without the first term: the retake marked the call "
             "drained, a swap and an orphan log during the worker's join refreshed the signal, "
-            "and the final pass closed the new sink on the unset event, 4 s against none."
+            "and the final pass closed the new sink on the unset event, 4 s against none. "
+            "Nor while the take passed a sink over for another thread's mark (SPEC-116 FR-003): "
+            "the final pass retakes it after the wait, so a swap with no worker declines meanwhile."
         ),
     ),
     (

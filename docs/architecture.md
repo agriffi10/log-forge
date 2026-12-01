@@ -892,7 +892,7 @@ decorator and the span machinery and reaches the worker only through `_lifecycle
 |---|---|---|
 | **Existence** | `_state.worker_exists()` | is there anything to do, or a worker to build |
 | **Liveness** | `_state.live_worker()` — the worker while its `_epoch` is the current retirement count | who **performs** an action; a retired worker performs nothing. Reading the count to *report* it is the same question, not a fourth |
-| **Moment** | `_state.held(sink)` for the close; `worker.claim_stop(deadline)` for the stop | is anything using this sink **now**, or is a stop already under way; `claim_stop` is the same question asked as a transition. ~~`_state.in_flight(sink)` for the signal refresh~~ — deleted by SPEC-098 with the refresh, its one reader; it and `held` were two predicates because an abandoned drain answers them oppositely |
+| **Moment** | `_state.held(sink)` for the close, and `_state.marked_by(sink)` for whose call on a caller's thread is inside it (SPEC-116); `worker.claim_stop(deadline)` for the stop | is anything using this sink **now**, or is a stop already under way; `claim_stop` is the same question asked as a transition. ~~`_state.in_flight(sink)` for the signal refresh~~ — deleted by SPEC-098 with the refresh, its one reader; it and `held` were two predicates because an abandoned drain answers them oppositely |
 
 **None of the three takes the lifecycle lock.** Several guards ask a question with it already
 held (`_get_worker`'s inner check, `_close_owed` and `_swap_sink`), so a non-reentrant acquire
@@ -953,14 +953,18 @@ worker). `Runtime` holds three locks, `_state._lock`, the registry's leaf and `_
 `docs/decisions/pipeline/` → *Lifecycle state has one holder, Runtime* says why they are not
 one.
 
-**The moment is one category with two predicates, and a transition**, and that is stated here rather than left to
-be rediscovered at a site. The transition is `worker.claim_stop(deadline)` (SPEC-062): it asks the moment as an act, setting `_stopped`, recording the deadline and taking `Worker._lock`, so it is not a third predicate. `in_flight(sink)` asks whether the worker is *draining* into it, so
+**The moment is one category with two predicates, and a transition**, and that is stated here rather
+than left to be rediscovered at a site. The transition is `worker.claim_stop(deadline)` (SPEC-062):
+it asks the moment as an act, setting `_stopped`, recording the deadline and taking `Worker._lock`,
+so it is not a third predicate. `in_flight(sink)` asks whether the worker is *draining* into it, so
 an abandoned drain counts as **over** and the sink gets a fresh stop event rather than SPEC-033
 FR-004's tight retry loop. `held(sink)` asks whether the worker's thread is *alive* and may be
-inside it, so the same state counts as **still inside** and the sink is left open (SPEC-027
-FR-004). Both were measured on the expired-shutdown state — SPEC-033 FR-002 closing under a live
-writer, SPEC-035 FR-001 the fresh event never arriving — and a single predicate is wrong for one
-of the two sites whichever way it is written.
+inside it, so the same state counts as **still inside** and the sink is left open (SPEC-027 FR-004);
+since SPEC-116 it also asks whether a log outside a span, or a sink flush `flush()` makes, is inside
+it on some caller's thread, read from the marks with no lock, and every take reads those marks again
+after it has withdrawn the sink (`marked_by`). Both were measured on the expired-shutdown state —
+SPEC-033 FR-002 closing under a live writer, SPEC-035 FR-001 the fresh event never arriving — and a
+single predicate is wrong for one of the two sites whichever way it is written.
 
 Liveness and the moment diverge the instant the retirement count moves — which is **entry** to
 `shutdown()`, not its completion. One question is answered by a **return value** rather than a
@@ -1244,100 +1248,75 @@ itself stays here until a spec resolves it or a change moves it to §13.
   that closes this, or by a cell registered for the drain thread when its drain starts, before it
   can reach a sink.
 - ~~**A shutdown sentinel can still strand behind the final drain on the ordinary path**~~ → **closed by SPEC-117**; struck and moved under *Resolved*.
-- **A `shutdown()` called inside an orphan-path sink's `emit` closes that sink from inside its own
-  emit** (SPEC-068 diff review; invariant 5). With no span active, `log_foundry.info()` emits on the
-  caller's own thread (`api.py`), and `Runtime.held` asks only about the worker's thread, so the
-  closer takes and closes the sink under the emit that called it. A sink whose `emit` and `close`
-  share a non-reentrant lock never returns from `info()`. The same before SPEC-068. **Closed by** a
-  per-thread inside-emit marker set around the orphan path's `sink.emit`, which `held()` consults.
-- **A sink first written by an orphan log made inside a `shutdown()`'s close is not closed by that
-  `shutdown()`** (SPEC-085; invariant 5, first observable). Measured at `a0f44b5f`, 2 cells red:
-  `configure(sink=B)` then `info()` from inside the close: B has one write and no close when
-  `shutdown()` returns, is in the owed record, and nothing is written to stderr; the exit drain
-  closes it. A `span` from the same place is closed by the same `shutdown()` (each closed once,
-  entered at count 1). **Closed by** the shutdown's final pass taking what was armed during its own
-  closes, as it does for a worker built there.
+- ~~**A `shutdown()` called inside an orphan-path sink's `emit` closes that sink from inside its own emit**~~ → **closed by SPEC-116**; struck and moved under *Resolved*.
+- ~~**A sink first written by an orphan log made inside a `shutdown()`'s close is not closed by that `shutdown()`**~~ → **closed by SPEC-116**; struck and moved under *Resolved*.
 - ~~**A sink a swap installs is closed twice with nothing written between when an orphan log armed it and a re-entrant `shutdown()` closed it before the swap decided**~~ → **closed by SPEC-097**; struck and moved under *Resolved*.
 - ~~**A sink a swap installs is closed twice with nothing written between when a concurrent `shutdown()` took it before the swap decided**~~ → **closed by SPEC-097**; struck and moved under *Resolved*.
-- **An orphan log that passed its owed check before a `shutdown()` took its sink writes after the
-  close, and the sink is owed nothing** (SPEC-085; invariant 5). Measured at `a0f44b5f` by the
-  reproduction in `tests/test_model_cells.py`: `writes=2`, one close entered and returned at count
-  1, nothing owed, `orphan_lost=0`, on 7 of 7 runs and on 3 of 3 by an independent reviewer; the
-  unparked control closes at count 2. Unforced: 3 of 900 runs of the concurrent model with
-  `shutdown()` in its mix. The measurement used a recorder that keeps accepting after `close()`; a
-  shipped sink behind the closed guard was not measured. A sink change takes the sink the same way
-  (SPEC-086): with the log parked after its owed check, a displacing `configure(sink=…)` made and
-  returned, and the log then released, the first sink has `writes=2` and one close entered and
-  returned at count 1, and nothing is owed after a later `shutdown()` and the exit drain, on 7 of 7
-  forced runs at `acf5196e`, the unparked control closing at count 2 on 7 of 7. Unforced, it is
-  SPEC-086's soak failing the late-write rule at `519-http`, `1335-http` and `1695-http`, measured
-  at `5447d26a` while that spec was authored.
-  **The scheduled night of 2026-11-29 met it in a record order the known row refuses** (run
-  46248424269, attempt 1, at `a03c1fa9`; filed as `46248424269-1` in `FILED_NIGHTS` on Andrew's
-  answer of that day). Its one new finding was
-  `test_soak_the_close_count_under_concurrency[http-seed61370]`: `CloseBroken:late-write@1` on
-  one of 29 sinks, `writes=2`, one close entered and returned at count 1, with
-  `note(A) arm(writer:_note_orphan_emit) write(A) take(_close_owed) note(B)` recorded before that
-  close and `write(B)` after it, A and B being two caller threads. The report read 15,000 of
-  15,000 soak items run, 14,678 clean, 321 known and 1 new, with 8 of 8 wiring items passed. The
-  library did what this item records: B's owed check passed before the take, so it armed nothing
-  and wrote after the close. What differed was the record. At `a03c1fa9` the soak's `take` wrapper
-  (`_install` in `tests/test_invariants_model.py`) appended its `Take` before it called
-  `_CloseRegistry.take`, whose first statement removes the sink from the owed record, and
-  `_note_orphan_emit` reads that record without `_state._lock`. B's `Note` and its read fell
-  between the wrapper's record and that removal, and `orphan_late_write` (`tests/soak_known.py`)
-  asks for the late writer's last `Note` before the sink's last `Take`, so the known row did not
-  explain it. The record admits no
-  other reading: a log whose read follows the removal finds the sink not owed, takes the lock
-  behind the stop and arms the sink, which records an `Arm` after the `Take` and owes a second
-  close, and the record has neither. The one route back into the owed record that records no
-  `Arm`, `_CloseRegistry.put_back`, leaves the sink owed until a second take, and the record has
-  one `Take` and one close. Forced on an unmodified tree at `a03c1fa9`, by a script kept
-  outside the repository, with the wrapper's order copied: a stop held between the wrapper's
-  record and the library's take, while B passes its owed check, gives the night's record and the
-  predicate answers `False`; with B's check passed before the stop starts, the library's result
-  is the same and the predicate answers `True`, each on 10 of 10 runs on macOS with Python
-  3.13.1, the unparked control closing at count 2 on 10 of 10. That order had a quieter twin in
-  the repeat rule, read from the oracle and not forced: `owed_between`
-  (`tests/model_oracles.py`) takes a `Note` after the first `Take`, followed by a `Write` on that
-  thread, for a log that entered after the take, so a log recorded that way would have excused a
-  second close it did not owe. No `KNOWN` row is added, because the shape is this item's and a row
-  accepting a `Note` after the `Take` would also explain a log that entered after the take and
-  armed nothing, which would be a different defect. The remedy for the record landed after the
-  filing, as a pull request of its own, because `tests/test_invariants_model.py` is not a
-  clearing file. The soak's `take` wrapper now appends its `Take` once the library's take has
-  returned, after the removal and still under `_state._lock`, so a log that passed its owed check
-  before the removal is recorded before the `Take` and the known row explains it.
-  `test_the_soak_records_a_take_once_the_sink_has_left_the_owed_record`
-  (`tests/test_invariants_model.py`) holds the order, and
-  `test_a_log_that_passed_its_owed_check_inside_the_take_is_recorded_before_it`
-  (`tests/test_soak_known.py`) forces this night's interleaving. The repeat rule's twin described
-  just above is ended by the same change, and what remains there fails closed (`_install` says
-  how). Measured with the race widened, in a Linux container on four CPUs with Python 3.12, by a
-  1 ms sleep inside the library's take ahead of the removal and a 5 ms hold on every orphan log,
-  over 1,500 soak items (seeds 61000 to 61499): the order before the change gave 446 failed items
-  no row explained, on a tree of `da282e8b`, whose `src/` and model test are `a03c1fa9`'s, and
-  the order after it none (283 passed, 1,217 known). This item stays open: the library's
-  behaviour is unchanged, and the filing stays in place.
-  **Closed by** a mark around the orphan
-  path's delivery call that a closer waits for or that re-arms the sink once the call returns~~, or
-  by one lifecycle command path~~. SPEC-097 built the command path and it does not close this: the
-  orphan path is not a command, and gating it as one would put a wait on the caller's thread for a
-  lifecycle call on another, which invariant 4's outside-a-span half and the ledger's fence
-  (*never add a lock to the accept path*) refuse. Re-arming the sink once the delivery returns was
-  prototyped for SPEC-097 and turned 34 cells red (`CloseBroken:repeat@1` on 26, `repeat@2` on 8),
-  because the re-arm cannot tell a write after the close from one before it, so what closes it is
-  a mark a closer's take consults, which is the inside-emit item's mark. The reproduction stays
-  red at its pin. **SPEC-108 widens where this reaches**: where the keyed withhold drops a
-  change's arm, an orphan log on a fourth thread that passed its owed check before the stop's take
-  writes after the close and is owed nothing, where that change's arm used to close the sink again
-  after the write by accident. Andrew accepted it on 2026-11-29 ("Accept, record it"), and it is
-  still the only interleaving known to lose such a close. The nightly soak now meets it a few times
-  per ten thousand items as the known row `orphan-write-after-close`. SPEC-108's second diff
-  review measured this over seeds 300-2999 (8,100 items): `0e96628a` met 0 known items there, and
-  the branch met 2 in one run and 4 in another, all that row, against its nightly ceiling of 800.
-  Forced, the review's `sliver.py` closes the sink after the write on `0e96628a` (closes at
-  `[2, 3]`) and leaves it written after its last close on the branch, 3 of 3 each.
+- ~~**An orphan log that passed its owed check before a `shutdown()` took its sink writes after the close, and the sink is owed nothing**~~ → **closed by SPEC-116**; struck and moved under *Resolved*.
+- **A stop-signal setter that `flush()` or a worker build reaches before any mark closes its own
+  sink from inside the setter** (SPEC-116's system-frame diff review; invariants 5 and 6). A setter
+  that calls `shutdown()` is reached outside the orphan path's mark by two routes: the offer loop
+  of `_flush_live_sink`, which hands each owed sink its stop signal before it marks the sink for
+  its own flush, and the worker build's offer on the caller's thread. There the setter's
+  `shutdown()` finds no mark of its own thread, takes the sink and closes it inside the setter;
+  with the setter and `close()` sharing a non-reentrant lock it hangs. Measured with the review's
+  `f2_setter_twins.py` and `f2b.py` (kept outside the repository): the orphan route leaves the sink
+  owed and closes it once later, outside the setter; the `flush()` and build routes record the close
+  inside the setter, and with the shared lock both hang until killed at 10 s. The same at
+  `a92095fc`, so not a regression. **Closed by** the same mark around those two offers, so the
+  setter's own `shutdown()` passes the sink over as the orphan route's does.
+- **A late worker can be reported as timed out when nothing is wedged** (the system-frame review
+  of SPEC-116 and SPEC-117 combined; invariants 6 and 11). On `_shutdown_worker`'s no-worker
+  branch the first pass's graced waits, SPEC-116's mark wait and the older bystander wait, spend
+  the call's one closer grace before a late worker is claimed and joined. With
+  `shutdown(timeout=T)` and T at most 2 s that leaves the late worker's join about 0 s, so the call
+  writes `shutdown timed out after 1s; the sink is left open because the worker thread is still
+  using it; N event(s) in flight` and sets `stopped_reason="ShutdownTimeout"`, though the worker
+  finishes milliseconds later with nothing queued and `unaccounted` 0. The worker-path twin joins
+  first and reports nothing. Reproduced 3 of 3 by `probe_bound.py late 1 30` and
+  `probe_bound_spam.py late 1 30`, kept outside the repository with SPEC-116's build notes
+  (`spec-116-build/`). The shape predates SPEC-116: `probe_bystander.py 1` writes the same false
+  line at `c4f5d6ab` through the bystander wait. SPEC-116 adds a trigger, an orphan log on another
+  thread whose `emit` outlasts the budget while a `@trace` starts during the shutdown. **Closed
+  by** deferring the no-worker branch's first-pass graced waits until a registered late worker is
+  claimed and its event set.
+- **`test_concurrent_callers_over_seeds` does not assert its last caller's outcome** (SPEC-116's
+  system-frame diff review; invariant 5). The test's `last` thread
+  (`tests/test_shared_sink_swap.py`) makes a `configure(sink=graph())` that races `shutdown()`, and
+  every `graph()` holds `A`, so when it lands after the shutdown's take closed `A`, SPEC-112's
+  refusal is the right outcome. CI run 46701857531, attempt 1, job "test (py3.12)", logged two
+  `Exception in thread` tracebacks through `config.py` to `refuse_released` (`ValueError: sink
+  holds a sink the library has already closed, or is closing`), reported only as
+  `PytestUnhandledThreadExceptionWarning`, and the test passed; seed 3 ran 30 of 30 clean locally
+  at `a92095fc`. Its other assertions hold on a refused run, so it is not vacuous, but this one
+  outcome is unasserted, because `last`'s exceptions never reach `errors`. **Closed by** capturing
+  `last`'s outcome and asserting it is either installed or exactly that refusal; the swap's
+  residual spec (Spec C) inherits it.
+- **A one-event orphan round whose only attempt raised is announced twice** (SPEC-114's report,
+  with `NATSSink`; filed by SPEC-116; invariant 2, *announced exactly once*). With no span active,
+  `info()` runs the engine on the caller's thread, and when the sink's round loses the event the
+  sink writes its own loss line and `api._log` then writes a second for the same event. Measured
+  at `a92095fc` on macOS with Python 3.13.1, by `spec-116-double-announce.py` (kept outside the
+  repository), 1 of 1 for each sink: a `FileSink` whose stream's `write` raises `ENOSPC` writes
+  `lost 1 event(s); FileSink, 1 attempt(s), OSError errno=28` and then `lost 1 event(s); orphan
+  log not delivered after 1 delivery round(s)`; an `HTTPSink(max_retries=0)` at a port nothing
+  listens on writes `lost 1 request(s); HTTPSink, 1 attempt(s), connection error, URLError
+  errno=61` and then the same orphan line. The ledger is right: `orphan_lost=1`,
+  `unaccounted=0`, and the sink's own `losses().failed=1`, which is a sink counter where the
+  ledger ends rather than a second term. SPEC-114's report saw the same two lines from a
+  `NATSSink` and found the output identical at `b52cd38e`, so SPEC-114 did not cause it. It is not
+  new in 1.3.0 either: `docs/release-notes/v1.3.0.md` (*The file sinks resend only what did not
+  land*) describes the `FileSink` pair as shipped behaviour, and 1.x wrote two lines there too,
+  the sink's and `absorbed a failure while emitting an orphan log (OSError); the event was lost`.
+  **The worker path has the same shape**, measured the same way with one traced call to that
+  `HTTPSink` (`spec-116-double-announce-worker.py`): `lost 1 request(s); HTTPSink, 4 attempt(s),
+  …` and then `lost 2 event(s); batch abandoned after 4 emit attempts`, with `batch_lost=2` (the
+  span's two events), so the fix is owed on both twins (invariant 6).
+  `tests/test_delivery_paths.py::test_the_api_reports_an_orphan_loss_by_count_only` and a pattern in `tests/test_invariants_model.py` pin the orphan line's text. **Closed by** one
+  line per lost event on each path, either the library's line alone when the sink announced its
+  loss, or the sink's line alone with the library counting the event in its own term, once the
+  spec that takes this has settled which line a caller reads and what becomes of the two test
+  pins.
 
 - ~~**`KinesisSink`'s limits predate Kinesis's 10 MiB records**~~ → **closed by SPEC-113**; struck and moved under *Resolved*.
 
@@ -2683,6 +2662,132 @@ an item leaves this list when a spec closes it, not because the arc names it.
   adopted wrapper takes the parent's record. The reviewer's `p_factory_singleton.py factory` shape
   now reads the event clear and a 1 s wait running out. Two neighbouring routes that keep a set
   event are recorded under *Open*.
+- ~~**A sink first written by an orphan log made inside a `shutdown()`'s close is not closed by that
+  `shutdown()`**~~ (SPEC-085; invariant 5, first observable). Measured at `a0f44b5f`, 2 cells red:
+  `configure(sink=B)` then `info()` from inside the close: B has one write and no close when
+  `shutdown()` returns, is in the owed record, and nothing is written to stderr; the exit drain
+  closes it. A `span` from the same place is closed by the same `shutdown()` (each closed once,
+  entered at count 1). **Closed by** the shutdown's final pass taking what was armed during its own
+  closes, as it does for a worker built there.
+  → **closed by SPEC-116** (2026-12-01), as proposed. **Closed by** the shutdown's final pass:
+  each stop records every sink an orphan log reaches after its first take (`_Operation.reached`,
+  written by `_note_orphan_emit` on both of its branches with no new lock) and every sink its takes
+  handed off (`took`), and `_shutdown_worker` runs its final pass when a sink in the first is not
+  in the second, for those sinks alone when nothing else asks for the pass. B now has one write and
+  one close, entered at count 1, on both paths, and the cells
+  `reentrant-close-orphan-configure+info` and `reentrant-close-worker-configure+info` pass with no
+  pin. A sink the call took that an orphan log then re-armed stays owed, a sink a sink change armed
+  that nothing wrote stays the exit's (Q16), and the pass runs once, so a sink reached inside its
+  own closes is left for a later call (§13).
+- ~~**A `shutdown()` called inside an orphan-path sink's `emit` closes that sink from inside its own
+  emit**~~ (SPEC-068 diff review; invariant 5). With no span active, `log_foundry.info()` emits on
+  the caller's own thread (`api.py`), and `Runtime.held` asks only about the worker's thread, so the
+  closer takes and closes the sink under the emit that called it. A sink whose `emit` and `close`
+  share a non-reentrant lock never returns from `info()`. The same before SPEC-068. **Closed by** a
+  per-thread inside-emit marker set around the orphan path's `sink.emit`, which `held()` consults. →
+  **closed by SPEC-116** (2026-12-01), on Andrew's ruling Q4 of 2026-11-30: a per-thread marker
+  around the orphan path's delivery, as proposed, which every take reads. **Closed by** the
+  inside-emit mark (`_lifecycle._enter_orphan`, written before the owed check and cleared in a
+  `finally`): `Runtime.held` reads it, and a take that finds a sink marked by the thread making the
+  call passes it over and leaves it owed, never waiting for a mark that cannot clear while the call
+  runs. So a `shutdown()` or `configure(sink=…)` made from the sink's own `emit` or stop-signal
+  setter on the orphan path, or from its own `flush()` under `log_foundry.flush()` (the twin
+  measured by the spec review), returns without closing it, and the next `shutdown()` or the exit
+  closes it once, after that call returned; a sink whose `emit` and `close` share a lock no longer
+  hangs `info()`. The worker path already left such a sink to a later call through
+  `Worker.may_be_inside`, so the two paths agree (invariant 6).
+- ~~**An orphan log that passed its owed check before a `shutdown()` took its sink writes after the
+  close, and the sink is owed nothing**~~ (SPEC-085; invariant 5). Measured at `a0f44b5f` by the
+  reproduction in `tests/test_model_cells.py`: `writes=2`, one close entered and returned at count
+  1, nothing owed, `orphan_lost=0`, on 7 of 7 runs and on 3 of 3 by an independent reviewer; the
+  unparked control closes at count 2. Unforced: 3 of 900 runs of the concurrent model with
+  `shutdown()` in its mix. The measurement used a recorder that keeps accepting after `close()`; a
+  shipped sink behind the closed guard was not measured. A sink change takes the sink the same way
+  (SPEC-086): with the log parked after its owed check, a displacing `configure(sink=…)` made and
+  returned, and the log then released, the first sink has `writes=2` and one close entered and
+  returned at count 1, and nothing is owed after a later `shutdown()` and the exit drain, on 7 of 7
+  forced runs at `acf5196e`, the unparked control closing at count 2 on 7 of 7. Unforced, it is
+  SPEC-086's soak failing the late-write rule at `519-http`, `1335-http` and `1695-http`, measured
+  at `5447d26a` while that spec was authored.
+  **The scheduled night of 2026-11-29 met it in a record order the known row refuses** (run
+  46248424269, attempt 1, at `a03c1fa9`; filed as `46248424269-1` in `FILED_NIGHTS` on Andrew's
+  answer of that day). Its one new finding was
+  `test_soak_the_close_count_under_concurrency[http-seed61370]`: `CloseBroken:late-write@1` on
+  one of 29 sinks, `writes=2`, one close entered and returned at count 1, with
+  `note(A) arm(writer:_note_orphan_emit) write(A) take(_close_owed) note(B)` recorded before that
+  close and `write(B)` after it, A and B being two caller threads. The report read 15,000 of
+  15,000 soak items run, 14,678 clean, 321 known and 1 new, with 8 of 8 wiring items passed. The
+  library did what this item records: B's owed check passed before the take, so it armed nothing
+  and wrote after the close. What differed was the record. At `a03c1fa9` the soak's `take` wrapper
+  (`_install` in `tests/test_invariants_model.py`) appended its `Take` before it called
+  `_CloseRegistry.take`, whose first statement removes the sink from the owed record, and
+  `_note_orphan_emit` reads that record without `_state._lock`. B's `Note` and its read fell
+  between the wrapper's record and that removal, and `orphan_late_write` (`tests/soak_known.py`)
+  asks for the late writer's last `Note` before the sink's last `Take`, so the known row did not
+  explain it. The record admits no
+  other reading: a log whose read follows the removal finds the sink not owed, takes the lock
+  behind the stop and arms the sink, which records an `Arm` after the `Take` and owes a second
+  close, and the record has neither. The one route back into the owed record that records no
+  `Arm`, `_CloseRegistry.put_back`, leaves the sink owed until a second take, and the record has
+  one `Take` and one close. Forced on an unmodified tree at `a03c1fa9`, by a script kept
+  outside the repository, with the wrapper's order copied: a stop held between the wrapper's
+  record and the library's take, while B passes its owed check, gives the night's record and the
+  predicate answers `False`; with B's check passed before the stop starts, the library's result
+  is the same and the predicate answers `True`, each on 10 of 10 runs on macOS with Python
+  3.13.1, the unparked control closing at count 2 on 10 of 10. That order had a quieter twin in
+  the repeat rule, read from the oracle and not forced: `owed_between`
+  (`tests/model_oracles.py`) takes a `Note` after the first `Take`, followed by a `Write` on that
+  thread, for a log that entered after the take, so a log recorded that way would have excused a
+  second close it did not owe. No `KNOWN` row is added, because the shape is this item's and a row
+  accepting a `Note` after the `Take` would also explain a log that entered after the take and
+  armed nothing, which would be a different defect. The remedy for the record landed after the
+  filing, as a pull request of its own, because `tests/test_invariants_model.py` is not a
+  clearing file. The soak's `take` wrapper now appends its `Take` once the library's take has
+  returned, after the removal and still under `_state._lock`, so a log that passed its owed check
+  before the removal is recorded before the `Take` and the known row explains it.
+  `test_the_soak_records_a_take_once_the_sink_has_left_the_owed_record`
+  (`tests/test_invariants_model.py`) holds the order, and
+  `test_a_log_that_passed_its_owed_check_inside_the_take_is_recorded_before_it`
+  (`tests/test_soak_known.py`) forces this night's interleaving. The repeat rule's twin described
+  just above is ended by the same change, and what remains there fails closed (`_install` says
+  how). Measured with the race widened, in a Linux container on four CPUs with Python 3.12, by a
+  1 ms sleep inside the library's take ahead of the removal and a 5 ms hold on every orphan log,
+  over 1,500 soak items (seeds 61000 to 61499): the order before the change gave 446 failed items
+  no row explained, on a tree of `da282e8b`, whose `src/` and model test are `a03c1fa9`'s, and
+  the order after it none (283 passed, 1,217 known). This item stays open: the library's
+  behaviour is unchanged, and the filing stays in place.
+  **Closed by** a mark around the orphan
+  path's delivery call that a closer waits for or that re-arms the sink once the call returns~~, or
+  by one lifecycle command path~~. SPEC-097 built the command path and it does not close this: the
+  orphan path is not a command, and gating it as one would put a wait on the caller's thread for a
+  lifecycle call on another, which invariant 4's outside-a-span half and the ledger's fence
+  (*never add a lock to the accept path*) refuse. Re-arming the sink once the delivery returns was
+  prototyped for SPEC-097 and turned 34 cells red (`CloseBroken:repeat@1` on 26, `repeat@2` on 8),
+  because the re-arm cannot tell a write after the close from one before it, so what closes it is
+  a mark a closer's take consults, which is the inside-emit item's mark. The reproduction stays
+  red at its pin. **SPEC-108 widens where this reaches**: where the keyed withhold drops a
+  change's arm, an orphan log on a fourth thread that passed its owed check before the stop's take
+  writes after the close and is owed nothing, where that change's arm used to close the sink again
+  after the write by accident. Andrew accepted it on 2026-11-29 ("Accept, record it"), and it is
+  still the only interleaving known to lose such a close. The nightly soak now meets it a few times
+  per ten thousand items as the known row `orphan-write-after-close`. SPEC-108's second diff
+  review measured this over seeds 300-2999 (8,100 items): `0e96628a` met 0 known items there, and
+  the branch met 2 in one run and 4 in another, all that row, against its nightly ceiling of 800.
+  Forced, the review's `sliver.py` closes the sink after the write on `0e96628a` (closes at
+  `[2, 3]`) and leaves it written after its last close on the branch, 3 of 3 each.
+  → **closed by SPEC-116** (2026-12-01), on Andrew's ruling Q4 of 2026-11-30: a mark the take
+  consults. **Closed by** the inside-emit mark: `api._log`'s orphan branch marks the sink on its
+  own thread before its owed check (`_lifecycle._enter_orphan`, cleared by `_leave_orphan` in a
+  `finally`), `Runtime.held` reads the marks, and every take that hands a sink to a closer —
+  `_close_owed`'s, the swap's stale loop and its fenced branch — reads them again after it has
+  withdrawn the sink and puts a marked one back in the same critical section. Either the take's
+  second read sees the log's mark and puts the sink back, or the log's owed check follows the
+  withdrawal, misses, and arms the sink again, which is a write after a close owed a second close.
+  The reproduction passes unpinned (two writes, one close at count 2), the swap variant closes
+  the first sink once at count 2 on 7 of 7 forced runs, and the soak's `orphan-write-after-close`
+  row, its predicate, its ceiling and the model pin are retired; `FILED_NIGHTS` keeps
+  `46248424269-1`, whose filing the queue still reads. SPEC-108's widening, accepted on
+  2026-11-29, lapses with the item.
 - ~~**A sink the library has released loses every later event when it is handed back, and two
   documents disagree about whether handing it back is allowed**~~ (invariants 2, 5 and 13, each as
   below; no spec yet; found while SPEC-087 was authored, which leaves it Out of Scope). `configure(F)`, an event,
@@ -5430,6 +5535,36 @@ and a third copy is a fork with no merge.
   concurrent `configure(sink=…)` calls closing one sink twice with nothing written in between,
   which `config._sink_lock` now prevents (§7).
 
+- **A sink a log outside a span is inside is not closed under it, so five shapes leave a sink
+  owed or close it under a write** (SPEC-116). The orphan path and the sink flush `flush()`
+  makes mark the sink on the caller's thread, every take reads the marks after it withdraws a
+  sink, a `shutdown()` or the exit waits within its one closer grace for another thread's mark,
+  and a call's own thread's mark is passed over. A late writer whose log marks after a take's
+  second read misses the owed record and arms the sink again, so its write may overlap the close
+  that take handed off (the SPEC-030/045 race) and is owed a second close after it. That costs:
+  1. **the caller's own mark**: a `shutdown()` or `configure(sink=…)` made from a sink's own `emit`,
+     stop-signal setter or `flush()` on the caller's thread leaves that sink owed, and a later
+     `shutdown()` or the exit closes it once, after that call returned. *Remedy:* make the call from
+     outside the sink's code;
+  2. **another thread's mark at `shutdown()`'s final take**: a sink another thread is still inside
+     when the grace runs out, or is inside again by the final take, is left owed for a later
+     `shutdown()` or the exit, so **in a frozen serverless process, which never runs the exit, it is
+     never closed** unless a later `shutdown()` closes it. *Remedy:* stop the threads that log
+     outside a span before `shutdown()`, or have them log inside a span;
+  3. **a sink an orphan log reaches inside the final pass's own closes** is left owed for a later
+     call or the exit, since the final pass runs once. *Remedy:* do not log from a sink's `close()`
+     to a sink that close configured; otherwise call `shutdown()` again;
+  4. **the exit's close of a sink another thread is still inside**: by Andrew's ruling of
+     2026-12-01 the exit drain's final take closes it after its wait, so that thread's write lands
+     on a closed sink, or is refused and counted. *Remedy:* stop daemon threads that log outside a
+     span before the process exits, or have them log inside a span;
+  5. **a leaked mark**: an asynchronous exception landing in the few bytecodes around the mark's
+     store leaves it for good, so a later `shutdown()` leaves the sink owed, at once on the thread
+     that leaked it and after its grace on any other. The exit closes it: at once for a mark leaked
+     on the exit's own thread, the main thread, where signals are delivered and whose every frame
+     has unwound by then, so the exit ignores marks on its own thread; after its grace for a mark
+     leaked on another thread. Nothing a caller does avoids it, short of not interrupting the
+     library with an exception raised from a signal handler.
 - **A sink a swap keeps is closed by the graph that holds it, so some shapes are the caller's
   wrapper's or the read's, not the library's** (SPEC-087 FR-004, SPEC-101). Since SPEC-087 a
   `configure()` reads the graph it installs and keeps every sink in it open (§7, step 4); the kept

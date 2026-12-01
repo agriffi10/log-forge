@@ -10,6 +10,7 @@ import enum
 import functools
 import gc
 import os
+import queue
 import sys
 import threading
 import weakref
@@ -170,9 +171,10 @@ class _Operation:
     worker declines only while some drain still has a take ahead of it, because only then does
     the drain own every owed close. It is written under ``_state._lock``, in the critical section
     where the last take becomes known — the final pass's take; the first pass's, when no
-    bystander was waited on, no late worker can still be registered and the take did not
-    decline; or the section that reads the late worker, when there is none, nothing was waited
-    on and no take declined — and read by :meth:`Runtime._take_ahead` under the same lock.
+    bystander was waited on, no sink was passed over for another thread's mark (SPEC-116 FR-003),
+    no late worker can still be registered and the take did not decline; or the section that
+    reads the late worker, when there is none, nothing was waited on and no take declined — and
+    read by :meth:`Runtime._take_ahead` under the same lock.
     ``late_possible`` is whether a worker built now would still be registered as this call's late
     worker: true from a no-worker shutdown's entry until the section that lowers
     ``_shutdown_running``.
@@ -231,6 +233,17 @@ class _Operation:
         in flight only while this frame is on its thread's stack (:func:`_on_stack`).
       deferred: The deadlines of the stops deferred to this change while it is the registered
         taker (:attr:`Runtime._deferred_taker`), taken by the change's own end.
+      exiting: Whether this ``STOP`` is the exit drain, set in its entry section from
+        :func:`_shutdown_worker`'s ``exiting`` (SPEC-116 FR-004): its final take then closes a
+        sink another thread is still inside, where a ``shutdown()``'s leaves it owed.
+      first_take: Whether this ``STOP`` has made a take that handed a sink to a closer, set in
+        that take's section (SPEC-116 FR-005); from then on an orphan log records what it reaches.
+      took: The sinks this ``STOP``'s takes handed to a closer, by ``id`` with the sink held,
+        written in the takes' sections; a sink put back is not among them, including one the
+        pass-over beneath a sink left in the record sets aside, popped once that is known.
+      reached: The sinks an orphan log reached after :attr:`first_take`, by ``id`` with the sink
+        held, written by :func:`_note_orphan_emit` on both of its branches with no new lock; one
+        not in :attr:`took` makes :func:`_shutdown_worker` run its final pass for it (#21).
     """
 
     def __init__(self, kind: _Op, timeout: float | None) -> None:
@@ -263,6 +276,10 @@ class _Operation:
         self.detach = False
         self.change: FrameType | None = None
         self.deferred: list[float | None] = []
+        self.exiting = False
+        self.first_take = False
+        self.took: dict[int, Sink] = {}
+        self.reached: dict[int, Sink] = {}
 
 
 class _CallsHere(threading.local):
@@ -728,6 +745,13 @@ class _CloseRegistry:
         a swap's retarget and its decision had the displaced sink closed twice, once inline by
         the shutdown and once detached by the swap.
 
+        **Every caller reads the marks after this returns** (SPEC-116 FR-002), in the same
+        critical section and before any close is handed off, and puts back a sink a mark names
+        (:meth:`put_back`). The order is the requirement: an orphan log writes its mark before its
+        owed check, so a mark written before that read is seen and the sink put back, and one
+        written after it belongs to a log whose owed check follows this withdrawal, misses, and
+        arms the sink again. A test stands between the withdrawal and the read by wrapping this.
+
         Args:
           sink: The sink whose close the caller has decided to perform.
           rule: How that close is run and waited for.
@@ -777,7 +801,11 @@ class _CloseRegistry:
         """Re-arms a sink whose close was never handed off, and discharges its entry.
 
         ``setdefault`` rather than assignment, so a re-arm that landed meanwhile keeps its own
-        entry. The caller holds ``_state._lock``.
+        entry. The caller holds ``_state._lock``. Its callers, through :func:`_put_back_ordered`
+        or directly: :func:`_close_owed`'s put-back of what it passed over or an interrupt cut off,
+        and, since SPEC-116, the take sites' second read of the marks (FR-002), which puts back a
+        sink a call on some thread is inside, in the take's own critical section, before any close
+        is handed off — :func:`_close_owed`'s take, the swap's stale loop and its fenced branch.
 
         Args:
           sink: The sink a take removed and no closer received.
@@ -1185,6 +1213,36 @@ class _Entry:
         return None if weak is None else weak()
 
 
+class _Mark:
+    """One call on the caller's thread inside a sink; new per call, compared by identity (SPEC-116).
+
+    :func:`_enter_orphan` makes one for every orphan delivery and every sink flush
+    :func:`_flush_live_sink` makes on the caller's thread, and stores it in that thread's tuple in
+    :attr:`Runtime._inside` until :func:`_leave_orphan` removes it. A new object per call, so two
+    calls to one sink are told apart: a waiting stop waits for the marks it saw, by identity, and a
+    later call's new mark does not extend its wait (FR-003).
+
+    Attributes:
+      sink: The sink the call is inside.
+    """
+
+    __slots__ = ("sink",)
+
+    def __init__(self, sink: Sink) -> None:
+        """Records the sink the call is inside.
+
+        Args:
+          sink: The sink the call is about to deliver to or flush.
+
+        Returns:
+          None.
+
+        Raises:
+          None.
+        """
+        self.sink = sink
+
+
 class Runtime:
     """The process's delivery lifecycle: one owner, one state, three locks (SPEC-040, SPEC-078).
 
@@ -1238,7 +1296,9 @@ class Runtime:
     **The questions** (``architecture.md`` §9.2) are the methods below, one each, and a
     caller *selects* one rather than composing a predicate. Answering with the wrong one is this
     codebase's most repeated defect: three reviewers each named a different site, each was fixed,
-    and a fourth shipped broken.
+    and a fourth shipped broken. The moment question, :meth:`held`, also reads the marks a call on
+    a caller's thread leaves while it is inside a sink (SPEC-116), and :meth:`marked_by` says
+    whose they are, which the closer needs to tell its own thread's mark from another's.
 
     **None of the questions takes the lock**, and that is load-bearing rather than an omission.
     :func:`_get_worker`'s inner check, :func:`_close_owed` and :func:`_swap_sink` all hold
@@ -1247,7 +1307,9 @@ class Runtime:
     deliberately unlocked on the ``@trace`` hot path, where a lock would serialize every span
     flush in the process. Each read is a single reference load, which is atomic — a caller
     needing consistency across two reads takes ``_lock`` itself. :attr:`state` is a reader under
-    the same rule; :meth:`_column` and :meth:`_move` are asked with ``_lock`` held.
+    the same rule; :meth:`_column` and :meth:`_move` are asked with ``_lock`` held. The marks are
+    read the same way: each thread's tuple in :attr:`_inside` is replaced whole by one store, and
+    a reader copies the dictionary's items to a tuple in one C-level pass before it looks.
 
     **Three locks, not one.** :attr:`_lock` guards the worker, the owed record, the count and
     the stop event; the close registry's leaf lock guards the closes in flight, and
@@ -1291,8 +1353,15 @@ class Runtime:
       None.
     """
 
-    _FORK_SKIP = ("_owned", "_signals", "_signal_events")
+    _FORK_SKIP = ("_owned", "_signals", "_signal_events", "_inside", "_mark_waiters")
     """Keeps the ownership record and the stop-signal table out of the repair walk's descent.
+
+    **The marks and the waiters too** (SPEC-116 FR-001). :attr:`_inside` holds, per thread, the
+    :class:`_Mark` of each call that thread is inside, and each mark holds its sink strongly; a
+    walk into it would reach a superseded sink a parent thread was writing at the fork and run its
+    fork hooks. :attr:`_mark_waiters` holds each waiting stop's private queue. A child keeps only
+    the forking thread's marks and no waiter (:func:`_clear_after_fork`), so nothing the walk must
+    repair is behind either.
 
     The table (:attr:`_signals`) holds a sink that cannot be weakly referenced strongly, and the
     event set (:attr:`_signal_events`) holds every event the library made; a walk into either would
@@ -1602,6 +1671,23 @@ class Runtime:
         The same mechanism as :attr:`_swaps_running`, for two concurrent ``shutdown()`` calls; the
         exit drain is the same function with the same default budget, so it is the same state.
         """
+        self._inside: dict[int, tuple[_Mark, ...]] = {}
+        """Each thread's marks, innermost last: the calls it is inside on its own thread (SPEC-116).
+
+        Keyed by ``threading.get_ident()``. Only the owning thread writes its key, and every write
+        replaces the tuple whole in one store (:func:`_enter_orphan`, :func:`_leave_orphan`), so a
+        reader on another thread sees a whole tuple, old or new. No lock is taken to write or read
+        it, which is what keeps the accept path free of one. A reader copies the items to a tuple
+        first. A forked child keeps only the forking thread's entry (:func:`_clear_after_fork`).
+        """
+        self._mark_waiters: dict[int, queue.SimpleQueue[None]] = {}
+        """The private queue of each stop waiting on marks, keyed by ``id`` of its operation.
+
+        Written only by :func:`_wait_for_marks`, which registers before it re-reads the marks and
+        removes its entry in a ``finally``; read with no lock by :func:`_leave_orphan`, which puts
+        one wake on each queue after it has written its tuple. A ``SimpleQueue``, because its
+        ``put`` is reentrant (SPEC-116 FR-001). A forked child empties it.
+        """
 
     def worker_exists(self) -> Worker | None:
         """Existence — is there a worker at all, and therefore anything to do (arch §9.2).
@@ -1722,7 +1808,7 @@ class Runtime:
             self._stop = threading.Event()
         return self._stop
 
-    def held(self, sink: Sink) -> bool:
+    def held(self, sink: Sink, *, marks: bool = True) -> bool:
         """Moment, for the close — may anything still be inside this sink (arch §9.2).
 
         Thread **liveness** rather than ``draining``: after an expired ``shutdown()`` the drain
@@ -1738,16 +1824,27 @@ class Runtime:
         counts too, so a second caller finding a close already running leaves the sink alone
         rather than closing it twice.
 
+        **A call on a caller's thread counts too** (SPEC-116 FR-002): an orphan delivery, or a
+        sink flush ``flush()`` makes, leaves a mark while it is inside the sink
+        (:meth:`marked_by`), and a sink so marked is not taken, so it is never closed under that
+        call. The swap asks it that way, with the marks. That read is an economy: what closes the
+        late write is every take's second read of the marks after it has withdrawn the sink,
+        which this earlier read cannot replace. With ``marks`` false it answers the question it
+        answered before SPEC-116, which every pass of :func:`_close_owed` asks, reading the marks
+        itself through :meth:`marked_by`, because whose mark it is decides what that take does.
+
         Takes no ``_lock``, which is the class docstring's rule and is what lets
         :func:`_close_owed` and :func:`_swap_sink` ask it under that lock. It does take the close
         registry's leaf lock through :meth:`_CloseRegistry.in_flight`, a leaf, so nothing acquires
-        ``_lock`` beneath it.
+        ``_lock`` beneath it. The marks are read with no lock.
 
         Args:
           sink: The sink the closer is deciding whether to take.
+          marks: Whether a mark left by a call on a caller's thread counts.
 
         Returns:
-          Whether a live drain thread may be inside it, or a close of it is registered.
+          Whether a live drain thread may be inside it, a close of it is registered, or (with
+          ``marks``) a call on some thread is inside it.
 
         Raises:
           None.
@@ -1755,7 +1852,34 @@ class Runtime:
         worker = self._worker
         if worker is not None and worker.may_be_inside(sink):
             return True
-        return self._closes.in_flight(sink)
+        if self._closes.in_flight(sink):
+            return True
+        return marks and bool(self.marked_by(sink))
+
+    def marked_by(self, sink: Sink) -> tuple[tuple[int, _Mark], ...]:
+        """Moment, for the close — which threads are inside *sink* on their own thread (SPEC-116).
+
+        Every ``(ident, mark)`` pair whose mark names this sink, read from a ``tuple`` copy of
+        :attr:`_inside`'s items, made in one C-level pass that runs no Python code, so another
+        thread's store cannot change the dictionary's size under it. Takes no lock, for the class
+        docstring's reason. The closer reads it after it has withdrawn a sink from the owed record
+        (FR-002), and :meth:`held` reads it before.
+
+        Args:
+          sink: The sink the closer is deciding about.
+
+        Returns:
+          The ``(thread ident, mark)`` pairs of the calls inside it, by identity of the sink.
+
+        Raises:
+          None.
+        """
+        return tuple(
+            (ident, mark)
+            for ident, marks in tuple(self._inside.items())
+            for mark in marks
+            if mark.sink is sink
+        )
 
     def _move(self) -> None:
         """Re-settles :attr:`_current` from the worker, the count and the owed record (SPEC-078).
@@ -1840,12 +1964,19 @@ class Runtime:
         worker declines only while this is true, because only then does the drain own every owed
         close — it will take what is owed when it gets there. After a drain's last take, a sink
         armed since (an orphan log re-arming it) is taken by nothing in that call, and declining a
-        swap then left it owed and open after the shutdown returned, where the swap's own
-        no-worker branch releases it. The caller holds ``_lock``; each flag is written under it.
+        swap then left that sink owed and open after the shutdown returned, where the swap's own
+        no-worker branch releases it. The one exception is a sink an orphan log first reached
+        after the call's first take and the call did not take, which the final pass takes (SPEC-116
+        FR-005). A no-worker stop is not drained before that pass; on the worker branch the first
+        pass sets ``drained`` in the same section that sets ``first_take``, so a stop there reads
+        as drained while that pass is still ahead. The caller holds ``_lock``; each flag is
+        written under it.
 
         A stop whose take declined for a worker built since its entry (:func:`_take_declines`)
         is not drained until its final pass, after that worker's join, so this stays true
-        through the join, as it does through a late worker's.
+        through the join, as it does through a late worker's. Nor is a no-worker stop drained
+        before the final pass it runs for a sink an orphan log first reached during its closes
+        (SPEC-116 FR-005).
 
         The token set is copied into a tuple before it is read: its discard runs without the
         lock, and the copy is one C-level pass that runs no Python code, so it cannot see the set
@@ -1997,6 +2128,17 @@ def _clear_after_fork() -> None:
     caller's sink, and the child makes none of the parent's, since it never releases an inherited
     sink; it sets the latch again the first time it closes a caller's sink of its own.
 
+    **A child keeps only the forking thread's marks, and no waiter** (SPEC-116 FR-001). Every other
+    thread's mark in :attr:`Runtime._inside` names a call whose thread is not in the child, and no
+    ``finally`` will ever clear it, so a ``shutdown()`` in the child would wait out its grace for
+    it and leave the sink owed. The forking thread's own entry is real: a sink that forks from
+    inside its own orphan delivery is still inside it in the child, under the same
+    ``threading.get_ident()``, and the child's ``finally`` clears it. The waiter table is emptied:
+    a stop waiting on marks was a parent thread's. A child forked by a sink's own ``emit`` that
+    calls ``shutdown()`` there passes its own thread's mark over, as the parent would; one that
+    waits on another thread's mark in a child can meet only marks the forking thread makes later,
+    and its wait is bounded by its closer grace.
+
     **A child inherits no command** (SPEC-097 FR-006). The deferred stops would wait for a sink
     change whose other half, the parent's drain and closers, is not in the child, and the forking
     thread's command-path state belongs to the parent's call, so both are dropped.
@@ -2028,6 +2170,11 @@ def _clear_after_fork() -> None:
         _state._calls_here = _CallsHere()
         _state._deferred_taker = None
         _state._handed_closes_ran = False
+        mine = _state._inside.get(threading.get_ident())
+        _state._inside.clear()
+        if mine:
+            _state._inside[threading.get_ident()] = mine
+        _state._mark_waiters.clear()
         from log_foundry import config
 
         config._sink_holder = None
@@ -2523,7 +2670,7 @@ class _CeilingTripped(Exception):
 
 
 def _mark_frontier(
-    queue: collections.deque[object],
+    frontier: collections.deque[object],
     repair: _fork._Repair,
     found: list[object],
     *,
@@ -2544,7 +2691,7 @@ def _mark_frontier(
     be re-acquired (SPEC-044 FR-005). Names in a holder's ``_FORK_SKIP`` are not visited.
 
     Args:
-      queue: The group's seeds; members are appended as the frontier reads them.
+      frontier: The group's seeds; members are appended as the frontier reads them.
       repair: The fork's shared repair state; its ``seen`` set is the repair frontier's.
       found: Where each sink-shaped object visited is recorded.
       hook: Whether a holder reached here is collected for the hook step.
@@ -2554,34 +2701,38 @@ def _mark_frontier(
       The visits made so far, this group's included.
 
     Raises:
-      _CeilingTripped: When the next visit would pass :data:`_MARKING_CEILING`; the queue still
+      _CeilingTripped: When the next visit would pass :data:`_MARKING_CEILING`; the frontier still
         holds what was left.
     """
-    while queue:
+    while frontier:
         if visits >= _MARKING_CEILING:
             raise _CeilingTripped
-        holder = queue.popleft()
+        holder = frontier.popleft()
         if id(holder) in repair.seen or _fork._is_module(holder):
             continue
         repair.seen.add(id(holder))
         visits += 1
         if not _may_be_a_sink(holder):
-            queue.extend(member for member in _bounded_children(holder) if _worth_visiting(member))
+            frontier.extend(
+                member for member in _bounded_children(holder) if _worth_visiting(member)
+            )
             continue
         if _fork._sink_shaped(holder) or _fork._is_weak_proxy(holder):
             found.append(holder)
         if not _fork._is_owned(holder):
-            queue.extend(_holder_members(holder))
+            frontier.extend(_holder_members(holder))
             continue
         if _fork._is_container(holder):
-            queue.extend(member for member in _bounded_children(holder) if _worth_visiting(member))
+            frontier.extend(
+                member for member in _bounded_children(holder) if _worth_visiting(member)
+            )
         if hook and _fork._offers_reacquire(holder):
             repair.hooked.append(holder)
         items = repair.repair(holder)
         positional = _positional_sinks(holder, items)
         found.extend(positional)
-        queue.extend(positional)
-        queue.extend(value for _name, value in items if _worth_visiting(value))
+        frontier.extend(positional)
+        frontier.extend(value for _name, value in items if _worth_visiting(value))
     return visits
 
 
@@ -2697,11 +2848,11 @@ def _walk_after_fork(repair: _fork._Repair) -> None:
         for root in _live_roots():
             found.extend(_reachable_sinks(root, after_fork=repair))
         _repair_live_counters(repair)
-        queue: collections.deque[object] = collections.deque(repair.forwarded)
+        frontier: collections.deque[object] = collections.deque(repair.forwarded)
         try:
-            visits = _mark_frontier(queue, repair, found, hook=True, visits=0)
-            queue = collections.deque(_record_seeds())
-            _mark_frontier(queue, repair, found, hook=False, visits=visits)
+            visits = _mark_frontier(frontier, repair, found, hook=True, visits=0)
+            frontier = collections.deque(_record_seeds())
+            _mark_frontier(frontier, repair, found, hook=False, visits=visits)
         except _CeilingTripped:
             tripped = True
         if tripped or inherited_failed:
@@ -5676,6 +5827,99 @@ def _release_handed(chosen: list[Sink], keep: _Keep | None) -> None:
             _diag.absorbed(_HANDED_CLOSE, exc, "it may still hold its resources")
 
 
+def _enter_orphan(sink: Sink) -> _Mark:
+    """Marks *sink* as inside a call on this thread, with no lock (SPEC-116 FR-001).
+
+    ``api._log``'s orphan branch calls it after ``_ensure_sink()`` and before
+    :func:`_note_orphan_emit`, so the mark is written **before** the owed check, which is the order
+    a closer's take relies on (FR-002): either the take's second read of the marks sees this one and
+    puts the sink back, or this call's owed check follows the take's withdrawal, misses, and arms
+    the sink again, so this call's write is owed a second close after it (invariant 5), though it
+    may overlap the close the take handed off (the SPEC-030/045 race). :func:`_flush_live_sink`
+    calls it around each sink flush it makes on the caller's thread. The caller clears it with
+    :func:`_leave_orphan` in a ``finally``.
+
+    The thread's tuple is replaced whole by one store, so a reader on another thread sees the old
+    tuple or the new one, never a partial one, and a nested call on the same thread (a sink whose
+    ``emit`` logs outside a span) appends a mark of its own.
+
+    **A leaked mark, excluded.** An asynchronous exception, a ``KeyboardInterrupt`` from a signal
+    handler say, landing between this store and the caller's ``try`` leaves the mark for good. A
+    later ``shutdown()`` on the thread that leaked it passes the sink over as its own and leaves it
+    owed; one on any other thread waits out its closer grace for it and leaves it owed. The exit
+    closes the sink: at once for a mark leaked on the exit's own thread, the main thread, where
+    signals are delivered and whose every frame has unwound by then, so the exit ignores marks on
+    its own thread; after its grace for a mark leaked on another thread. The window is the few
+    bytecodes between the store and the ``try``, with no call in it, and it is excluded rather
+    than closed, as :func:`_shutdown_worker`'s docstring excludes its own.
+
+    Args:
+      sink: The sink this call is about to deliver to or flush.
+
+    Returns:
+      The mark, which the caller hands to :func:`_leave_orphan`.
+
+    Raises:
+      None.
+    """
+    mark = _Mark(sink)
+    ident = threading.get_ident()
+    _state._inside[ident] = (*_state._inside.get(ident, ()), mark)
+    return mark
+
+
+def _leave_orphan(mark: _Mark) -> None:
+    """Clears a mark :func:`_enter_orphan` made, then wakes every waiting stop (SPEC-116 FR-001).
+
+    The tuple is written first, then the waiter table is read with no lock: a stop registers its
+    queue before it re-reads the marks (:func:`_wait_for_marks`), so either this read finds it and
+    the wake reaches it, or its re-read finds the mark already gone. A missing key or a missing
+    entry returns quietly, since a forked child's handler or the suite's per-test reset may have
+    cleared it. The innermost mark is sliced off, which is the common case and cheaper than
+    rebuilding the tuple; a mark that is not innermost is filtered out.
+
+    **The wake is** ``SimpleQueue.put`` **, which is reentrant**: the standard library documents
+    that a ``put`` interrupted by another ``put`` on the same thread neither deadlocks nor
+    corrupts the queue. A ``threading.Event.set`` takes a non-reentrant ``Condition(Lock())``, so a
+    signal handler or finalizer logging outside a span while it held that lock would re-enter
+    here, call ``set`` on the same event and hang. No wake is made while no stop waits, so the
+    accept path takes no lock and makes no call beyond the store (SPEC-098 FR-001's criterion).
+
+    **A leaked mark, excluded.** An asynchronous exception landing between this read of the tuple
+    and the store that clears it leaves the mark for good, with :func:`_enter_orphan`'s cost: a
+    later ``shutdown()`` on the leaking thread leaves the sink owed at once, one on any other
+    waits out its grace for the mark and leaves it owed, and the exit closes it, at once for a
+    mark on its own thread and after its grace for one on another. The window has no call in it and is excluded rather than closed.
+
+    Args:
+      mark: The mark this thread's call made.
+
+    Returns:
+      None.
+
+    Raises:
+      None.
+    """
+    ident = threading.get_ident()
+    marks = _state._inside.get(ident)
+    if not marks:
+        return
+    if marks[-1] is mark:
+        rest = marks[:-1]
+    elif any(other is mark for other in marks):
+        rest = tuple(other for other in marks if other is not mark)
+    else:
+        return
+    if rest:
+        _state._inside[ident] = rest
+    else:
+        _state._inside.pop(ident, None)
+    waiters = _state._mark_waiters
+    if waiters:
+        for waiter in tuple(waiters.values()):
+            waiter.put(None)
+
+
 def _note_orphan_emit(sink: Sink) -> None:
     """Records which sink a level call with no span reached (SPEC-031 FR-006, SPEC-033 FR-001).
 
@@ -5690,9 +5934,23 @@ def _note_orphan_emit(sink: Sink) -> None:
     names it — a boolean cannot say which one is owed. A sink written to after its close is
     armed again, and closed again (SPEC-045, invariant 5).
 
-    The unlocked check is a stale read, never an invalid one: a reference read is atomic, a stale
-    miss takes the lock and re-checks, and a stale hit is reachable only when an emit races a
-    close — the lifecycle error SPEC-030 documents rather than one introduced here.
+    The unlocked check is a stale read, never an invalid one: a reference read is atomic, and a
+    stale miss takes the lock and re-checks. A stale hit, a sink a take withdraws just after this
+    read found it owed, no longer lets the write land after the close (SPEC-116 FR-002): the
+    caller marked the sink before this check (:func:`_enter_orphan`), and every take reads the
+    marks after its withdrawal and puts a marked sink back, so the take hands off no sink this
+    call was inside when the take read the marks. A call that marks after that read misses the
+    owed record here and arms the sink again: its write may overlap the close the take handed off
+    (the SPEC-030/045 race), and it is owed a second close after it.
+
+    **A sink reached while a stop is running is recorded for it** (SPEC-116 FR-005). Each
+    ``STOP`` that has made a take records, in :attr:`_Operation.reached`, every sink an orphan log
+    reaches after it: the locked branch writes inside its section, and the fast path tests
+    :attr:`Runtime._stops_running` first, with no lock, and only when a stop is running copies the
+    set to a tuple and stores the sink, one atomic dictionary store per stop. A sink already
+    reached is stored again rather than appended, so the record stays as small as the set of sinks
+    reached. :func:`_shutdown_worker` then closes such a sink it did not take, which a sink first
+    written by a log made inside the call's own close used to leave for the exit (#21).
 
     **Then the sink is offered its own stop signal, once** (SPEC-098 FR-001, :func:`offer_once`),
     keyed on the *sink* rather than on the record (SPEC-033 FR-004), so a sink latched closed
@@ -5705,10 +5963,12 @@ def _note_orphan_emit(sink: Sink) -> None:
     refreshed a set one and opened a hand token; a sink now holds one event for its installation,
     so there is nothing left to decide.
 
-    **A sink a setter released is armed again.** A setter that swaps the sink or shuts down can
-    close the very sink this call is about to write to, and that write makes it owed a second
-    close (invariant 5). :func:`rearm_if_released` reads the record without the lock and takes it
-    only on a miss, so a first hand costs no acquisition beyond its own.
+    **A sink a setter released is armed again.** A setter runs inside this call's mark, so a
+    setter's ``shutdown()`` or sink change passes this sink over and leaves it owed (SPEC-116
+    FR-003): that route releases nothing now. The re-arm stays for the cede route, a kept sink an
+    orphan log then writes as a root, whose write after the cede makes it owed a close again
+    (invariant 5). :func:`rearm_if_released` reads the record without the lock and takes it only
+    on a miss, so a first hand costs no acquisition beyond its own.
 
     Args:
       sink: The sink this call is about to emit to.
@@ -5726,6 +5986,13 @@ def _note_orphan_emit(sink: Sink) -> None:
                 _register_exit_handler()
                 _state._closes.arm(sink)
                 _state._move()
+            for stop in tuple(_state._stops_running):
+                if stop.first_take:
+                    stop.reached[id(sink)] = sink
+    elif _state._stops_running:
+        for stop in tuple(_state._stops_running):
+            if stop.first_take:
+                stop.reached[id(sink)] = sink
     if offer_once(sink):
         rearm_if_released(sink)
 
@@ -5934,10 +6201,14 @@ def owes_close(sink: object) -> bool:
 def rearm_if_released(sink: Sink) -> None:
     """Arms *sink* again when a stop-signal setter released it before this call writes to it.
 
-    A setter that swaps the configured sink or shuts down can close the sink its own hand is for,
-    and the emit that follows the hand then writes to a sink already closed, which invariant 5
-    makes owed a second close (SPEC-045). The record is read without the lock, so a hand that
-    released nothing costs no acquisition; only a miss takes the lock and arms.
+    A setter that swaps the configured sink or shuts down could close the sink its own hand is
+    for, and the emit that followed the hand then wrote to a sink already closed, which invariant 5
+    makes owed a second close (SPEC-045). Since SPEC-116 that route re-arms nothing: the setter
+    runs inside the orphan call's mark (:func:`_enter_orphan`), so its ``shutdown()`` or sink
+    change passes this sink over and leaves it owed (FR-003). It stays for the cede route: a kept
+    sink leaves the record with no close (SPEC-087), and an orphan log that then writes it as a
+    root makes it owed again. The record is read without the lock, so a hand that released
+    nothing costs no acquisition; only a miss takes the lock and arms.
 
     It does not call :meth:`Runtime._move`, because the arm cannot change the stored state: a
     setter releases an owed sink only through a swap, which arms the sink it installs (a swap
@@ -6063,7 +6334,12 @@ def _inline_close_choice(owed: list[Sink], worker: Worker | None) -> Sink:
     return owed[-1]
 
 
-def _close_owed(op: _Operation | None = None, *, bystander_wait: bool = True) -> bool:
+def _close_owed(
+    op: _Operation | None = None,
+    *,
+    bystander_wait: bool = True,
+    only: frozenset[int] | None = None,
+) -> bool:
     """Closes every owed sink nothing is holding — the one closer, for every exit (FR-003).
 
     It replaces four functions that each closed sinks on one path: ``Worker._close_if_owed``,
@@ -6189,6 +6465,36 @@ def _close_owed(op: _Operation | None = None, *, bystander_wait: bool = True) ->
     The put-back below returns each put-back sink's ordered members with it, transitively, and
     discharges every entry once (:func:`_put_back_ordered`).
 
+    **The take reads the marks twice, and the second read is the one that matters** (SPEC-116
+    FR-002). The first is this function's own, in its decision: it asks :meth:`Runtime.held` with
+    ``marks=False`` and reads the marks itself through :meth:`Runtime.marked_by`, because whose mark
+    it is decides what the take does (below); it keeps a sink a call on some thread is inside out of
+    the take, an economy. The second follows the :meth:`_CloseRegistry.take` calls, in the same
+    section: every taken sink a mark names is put back (:func:`_put_back_ordered`) before the keep
+    is built, so it counts among the sinks the take left in the record and the pass-over below
+    passes over any taken sink lying beneath it. The order is the requirement. An orphan log writes
+    its mark before its owed check, so either this read sees the mark and the sink goes back, or the
+    log's owed check follows the withdrawal, misses, and arms the sink again behind this section, a
+    write after a close owed a second close (invariant 5). Read the other way round, as before
+    SPEC-116, a log could mark after the read and find the sink still owed, and the close ran under
+    its write: §12's orphan late write.
+
+    **Whose mark decides what the take does** (SPEC-116 FR-003, FR-004). A sink marked by the
+    thread making this call (:attr:`_Operation.thread`) — a ``shutdown()`` made from that sink's
+    own ``emit``, stop-signal setter or ``flush()`` on the caller's thread — is passed over and
+    left owed, never waited for: its mark cannot clear while this call runs, and a later
+    ``shutdown()`` or the exit closes it once, after the call returned. A sink marked only by
+    other threads is passed over by a first pass (``bystander_wait``), which after its own closes
+    and its bystander wait waits for **the marks it saw** to clear (:func:`_wait_for_marks`),
+    idly and within the call's one grace, and then returns ``True`` so the final pass follows and
+    retakes the sink. Such a first pass does not set ``drained``, as one that waited on a
+    bystander does not. The final pass never waits: a ``shutdown()``'s passes such a sink over and
+    leaves it owed, and the exit drain's (:attr:`_Operation.exiting`) takes it and closes it, by
+    Andrew's ruling of 2026-12-01, accepting that the other thread may still be writing to it.
+    **At exit the call's own thread is ignored:** the exit runs on the main thread after every
+    frame of it has unwound, so a mark it holds can only be a leaked one, which never clears; such
+    a sink is taken in the first pass as an unmarked one, with no wait (the first diff review).
+
     **SPEC-097 adds two things to the take.** A take that takes the sink a published sink change
     installs marks that change ``withheld`` (FR-001), in the same section, so the change does not
     arm a sink this stop is closing. **SPEC-108 FR-001 keys that mark**: the same loop records in
@@ -6211,10 +6517,13 @@ def _close_owed(op: _Operation | None = None, *, bystander_wait: bool = True) ->
         :func:`_shutdown_worker`'s final pass, which runs only when there is something for it to
         do and must never wait a second time; the retake after a decline waits, as a first pass
         does, since it is the call's first take that takes anything.
+      only: The ``id`` of every sink this take may consider, or ``None`` for every owed sink.
+        :func:`_shutdown_worker` passes the sinks an orphan log first reached during the call
+        when its final pass runs for them alone (SPEC-116 FR-005).
 
     Returns:
-      Whether it waited on a close it did not perform, which is what tells its caller a second
-      pass has something to look at.
+      Whether it waited on a close it did not perform or on another thread's mark, which is what
+      tells its caller a second pass has something to look at.
 
     Raises:
       BaseException: Whatever the inline close raised, after every fan-out close it started has
@@ -6229,16 +6538,52 @@ def _close_owed(op: _Operation | None = None, *, bystander_wait: bool = True) ->
         declined = _take_declines(operation, worker)
         if declined:
             operation.publishing_worker = worker
-        taken = (
-            []
-            if declined
-            else [sink for sink in list(_state._closes.owed.values()) if not _state.held(sink)]
-        )
+        final = not bystander_wait
+        seen: list[tuple[int, _Mark]] = []
+        taken: list[Sink] = []
+        for sink in [] if declined else list(_state._closes.owed.values()):
+            if only is not None and id(sink) not in only:
+                continue
+            if _state.held(sink, marks=False):
+                continue
+            inside = _state.marked_by(sink)
+            if operation.exiting:
+                inside = tuple(pair for pair in inside if pair[0] != operation.thread)
+            if not inside:
+                taken.append(sink)
+            elif any(ident == operation.thread for ident, _ in inside):
+                continue
+            elif final and operation.exiting:
+                taken.append(sink)
+            elif not final:
+                seen.extend(inside)
         for sink in taken:
             rule = _Rule.JOINED
             if operation.detach or (worker is not None and worker.holds_unfenced(sink)):
                 rule = _Rule.GRACED
             entries.append((sink, _state._closes.take(sink, rule)))
+        marked: list[tuple[Sink, _Close]] = []
+        for sink, close in entries:
+            inside = _state.marked_by(sink)
+            if operation.exiting:
+                inside = tuple(pair for pair in inside if pair[0] != operation.thread)
+            if not inside:
+                continue
+            own = any(ident == operation.thread for ident, _ in inside)
+            if not own and final and operation.exiting:
+                continue
+            marked.append((sink, close))
+            if not own and not final:
+                seen.extend(inside)
+        if marked:
+            _put_back_ordered(marked)
+            back = {id(sink) for sink, _ in marked}
+            entries = [(sink, close) for sink, close in entries if id(sink) not in back]
+            taken = [sink for sink in taken if id(sink) not in back]
+        for sink in taken:
+            operation.took[id(sink)] = sink
+        if taken:
+            operation.first_take = True
         saw = worker if _state.live_worker() is None else None
         for swap in tuple(_state._swaps_running):
             installing = swap.installing
@@ -6254,8 +6599,10 @@ def _close_owed(op: _Operation | None = None, *, bystander_wait: bool = True) ->
                 swap for swap in operation.unsettled if not swap.decided.is_set()
             ]
         waiting = _state._closes.bystanders(mine) if bystander_wait else []
-        if operation.publishing_worker is None and (
-            not bystander_wait or not (waiting or operation.late_possible)
+        if (
+            operation.publishing_worker is None
+            and not seen
+            and (not bystander_wait or not (waiting or operation.late_possible))
         ):
             operation.drained = True
     undischarged = {id(sink): (sink, close) for sink, close in entries}
@@ -6266,6 +6613,8 @@ def _close_owed(op: _Operation | None = None, *, bystander_wait: bool = True) ->
             else set()
         )
         taken = [sink for sink in taken if id(sink) not in passed]
+        for key in passed:
+            operation.took.pop(key, None)
         order = _order_after(taken, None)
         if order:
             rules = {id(sink): close.rule for sink, close in entries}
@@ -6314,10 +6663,66 @@ def _close_owed(op: _Operation | None = None, *, bystander_wait: bool = True) ->
             with _state._lock:
                 _put_back_ordered(list(undischarged.values()))
         _state._closes.join_joined(joined)
-    if not waiting:
-        return False
-    _state._closes.wait_graced(operation, waiting)
-    return True
+    if waiting:
+        _state._closes.wait_graced(operation, waiting)
+    if seen:
+        _wait_for_marks(operation, seen)
+    return bool(waiting or seen)
+
+
+def _wait_for_marks(op: _Operation, seen: Sequence[tuple[int, _Mark]]) -> None:
+    """Waits, idly and within the call's one grace, for the marks a first pass saw to clear.
+
+    SPEC-116 FR-003. A ``shutdown()`` or the exit drain whose first pass passed a sink over because
+    another thread is inside it waits for **the marks it saw**, by identity, so a later call's new
+    mark does not extend the wait. The wait ends at :attr:`_Operation.grace_end`, shared with
+    every other graced wait of the call (:meth:`_CloseRegistry._open_grace`, SPEC-078 FR-002),
+    so the call still spends one closer grace at most; the final pass then retakes the sink.
+
+    **The order is what makes no wake lost.** The stop's own ``queue.SimpleQueue`` is registered
+    in :attr:`Runtime._mark_waiters` by a subscript store **before** the marks are re-read, and
+    :func:`_leave_orphan` writes its tuple **before** it reads the table. So either the emitter's
+    read finds this queue and its ``put`` wakes the wait, or this re-read finds the mark already
+    gone; a ``put`` landing between the re-read and the ``get`` stays in the queue. After a wake the
+    queue is drained, so one wait per change in the marks. The queue is private to this stop:
+    nothing else reads it, and it is removed in a ``finally``.
+
+    No lock is taken, and the wait is a blocking ``get`` with a timeout, never a spin.
+
+    Args:
+      op: The ``STOP`` whose first pass saw the marks.
+      seen: The ``(thread ident, mark)`` pairs that pass saw on sinks it passed over.
+
+    Returns:
+      None.
+
+    Raises:
+      None.
+    """
+    if not seen:
+        return
+    end = _state._closes._open_grace(op)
+    wake: queue.SimpleQueue[None] = queue.SimpleQueue()
+    key = id(op)
+    _state._mark_waiters[key] = wake
+    try:
+        while any(
+            any(other is mark for other in _state._inside.get(ident, ())) for ident, mark in seen
+        ):
+            left = end - monotonic()
+            if left <= 0:
+                return
+            try:
+                wake.get(timeout=left)
+            except queue.Empty:
+                return
+            while True:
+                try:
+                    wake.get_nowait()
+                except queue.Empty:
+                    break
+    finally:
+        _state._mark_waiters.pop(key, None)
 
 
 def _swaps_to_await() -> list[_Operation]:
@@ -7113,20 +7518,28 @@ def _shutdown_worker(
     An interrupt raised inside that section between the claim and the set leaves the event
     unset; it is a few bytecodes under ``_state._lock`` and is excluded rather than closed.
 
-    **A final pass runs only when there is something for it to do** — the first waited on a
-    close somebody else held, or a worker built since the entry was stopped — and it never waits
-    itself. Run unconditionally it defeats FR-002's two-caller criterion: the first caller, just
-    out of its own inline close, re-takes the re-armed sink before the bystander returns from
-    its wait. **The loop runs at most two rounds.** A round with a worker to stop sets that
-    worker's event, which is then ``_state._stop``; nothing replaces a set signal while a take
-    is ahead (only a worker build refreshes it, and :func:`_get_worker` builds only while no
-    worker exists) and nothing builds a second worker, so no later take of the call can
-    decline. A round with none — the first pass only
-    waited — can meet a decline in its final pass, from a worker built after the no-worker
-    ``finally`` and before that take, and the second round then stops that worker. So a call
-    makes at most four calls of :func:`_close_owed` — the first pass, a final pass that
-    declines, the retake and the final pass, on that tail route — and at most one of them
-    declines and takes nothing.
+    **A final pass runs only when there is something for it to do** — the first waited on a close
+    somebody else held or on another thread's mark (SPEC-116 FR-003), a worker built since the entry
+    was stopped, or an orphan log reached a sink after the call's first take that the call did not
+    take (SPEC-116 FR-005, #21) — and it never waits itself. A final pass run unconditionally
+    defeats FR-002's two-caller criterion: the first caller, just out of its own inline close,
+    re-takes the re-armed sink before the bystander returns from its wait. When only an orphan log's
+    sink asks for the pass, it considers only those sinks, still owed and not held; a sink this call
+    took that an orphan log then armed again stays owed, as before, and a sink a sink change armed
+    that nothing wrote is the exit's (Andrew's ruling Q16). The pass runs once: a sink an orphan log
+    reaches inside its own closes is left for a later call or the exit. The mark wait comes out of
+    the same one closer grace as the bystander wait. The entry section records ``exiting`` on the
+    operation, which is what lets the exit drain's final take close a sink another thread is still
+    inside where a ``shutdown()``'s leaves it owed (FR-004), and lets the exit ignore marks on its
+    own thread, which can only be leaked ones. **The loop runs at most two rounds.** A round with a worker
+    to stop sets that worker's event, which is then ``_state._stop``; nothing replaces a set signal
+    while a take is ahead (only a worker build refreshes it, and :func:`_get_worker` builds only
+    while no worker exists) and nothing builds a second worker, so no later take of the call can
+    decline. A round with none — the first pass only waited — can meet a decline in its final pass,
+    from a worker built after the no-worker ``finally`` and before that take, and the second round
+    then stops that worker. So a call makes at most four calls of :func:`_close_owed` — the first
+    pass, a final pass that declines, the retake and the final pass, on that tail route — and at
+    most one of them declines and takes nothing.
 
     **The closer grace is spent once per call** (SPEC-078 FR-002). Every graced wait of the call —
     the first pass's bystander wait and the graced join at the end — ends at the operation's one
@@ -7245,6 +7658,7 @@ def _shutdown_worker(
                 op.late_possible = True
             else:
                 claimed = worker.claim_stop(op.deadline)
+            op.exiting = exiting
             _state._stop.set()
             _set_every_signal()
             swaps = _swaps_to_await()
@@ -7265,10 +7679,19 @@ def _shutdown_worker(
                     _state._late_worker = None
                     _state._shutdown_running -= 1
                     op.late_possible = False
-                    if late_worker is None and not waited and op.publishing_worker is None:
+                    reached_untaken = any(key not in op.took for key in tuple(op.reached))
+                    if (
+                        late_worker is None
+                        and not waited
+                        and op.publishing_worker is None
+                        and not reached_untaken
+                    ):
                         op.drained = True
         stopping_worker = late_worker if late_worker is not None else op.publishing_worker
-        again = waited or stopping_worker is not None
+        asked = waited or stopping_worker is not None
+        untaken = frozenset(key for key in tuple(op.reached) if key not in op.took)
+        only = None if asked else untaken
+        again = asked or bool(untaken)
         while again:
             if stopping_worker is not None:
                 with _state._lock:
@@ -7283,7 +7706,8 @@ def _shutdown_worker(
                     op.budget if claimed else _remaining(op.deadline), claimed=claimed
                 )
             op.publishing_worker = None
-            _close_owed(op, bystander_wait=False)
+            _close_owed(op, bystander_wait=False, only=only)
+            only = None
             stopping_worker = op.publishing_worker
             again = stopping_worker is not None
         _announce_unsettled(op)
@@ -7721,6 +8145,17 @@ def _swap_sink(new_sink: Sink, timeout: float | None = DEFAULT_SWAP_TIMEOUT) -> 
     released is the outgoing wrapper, which the new graph does not reach, and it was the
     wrapper's forward that closed the live sink.
 
+    **The stale take takes first, then reads the marks, then builds its decision** (SPEC-116
+    FR-002). Every stale sink the loop chose is taken; the marks are read again and each marked
+    one is put back (:func:`_put_back_ordered`), with every other taken stale sink that lies
+    beneath it in the graphs this call already holds; only then are the keep and the order built
+    and any release started, so a marked stale sink is never handed off and is left owed for a
+    later call, as a sink a drain thread is inside already is. The fenced branch reads the marks
+    after its take of the displaced sink and puts it back if a mark names it. A swap never waits
+    on a mark (FR-003). Each take sits in a ``try`` whose handler puts back what an interrupt cut
+    off before it was handed to a closer or put back; the line that hands each close off is the
+    residual, the shape :func:`_close_owed` accepts for its own.
+
     **The stale take passes over a sink lying beneath one still in use** (SPEC-087 FR-003). A kept
     sink can be armed again as a root after a swap kept it: by a log with no span that read the
     configured sink before the swap, or by :func:`rearm_if_released`. So when the record holds more than one sink, the graph of each is read before the
@@ -7853,33 +8288,49 @@ def _swap_sink(new_sink: Sink, timeout: float | None = DEFAULT_SWAP_TIMEOUT) -> 
                 if _lies_beneath(stale, in_use, graphs):
                     continue
                 taking.append(stale)
-            leaving = {id(stale) for stale in taking}
-            keep = _Keep(
-                kept,
-                [sink for sink in _state._closes.owed.values() if id(sink) not in leaving],
-                closed,
-                root=new_sink,
-            )
-            for stale in taking:
-                keep.took(stale)
-            order = _order_after(taking, graphs)
-            for stale in taking:
-                holder = order.get(id(stale))
-                if holder is not None:
-                    _state._closes.attach_member(
-                        holder, stale, _state._closes.take(stale, _Rule.GRACED)
-                    )
-            for stale in taking:
-                if id(stale) in order:
-                    continue
-                closer = release(
-                    stale,
-                    detached=True,
-                    closing=_state._closes.take(stale, _Rule.GRACED),
-                    keeping=keep,
+            pairs: list[tuple[Sink, _Close]] = []
+            handed: set[int] = set()
+            try:
+                pairs.extend((stale, _state._closes.take(stale, _Rule.GRACED)) for stale in taking)
+                marked = [(stale, close) for stale, close in pairs if _state.marked_by(stale)]
+                if marked:
+                    back = [stale for stale, _ in marked]
+                    beneath = [
+                        (stale, close)
+                        for stale, close in pairs
+                        if all(stale is not other for other in back)
+                        and _lies_beneath(stale, back, graphs)
+                    ]
+                    returned = {id(stale) for stale, _ in (*marked, *beneath)}
+                    _put_back_ordered([*marked, *beneath])
+                    handed.update(returned)
+                    pairs = [(stale, close) for stale, close in pairs if id(stale) not in returned]
+                    taking = [stale for stale, _ in pairs]
+                leaving = {id(stale) for stale in taking}
+                keep = _Keep(
+                    kept,
+                    [sink for sink in _state._closes.owed.values() if id(sink) not in leaving],
+                    closed,
+                    root=new_sink,
                 )
-                if closer is not None:
-                    closers.append(closer)
+                for stale in taking:
+                    keep.took(stale)
+                order = _order_after(taking, graphs)
+                for stale, close in pairs:
+                    holder = order.get(id(stale))
+                    if holder is not None:
+                        handed.add(id(stale))
+                        _state._closes.attach_member(holder, stale, close)
+                for stale, close in pairs:
+                    if id(stale) in order:
+                        continue
+                    handed.add(id(stale))
+                    closer = release(stale, detached=True, closing=close, keeping=keep)
+                    if closer is not None:
+                        closers.append(closer)
+            except BaseException:
+                _put_back_ordered([pair for pair in pairs if id(pair[0]) not in handed])
+                raise
             if worker is None:
                 for sink in joining:
                     _state._closes.cede(sink)
@@ -7929,21 +8380,35 @@ def _swap_sink(new_sink: Sink, timeout: float | None = DEFAULT_SWAP_TIMEOUT) -> 
                         and previous is not None
                         and kept.get(id(previous)) is not previous
                     ):
-                        second = _Keep(
-                            kept,
-                            [sink for sink in _state._closes.owed.values() if sink is not previous],
-                            closed,
-                            root=new_sink,
-                        )
-                        second.took(previous)
-                        closer = release(
-                            previous,
-                            detached=True,
-                            closing=_state._closes.take(previous, _Rule.GRACED),
-                            keeping=second,
-                        )
-                        if closer is not None:
-                            closers.append(closer)
+                        passed = False
+                        closing: _Close | None = None
+                        try:
+                            closing = _state._closes.take(previous, _Rule.GRACED)
+                            if _state.marked_by(previous):
+                                _state._closes.put_back(previous, closing)
+                                passed = True
+                            else:
+                                second = _Keep(
+                                    kept,
+                                    [
+                                        sink
+                                        for sink in _state._closes.owed.values()
+                                        if sink is not previous
+                                    ],
+                                    closed,
+                                    root=new_sink,
+                                )
+                                second.took(previous)
+                                passed = True
+                                closer = release(
+                                    previous, detached=True, closing=closing, keeping=second
+                                )
+                                if closer is not None:
+                                    closers.append(closer)
+                        except BaseException:
+                            if not passed and closing is not None:
+                                _state._closes.put_back(previous, closing)
+                            raise
         op.decided.set()
         for closer in closers:
             closer.join(_remaining(op.deadline))
@@ -7976,12 +8441,25 @@ def _flush_live_sink() -> bool:
     sink already handed costs one dictionary read, and a sink a worker build armed but has not
     yet offered, which a concurrent ``flush()`` would otherwise reach first, is handed here.
 
+    **Each sink flush is marked, and skipped for a sink the library is closing or has closed**
+    (SPEC-116 FR-001), the orphan log's order on its twin (invariant 6). The flush writes the
+    sink's mark (:func:`_enter_orphan`) and then asks :func:`released`: a ``shutdown()`` on another
+    thread whose take withdrew the sink before the mark was written has the sink's close in flight,
+    or finished, so the sink is skipped and counts as nothing to flush. Not the owed record: a sink
+    a sink change kept and ceded into the graph it installs leaves the record with no close and is
+    still live, so it is flushed (the system-frame review's ``f6``); one whose take reads the
+    marks after the mark was written puts the sink back and leaves it for a later call, or waits
+    for this flush to end. Without the second read, a take landing between the record read above
+    and the mark closed the sink while it was being flushed. The mark is cleared in a ``finally``.
+    A ``shutdown()`` the sink's own ``flush()`` makes on this thread passes the sink over and
+    leaves it owed, since this thread's mark is on it (FR-003).
+
     Args:
       None.
 
     Returns:
-      Whether the sink's own flush succeeded. ``True`` also when there was no sink to ask, or
-      when it holds nothing of its own.
+      Whether the sink's own flush succeeded. ``True`` also when there was no sink to ask, when
+      it holds nothing of its own, or when a stop took it before this call reached it.
 
     Raises:
       BaseException: A ``KeyboardInterrupt`` or ``SystemExit`` from an owed sink's stop-signal
@@ -8000,11 +8478,16 @@ def _flush_live_sink() -> bool:
         offer_once(sink)
     drained = True
     for sink in pending:
+        mark = _enter_orphan(sink)
         try:
+            if released(sink):
+                continue
             flush_sink(sink)
         except Exception as exc:
             _diag.absorbed("flushing the sink's own buffer", exc, "its client still holds events")
             drained = False
+        finally:
+            _leave_orphan(mark)
     return drained
 
 

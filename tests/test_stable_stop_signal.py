@@ -274,24 +274,51 @@ class _CountingLock:
         self.real.__exit__(*exc)  # type: ignore[attr-defined]
 
 
+class _CountingWaiter:
+    """Stands in for a waiting stop's queue and counts the wakes it is given."""
+
+    def __init__(self) -> None:
+        self.puts = 0
+
+    def put(self, item: object) -> None:
+        self.puts += 1
+
+
 def test_an_orphan_log_on_an_armed_handed_sink_takes_no_lock(monkeypatch) -> None:
-    """FR-001 AC-6: 1,000 notes of an armed, handed sink acquire neither lock once.
+    """FR-001 AC-6: 1,000 marked notes of an armed, handed sink acquire neither lock once.
 
     ``_note_orphan_emit`` reads the owed record and the signal table with no lock; only a sink the
-    record does not owe takes ``_state._lock``, and only a first hand ``_owned_lock``.
+    record does not owe takes ``_state._lock``, and only a first hand ``_owned_lock``. SPEC-116
+    FR-001 puts the mark around it, as ``api._log`` does: ``_enter_orphan`` and ``_leave_orphan``
+    take no lock either, and the clear wakes a registered waiter once per round and makes no wake
+    when the table is empty.
     """
     sink = Holder()
     log_foundry.configure(service="nolock", sink=sink)
     log_foundry.info("arms and hands it")
     state = _lifecycle._state
+    waiter = _CountingWaiter()
     lock, owned = _CountingLock(state._lock), _CountingLock(state._owned_lock)
     monkeypatch.setattr(state, "_lock", lock)
     monkeypatch.setattr(state, "_owned_lock", owned)
+    state._mark_waiters[1] = waiter  # type: ignore[assignment]
+    try:
+        for _ in range(1000):
+            mark = _lifecycle._enter_orphan(sink)  # type: ignore[arg-type]
+            _lifecycle._note_orphan_emit(sink)  # type: ignore[arg-type]
+            _lifecycle._leave_orphan(mark)
+    finally:
+        del state._mark_waiters[1]
+    with_waiter = waiter.puts
     for _ in range(1000):
+        mark = _lifecycle._enter_orphan(sink)  # type: ignore[arg-type]
         _lifecycle._note_orphan_emit(sink)  # type: ignore[arg-type]
+        _lifecycle._leave_orphan(mark)
     counts = (lock.count, owned.count)
     monkeypatch.undo()
     assert counts == (0, 0), counts
+    assert with_waiter == 1000, with_waiter
+    assert waiter.puts == 1000 and state._mark_waiters == {}, waiter.puts
 
 
 def test_a_sink_that_cannot_be_weakly_referenced_is_never_called() -> None:
