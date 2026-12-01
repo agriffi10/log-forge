@@ -134,6 +134,14 @@ def _log(level: str, message: str, echo: bool, fields: dict[str, object]) -> Non
     asynchronous exception between two bytecodes, excluded rather than closed as
     ``_lifecycle._shutdown_worker``'s docstring excludes its own.
 
+    **The orphan branch marks the sink it is inside** (SPEC-116 FR-001): it calls
+    ``_lifecycle._enter_orphan`` once ``_ensure_sink()`` has resolved the sink and before
+    ``_note_orphan_emit``'s owed check, and ``_lifecycle._leave_orphan`` in a ``finally`` that
+    covers the check, the delivery and the ``emit`` fallback, however they leave. A closer's take
+    reads that mark after it withdraws the sink and puts a marked sink back, so the sink is never
+    closed while this call is inside it. It is written here rather than inside
+    ``_note_orphan_emit``, which the soak and the model wrap, so no wrapper can drop or leak it.
+
     **A log after an interrupted close keeps the span's ids** (SPEC-088 FR-002). The close guard
     marks the span abandoned and leaves it current, so a level call from the caller's ``except``
     handler, or from a task created inside the span, finds it closed and takes the orphan path;
@@ -209,24 +217,28 @@ def _log(level: str, message: str, echo: bool, fields: dict[str, object]) -> Non
                 )
                 event = build_event(orphan, level, message, fields=fields, baggage=baggage)
                 sink = _ensure_sink()
-                _note_orphan_emit(sink)
-                delivery = _engine.run_delivery(
-                    sink, [event], worker_retries=None, stop=_engine.stop_signal_of(sink)
-                )
-                if delivery is None:
-                    sink.emit([event])
-                    cell.delivered += 1
-                elif delivery.failed:
-                    _note_orphan_loss()
-                    _diag.lost(
-                        "event",
-                        1,
-                        f"orphan log not delivered after {delivery.attempts} delivery round(s)",
+                mark = _lifecycle._enter_orphan(sink)
+                try:
+                    _note_orphan_emit(sink)
+                    delivery = _engine.run_delivery(
+                        sink, [event], worker_retries=None, stop=_engine.stop_signal_of(sink)
                     )
-                else:
-                    cell.delivered += delivery.accepted
-                    cell.skipped += delivery.skipped
-                    cell.sink_lost += 1 - delivery.accepted - delivery.skipped
+                    if delivery is None:
+                        sink.emit([event])
+                        cell.delivered += 1
+                    elif delivery.failed:
+                        _note_orphan_loss()
+                        _diag.lost(
+                            "event",
+                            1,
+                            f"orphan log not delivered after {delivery.attempts} delivery round(s)",
+                        )
+                    else:
+                        cell.delivered += delivery.accepted
+                        cell.skipped += delivery.skipped
+                        cell.sink_lost += 1 - delivery.accepted - delivery.skipped
+                finally:
+                    _lifecycle._leave_orphan(mark)
             except Exception as exc:
                 _note_orphan_loss()
                 _diag.absorbed("emitting an orphan log", exc, "the event was lost")

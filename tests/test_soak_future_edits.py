@@ -1,16 +1,16 @@
 """SPEC-099 and SPEC-109: the edits the soak's own process will make cannot break their tests.
 
-Three edits are certain to come. A **clearing pull request** files a failed night: it may change
+Two edits are certain to come. A **clearing pull request** files a failed night: it may change
 only ``tests/soak_known.py`` and ``docs/architecture.md``, so if any of these tests judged the
 machinery against the live table, or matched the clearing file's literal text, the filing would
-fail CI and the PR queue, which waits for that very filing, would never clear. The spec that
-**closes the orphan late-write item** strikes it, moves it under ``### Resolved`` and removes its
-row and ceiling, which should cost only the tests whose job is that row. And the change that
+fail CI and the PR queue, which waits for that very filing, would never clear. And the change that
 **closes the timing item's gating half** (SPEC-109 FR-002) strikes that item too, but files the
 soak half as an open item of its own and moves the ``starved-instant-call`` row's lead there,
 keeping the row and its ceiling, because the soak's starvation is a standing condition; that
 should cost nothing but the test whose job is the live timing item. Each edit is applied to a copy
-of the tracked tree, and the tests are run against the copy in a subprocess.
+of the tracked tree, and the tests are run against the copy in a subprocess. A third edit, the
+closure of the orphan late-write item, was rehearsed here until SPEC-116 made it on the real tree
+and retired its rehearsal with the row.
 
 Every edit here locates its target structurally, the dict and the tuple through the AST, so it
 applies to a tree that already carries filings and rows as well as to today's, and every edit
@@ -19,7 +19,7 @@ the nested run includes this module, behind :data:`NESTED`, so a copy that alrea
 filing runs these tests too; under :data:`NESTED` a test applies its edits but starts no further
 session, which is what ends the recursion.
 
-Cost: one copy of the tracked tree and three nested sessions of these modules at ``-n 4``, each
+Cost: one copy of the tracked tree and two nested sessions of these modules at ``-n 4``, each
 of which copies the tree again for this module's own nested tests. Each scenario adds one nested
 session and a copy per nested test, so measure the module serially (``time poetry run pytest -n 0
 tests/test_soak_future_edits.py``) before adding a fourth, rather than trusting a figure here.
@@ -59,35 +59,6 @@ The planted stall (``test_a_planted_stall_meets_the_overrun_verdict``) stays out
 nested runs' cost: it reads no live content, so no edit here can change its outcome.
 """
 
-ORPHAN_LEAD = "- **An orphan log that passed its owed check before a `shutdown()` took its sink"
-"""How the orphan late-write item's bullet starts while it is open."""
-
-LIVE_CONTENT_TESTS = frozenset(
-    {
-        "tests/test_soak_known.py::test_the_late_write_predicate[orphan-late-write]",
-        "tests/test_soak_known.py::test_the_late_write_predicate[on-the-worker-thread]",
-        "tests/test_soak_known.py::test_the_late_write_predicate[note-after-the-last-take]",
-        "tests/test_soak_known.py::test_the_late_write_predicate[arm-after-it]",
-        "tests/test_soak_known.py::test_the_late_write_predicate[two-late-writes-the-earlier-on-the-worker-thread]",
-        "tests/test_soak_known.py::test_the_late_write_predicate[a-second-log-arms-and-the-last-take-is-put-back]",
-        "tests/test_soak_known.py::test_the_late_write_predicate[a-put-back-follows-the-last-take-that-stood]",
-        "tests/test_soak_known.py::test_the_late_write_predicate[the-last-take-is-put-back-with-no-arm-after-the-one-that-stood]",
-        "tests/test_soak_known.py::test_the_late_write_predicate[the-late-writer-passed-its-check-before-the-take-that-stood]",
-        "tests/test_soak_known.py::test_the_late_write_predicate[no-take-stands]",
-        "tests/test_soak_known.py::test_a_log_that_passed_its_owed_check_inside_the_take_is_recorded_before_it",
-        "tests/test_soak_known.py::test_a_forced_put_back_of_the_last_take_is_not_the_orphan_late_write",
-        "tests/test_soak_future_edits.py::test_closing_the_orphan_item_costs_only_its_own_rows_tests",
-    }
-)
-"""The tests whose job is the open orphan item and its row: closing it fails exactly these.
-
-The first ten are the row's own predicate corpus: five records with no put-back, and five with one
-(SPEC-110). The eleventh forces the item's own race under the soak's wrappers and reads the record
-it makes against the live row, so it goes with the row. The twelfth forces the put-back of a
-sink's last take and reads that record against the live row too (SPEC-110), so it goes with the
-row as well. The thirteenth is this module's closing test, whose job is the live orphan item, and
-which in a tree where that item is already closed reports so rather than closing it twice.
-"""
 
 TIMING_LEAD = "- **Two timing tests fail `test (py3.12)` on a loaded 4-CPU runner**"
 """How the timing item's bullet starts while it is open (SPEC-109)."""
@@ -279,48 +250,6 @@ def clearing_edit(root: pathlib.Path, night: str, lead: str) -> None:
     )
 
 
-def closing_edit(root: pathlib.Path) -> None:
-    """Applies the orphan item's closure: struck and moved under Resolved, its row and ceiling gone.
-
-    The row, its predicate and its ceiling are found structurally, so the closure applies whatever
-    other rows and filings the tree has gathered; each removal asserts it removed something.
-
-    Args:
-      root: A copy of the tree.
-
-    Returns:
-      None.
-
-    Raises:
-      None.
-    """
-    architecture = root / "docs" / "architecture.md"
-    text = architecture.read_text(encoding="utf-8")
-    assert text.count(ORPHAN_LEAD) == 1, "the orphan item is not open here"
-    start = text.index(ORPHAN_LEAD)
-    end = text.index("\n- ", start + 1)
-    bullet = "- ~~**" + text[start + len("- **") : end].replace("**", "**~~", 1)
-    moved = (text[:start] + text[end + 1 :]).replace(
-        "\n### Resolved\n", "\n### Resolved\n\n" + bullet + "\n", 1
-    )
-    assert moved != text and moved.count(ORPHAN_LEAD) == 0
-    architecture.write_text(moved, encoding="utf-8")
-    known = root / "tests" / "soak_known.py"
-    source = known.read_text(encoding="utf-8")
-    rows = _known_elements(source)
-    assert "ORPHAN_LATE_WRITE" in rows, rows
-    source = _write_known(source, [row for row in rows if row != "ORPHAN_LATE_WRITE"])
-    for name in ("ORPHAN_LATE_WRITE", "orphan_late_write"):
-        source = _replace_statement(source, _statement(source, name), "")
-    assert "orphan_late_write" not in source and "ORPHAN_LATE_WRITE" not in source
-    known.write_text(source, encoding="utf-8")
-    ceilings = root / "tests" / "soak_ceilings.py"
-    lines = ceilings.read_text(encoding="utf-8").splitlines(keepends=True)
-    kept = [line for line in lines if not re.match(r'\s*"orphan-write-after-close":', line)]
-    assert len(kept) == len(lines) - 1, "no orphan ceiling to remove"
-    ceilings.write_text("".join(kept), encoding="utf-8")
-
-
 def split_edit(root: pathlib.Path) -> None:
     """Applies the timing item's closure: struck and resolved, its soak half filed open, row kept.
 
@@ -440,7 +369,7 @@ def test_a_clearing_pull_request_passes_spec_099s_tests(
     """FR-006: two filings in turn, each with its open item and a worker-thread row, break no test.
 
     No test, that is, beyond those already failing for being about a live item that has closed:
-    none while the orphan item is open, :data:`LIVE_CONTENT_TESTS` once it is closed.
+    none while the timing item is open, :data:`SPLIT_TEST` once it is closed.
 
     Two, so the second lands on a tree the first already filed; in the nested session this test
     runs on that tree too, and files two more under the next free run ids.
@@ -464,24 +393,6 @@ def test_a_clearing_pull_request_passes_spec_099s_tests(
     assert (status, failed) == (1 if expected else 0, expected), (sorted(failed ^ expected), tail)
 
 
-def _orphan_open(root: pathlib.Path) -> bool:
-    """Returns whether the orphan late-write item is still open in a tree.
-
-    Once it is closed, its row's corpus and the closing test fail in that tree until the closing
-    spec removes them, whatever else changes; so the filing scenario expects exactly those then.
-
-    Args:
-      root: A tree.
-
-    Returns:
-      Whether its bullet is still under ``### Open``.
-
-    Raises:
-      None.
-    """
-    return ORPHAN_LEAD in (root / "docs" / "architecture.md").read_text(encoding="utf-8")
-
-
 def _timing_open(root: pathlib.Path) -> bool:
     """Returns whether the timing item is still open in a tree.
 
@@ -500,10 +411,9 @@ def _timing_open(root: pathlib.Path) -> bool:
 def _closed_costs(root: pathlib.Path) -> set[str]:
     """Returns the tests already failing in a tree for being about a live item it has closed.
 
-    The union, over every item already closed in the tree, of what closing it fails:
-    :data:`LIVE_CONTENT_TESTS` for the orphan item, and :data:`SPLIT_TEST` alone for the timing
-    item. Every scenario here expects these on top of its own, so a tree that has closed one item
-    still tells each scenario's own cost apart.
+    What closing the timing item fails, :data:`SPLIT_TEST` alone, once the tree has closed it.
+    Every scenario here expects it on top of its own, so a tree that has closed the item still
+    tells each scenario's own cost apart.
 
     Args:
       root: A tree.
@@ -514,29 +424,7 @@ def _closed_costs(root: pathlib.Path) -> set[str]:
     Raises:
       None.
     """
-    costs = set() if _orphan_open(root) else set(LIVE_CONTENT_TESTS)
-    return costs | (set() if _timing_open(root) else {SPLIT_TEST})
-
-
-def test_closing_the_orphan_item_costs_only_its_own_rows_tests(
-    tree_copy: pathlib.Path, tmp_path: pathlib.Path
-) -> None:
-    """FR-002: closing the orphan item fails exactly :data:`LIVE_CONTENT_TESTS`, by name.
-
-    Its job is the live orphan item: in a tree where that item is already closed there is nothing
-    to close, and the test fails saying so, which is one of the names the closure expects.
-    """
-    if not _orphan_open(tree_copy):
-        pytest.fail("the orphan item is closed in this tree: remove this test with it")
-    root = tmp_path / "closing"
-    shutil.copytree(tree_copy, root, symlinks=True)
-    closing_edit(root)
-    if os.environ.get(NESTED):
-        return
-    status, failed, tail = _run(root)
-    expected = set(LIVE_CONTENT_TESTS) | _closed_costs(tree_copy)
-    assert status == 1, tail
-    assert failed == expected, (sorted(failed ^ expected), tail)
+    return set() if _timing_open(root) else {SPLIT_TEST}
 
 
 def test_splitting_the_timing_item_keeps_the_row_open(

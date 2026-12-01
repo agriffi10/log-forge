@@ -140,11 +140,13 @@ def _await_swaps(op: object, swaps: object) -> object:
     return real_await(op, swaps)  # type: ignore[arg-type]
 
 
-def _close_owed(op: object = None, *, bystander_wait: bool = True) -> object:
+def _close_owed(
+    op: object = None, *, bystander_wait: bool = True, only: frozenset[int] | None = None
+) -> object:
     child_main = os.getpid() != PARENT and threading.current_thread() is threading.main_thread()
     if child_main and not take_saw_live:
         take_saw_live.append(_lifecycle._state.live_worker() is not None)
-    result = real_close_owed(op, bystander_wait=bystander_wait)  # type: ignore[arg-type]
+    result = real_close_owed(op, bystander_wait=bystander_wait, only=only)  # type: ignore[arg-type]
     if child_main and not c_go.is_set():
         c_go.set()
         for thread in threading.enumerate():

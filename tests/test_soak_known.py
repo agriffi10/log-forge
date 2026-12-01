@@ -1,19 +1,15 @@
 """SPEC-099 FR-001 and FR-002: the known soak shapes, the reading of a red run, and their guards.
 
-The late-write predicate's corpus isolates one clause per row in its first five rows, which hold
-no put-back, so each clause's mutant reddens its own row and no other. Its last five each carry a
-``PutBack`` (SPEC-110) and are named by the mutant that reddens them; removing the row's refusal
-after a trailing put-back reddens two of them. ``test_no_known_row_explains_shape_a`` holds the
+The live late-write row and its predicate corpus left with §12's orphan late write, which SPEC-116
+closed; the machinery that reads a late-write row is held here against fixture rows.
+``test_no_known_row_explains_shape_a`` holds the
 live ``KNOWN`` to never reading a record of Shape A as known. The forced ``fenced`` record is a
 fixed copy of what the library records since SPEC-108, one close, and
 :func:`test_the_forced_fenced_choreography_records_the_fixed_record` re-records it from the live
 choreography so the copy cannot go stale unseen. The write-site roster holds the one fact about
-the library the late-write predicate rests on, and
-:func:`test_a_log_that_passed_its_owed_check_inside_the_take_is_recorded_before_it` forces the one
-fact about the soak's record it rests on: a ``Take`` is recorded after the library's take, so a
-log that passed its owed check inside the take is recorded before it. Three forced runs make the
-library put a taken sink back, one for each consequence §12 recorded before SPEC-110 closed it,
-and hold the soak's record of each to what the rules now make of it. This file sits outside the
+the library a late-write row rests on. Forced runs make the library put a taken sink back, for
+the consequences §12 recorded before SPEC-110 closed it, and hold the soak's record of each to
+what the rules now make of it. This file sits outside the
 soak's import closure, so editing it does not trigger the nightly workflow's pull-request run.
 """
 
@@ -90,30 +86,11 @@ LATE = Closes(2, (1,), (1,))
 """Two writes, one close entered and returned at count 1: one late write."""
 
 ORPHAN_LATE: list[SinkEvent] = [Note(T1), LOG_ARM, Write(T1), Note(T2), OWED, _close(1), Write(T2)]
-"""§12's orphan late write: thread 2's log passed its owed check before the last take."""
+"""A late write on thread 2, whose log passed its owed check before the last take (a fixture)."""
 
 LATE_LOG = "late-log"
 """The thread of the second log in the forced runs below: the late-write one and the put-backs'."""
 
-SECOND_CONSEQUENCE: list[SinkEvent] = [
-    Note("MainThread"),
-    LOG_ARM,
-    Write("MainThread"),
-    Take(by="_close_owed", entry=1),
-    _close(1),
-    Note(LATE_LOG),
-    LOG_ARM,
-    Write(LATE_LOG),
-    Take(by="_close_owed", entry=2),
-    PutBack(entry=2, by="_put_back_ordered"),
-]
-"""SPEC-110 FR-003's second consequence: a second log arms and writes, then the last take is undone.
-
-Written with the forced run's thread names and labels, so that
-:func:`test_a_forced_put_back_of_the_last_take_is_not_the_orphan_late_write` holds this fixed
-record to what the library records. The library still owes the sink a close here, so the late
-write is not the orphan item's.
-"""
 
 THIRD_FORCED: list[SinkEvent] = [
     Note("MainThread"),
@@ -161,143 +138,9 @@ FIXTURE: tuple[Known, ...] = (FIXTURE_ROW,)
 The live ``KNOWN`` changes in every clearing pull request and when a spec closes an item, and a
 clearing branch cannot touch ``tests/``, so a test judging the machinery against the live table
 would block the very filing the queue waits for. Only the tests whose job is the live content
-read it: the live row's predicate corpus, ``test_no_known_row_explains_shape_a``, the ceilings and
+read it: the live overrun row's test, ``test_no_known_row_explains_shape_a``, the ceilings and
 filings over the live files, and the open-item check in ``tests/test_model_soak_workflow.py``.
 """
-
-LIVE_LATE_WRITE = "orphan-write-after-close"
-"""The live row whose predicate :func:`test_the_late_write_predicate` holds to its corpus."""
-
-
-def _live_row(name: str) -> Known:
-    """Returns the live ``KNOWN`` row by name, failing the test, not the module, when it is gone.
-
-    Looked up at test time rather than imported by name, so the spec that closes the row's item
-    and removes it fails this row's corpus alone, which that spec removes with it.
-
-    Args:
-      name: The row's name.
-
-    Returns:
-      The row.
-
-    Raises:
-      None.
-    """
-    rows = {row.name: row for row in soak_known.KNOWN}
-    if name not in rows:
-        pytest.fail(f"the live row {name!r} is gone: remove its corpus with it")
-    return rows[name]
-
-
-@pytest.mark.parametrize(
-    ("events", "closes", "matches"),
-    [
-        (ORPHAN_LATE, LATE, True),
-        ([Note(WORKER), Write(WORKER), OWED, _close(1), Write(WORKER)], LATE, False),
-        ([Note(T1), LOG_ARM, Write(T1), OWED, _close(1), Note(T2), Write(T2)], LATE, False),
-        (
-            [Note(T1), LOG_ARM, Write(T1), Note(T2), OWED, _close(1), LOG_ARM, Write(T2)],
-            LATE,
-            False,
-        ),
-        (
-            [
-                Note(T1),
-                LOG_ARM,
-                Write(T1),
-                Note(WORKER),
-                Note(T2),
-                OWED,
-                _close(1),
-                Write(WORKER),
-                Write(T2),
-            ],
-            Closes(3, (1,), (1,)),
-            False,
-        ),
-        (SECOND_CONSEQUENCE, LATE, False),
-        (
-            [
-                Note(T1),
-                LOG_ARM,
-                Write(T1),
-                Note(T2),
-                Take(entry=1),
-                Take(entry=2),
-                PutBack(entry=1),
-                _close(1),
-                Write(T2),
-            ],
-            LATE,
-            False,
-        ),
-        (
-            [
-                Note(T1),
-                LOG_ARM,
-                Write(T1),
-                Note(T2),
-                Take(entry=1),
-                _close(1),
-                Take(entry=2),
-                PutBack(entry=2),
-                Write(T2),
-            ],
-            LATE,
-            False,
-        ),
-        (
-            [
-                Note(T1),
-                LOG_ARM,
-                Write(T1),
-                Note(T2),
-                Take(entry=1),
-                PutBack(entry=1),
-                Take(entry=2),
-                _close(1),
-                Write(T2),
-            ],
-            LATE,
-            True,
-        ),
-        ([Write(T1), Take(entry=1), PutBack(entry=1), _close(1), Write(T2)], LATE, False),
-    ],
-    ids=[
-        "orphan-late-write",
-        "on-the-worker-thread",
-        "note-after-the-last-take",
-        "arm-after-it",
-        "two-late-writes-the-earlier-on-the-worker-thread",
-        "a-second-log-arms-and-the-last-take-is-put-back",
-        "a-put-back-follows-the-last-take-that-stood",
-        "the-last-take-is-put-back-with-no-arm-after-the-one-that-stood",
-        "the-late-writer-passed-its-check-before-the-take-that-stood",
-        "no-take-stands",
-    ],
-)
-def test_the_late_write_predicate(events: list[SinkEvent], closes: Closes, matches: bool) -> None:
-    """FR-002: each no-match row of the first five fails exactly one of the predicate's clauses.
-
-    A late write on ``log-foundry-worker`` is never the orphan path's (invariant 6), even with a
-    ``Note`` of that thread before the take; a log whose ``Note`` follows the last take entered
-    after it; and anything arming the sink after the last take makes the write owed, not orphan.
-    With two late writes every one is read, not the last alone: an earlier one on the worker
-    thread makes the sink's late writes not the orphan item's.
-
-    The last five carry a ``PutBack`` (SPEC-110 FR-003), and the row reads the last take no
-    put-back undid. A second log that arms and writes before the last take is put back is not
-    explained, which the row's body before SPEC-110 got wrong; a put-back after the take that
-    stood refuses, both when a later take stood with it and when the last take was the one put
-    back with no arm after, and the refusal removed reddens both; a late writer whose ``Note``
-    precedes the take that stood still matches, which a refusal widened to any put-back would
-    deny; and a record in which every take was undone answers ``False`` rather than raising.
-    """
-    row = _live_row(LIVE_LATE_WRITE)
-    assert row.predicate(events, closes) is matches
-    expected = [row] if matches else []
-    assert soak_verdict.explain_run([(events, closes)], (row,)) == expected
 
 
 _WORKER_LATE: list[SinkEvent] = [Write(WORKER), OWED, _close(1), Write(WORKER)]
@@ -405,8 +248,8 @@ def duplicate_names(rows: Sequence[Known]) -> list[str]:
     looks the ceiling up by name, the report keys its count and its row by name, and a known
     item records the names in ``soak_known``. A clearing file could otherwise plant a row of any
     kind under a measured row's name and ahead of it, and that row would read the measured row's
-    ceiling: an overrun row named ``orphan-write-after-close`` would carry the overrun under a
-    ceiling of 800. Held here, outside the clearing files, so a clearing pull request cannot
+    ceiling: an overrun row planted ahead of a measured sink row under its name would carry the
+    overrun under that row's ceiling. Held here, outside the clearing files, so a clearing pull request cannot
     widen it.
 
     Args:
@@ -527,6 +370,27 @@ def test_the_overrun_row_count_check_can_actually_fail(rows: tuple[Known, ...], 
         assert "only one may read the overrun" in found[0], found
     else:
         assert found == [], found
+
+
+def _live_row(name: str) -> Known:
+    """Returns the live ``KNOWN`` row by name, failing the test, not the module, when it is gone.
+
+    Looked up at test time rather than imported by name, so the spec that closes the row's item
+    and removes it fails this row's corpus alone, which that spec removes with it.
+
+    Args:
+      name: The row's name.
+
+    Returns:
+      The row.
+
+    Raises:
+      None.
+    """
+    rows = {row.name: row for row in soak_known.KNOWN}
+    if name not in rows:
+        pytest.fail(f"the live row {name!r} is gone: remove its corpus with it")
+    return rows[name]
 
 
 LIVE_OVERRUN = "starved-instant-call"
@@ -958,141 +822,7 @@ def test_the_forced_fenced_choreography_records_the_fixed_record(
 
 
 STEP_WAIT = 10.0
-"""Seconds the forced late-write test's own thread waits for each step to arrive, or to leave."""
-
-PARK_WAIT = 6 * STEP_WAIT
-"""Seconds a parked thread of that test waits to be released: far longer than a step's wait.
-
-The two bounds must differ. The test's thread waits for log B's owed check while the stop is
-parked, and that wait starts after the park did. With one bound for both, a log B that cannot pass
-its check while the stop holds the lock outlasts the park: the stop goes on, B passes its check
-behind it just inside the step's wait, and the test fails later naming the park, which is not the
-step that never happened. With the park the longer, the step's own wait lapses first and names it.
-"""
-
-
-class _ReturnSignalled(Recorder):
-    """The model's recorder, setting an event once a close of it has returned."""
-
-    def __init__(self) -> None:
-        super().__init__(0.0)
-        self.close_returned = threading.Event()
-
-    def close(self) -> None:
-        super().close()
-        self.close_returned.set()
-
-
-@pytest.mark.usefixtures("no_close_left_in_flight")
-def test_a_log_that_passed_its_owed_check_inside_the_take_is_recorded_before_it(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A log whose owed check passes inside the stop's take is recorded before that take.
-
-    The library's take pops the sink from the owed record in its first statement, and the orphan
-    path reads that record under no lock. Here the stop is parked inside the library's take, ahead
-    of that pop, under the soak's wrapper; log B then passes its owed check, finds the sink still
-    owed, arms nothing, and is parked ahead of its delivery; the stop is released, pops, closes
-    and returns; and B writes after the close. That is §12's orphan late write, forced, and the
-    soak's own record of it must say so: B's ``Note`` before the ``Take``, the late write found,
-    and the live ``orphan-write-after-close`` row explaining it. A soak that records the ``Take``
-    before calling the library's take records B's ``Note`` after it, and the row, rightly,
-    explains nothing. Events and joins only, each bounded and named, the two parks bounded by
-    :data:`PARK_WAIT` so that a step that never happens is the one named, with the model's own
-    recorder feeding the record as it does in a soak item. This test reads the library's open
-    behaviour, so the spec that closes the row's item removes it with the row.
-    """
-    row = _live_row(LIVE_LATE_WRITE)
-    sink = _ReturnSignalled()
-    at_take, take_go = threading.Event(), threading.Event()
-    b_checked, b_go = threading.Event(), threading.Event()
-    never: list[str] = []
-    true_take = _lifecycle._CloseRegistry.take
-    true_note = log_foundry.api._note_orphan_emit
-
-    def parked_take(registry: Any, target: Any, rule: Any) -> Any:
-        if target is sink and not at_take.is_set():
-            at_take.set()
-            if not take_go.wait(PARK_WAIT):
-                never.append("the stop was never released into the library's take")
-        return true_take(registry, target, rule)
-
-    def parked_note(target: Any) -> None:
-        true_note(target)
-        if target is sink and threading.current_thread().name == LATE_LOG:
-            b_checked.set()
-            if not b_go.wait(PARK_WAIT):
-                never.append("log B was never released into its delivery")
-
-    monkeypatch.setattr(_lifecycle._CloseRegistry, "take", parked_take)
-    monkeypatch.setattr(log_foundry.api, "_note_orphan_emit", parked_note)
-    soak = _SoakRecord()
-    _install(monkeypatch, soak)
-    soak.register(sink)
-    log_foundry.configure(service="soak-known", sink=sink)
-    log_foundry.info("a")
-    stop = threading.Thread(
-        target=log_foundry.shutdown, kwargs={"timeout": 5.0}, name="stop", daemon=True
-    )
-    log_b = threading.Thread(target=log_foundry.info, args=("b",), name=LATE_LOG, daemon=True)
-    started: list[threading.Thread] = []
-    try:
-        stop.start()
-        started.append(stop)
-        assert at_take.wait(STEP_WAIT), "the stop never reached its take of the sink"
-        log_b.start()
-        started.append(log_b)
-        assert b_checked.wait(STEP_WAIT), (
-            "log B never passed its owed check while the stop was held inside its take"
-        )
-        assert _lifecycle._state._closes.owes(sink), (
-            "the premise: the stop is held ahead of its pop, so B's check found the sink owed"
-        )
-        take_go.set()
-        assert sink.close_returned.wait(STEP_WAIT), (
-            "the sink's close never returned once the stop was released into its take"
-        )
-        stop.join(STEP_WAIT)
-        assert not stop.is_alive(), "the stop never returned once released into its take"
-        assert sink.record.closes().at_return == (1,), (
-            f"the premise: one close returned, at one write, before B wrote: {sink.record.closes()}"
-        )
-        b_go.set()
-        log_b.join(STEP_WAIT)
-        assert not log_b.is_alive(), "log B never returned once released into its delivery"
-    finally:
-        take_go.set()
-        b_go.set()
-        for thread in started:
-            thread.join(STEP_WAIT)
-    assert not never, never
-
-    events, closes = soak.events_of(sink), sink.record.closes()
-    shown = _projection(events)
-    assert ("Note", LATE_LOG) in shown and ("take", "_close_owed") in shown, (
-        f"the record misses log B's note or the stop's take: {shown}"
-    )
-    note_b, take = shown.index(("Note", LATE_LOG)), shown.index(("take", "_close_owed"))
-    assert note_b < take, (
-        f"log B passed its owed check before the take and is recorded after it: {shown}"
-    )
-    assert shown == [
-        ("Note", "MainThread"),
-        ("arm", True, "_note_orphan_emit"),
-        ("Write", "MainThread"),
-        ("Note", LATE_LOG),
-        ("take", "_close_owed"),
-        ("close", 1),
-        ("Write", LATE_LOG),
-    ], shown
-    signatures = soak_verdict.signatures_of(events, closes)
-    assert signatures == ["CloseBroken:late-write@1"], signatures
-    assert row.predicate(events, closes) is True, shown
-    explained = soak_verdict.explain(signatures, events, closes, (row,))
-    assert [known.name for known in explained] == [LIVE_LATE_WRITE], (
-        f"the forced orphan late write is explained by {[known.name for known in explained]}: "
-        f"{shown}"
-    )
+"""Seconds a forced run's own thread waits for each step to arrive, or to leave."""
 
 
 SHUTDOWN_WAIT = 5.0
@@ -1219,50 +949,6 @@ def test_a_forced_put_back_before_a_second_log_reads_as_its_takes_undoing(
     assert soak_verdict.signatures_of(events, closes) == [], shown
     text = _sink_record(0, [], events, closes)
     assert "put-back(_put_back_ordered)" in text, text
-    assert fired == [1], fired
-    log_foundry.shutdown(timeout=SHUTDOWN_WAIT)
-
-
-@pytest.mark.usefixtures("no_close_left_in_flight")
-def test_a_forced_put_back_of_the_last_take_is_not_the_orphan_late_write(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """SPEC-110 FR-003, FR-004: the second consequence, forced, stays red and is never known.
-
-    One log, a ``shutdown()`` closing at 1, a second log on :data:`LATE_LOG` that arms and
-    writes, and a ``shutdown()`` interrupted between its take and its close, so the library puts
-    the sink back and still owes it a close. The record carries ``late-write@1``; the live
-    ``orphan-write-after-close`` row, whose item says its sink is owed nothing, answers ``False``,
-    and the live ``KNOWN`` explains nothing, over this record and over the fixed
-    :data:`SECOND_CONSEQUENCE` it is held to. ``owes`` and the signature hold only before the
-    cleanup ``shutdown()``, which closes the sink. This reads the live row, so the spec that
-    closes the row's item removes it with the row.
-    """
-    row = _live_row(LIVE_LATE_WRITE)
-    sink = Recorder(0.0)
-    soak = _SoakRecord()
-    _install(monkeypatch, soak)
-    soak.register(sink)
-    log_foundry.configure(service="soak-known", sink=sink)
-    log_foundry.info("a")
-    log_foundry.shutdown(timeout=SHUTDOWN_WAIT)
-    _log_on_late_thread("c")
-    fired = _interrupt_next_inline_choice(monkeypatch)
-    with pytest.raises(KeyboardInterrupt):
-        log_foundry.shutdown(timeout=SHUTDOWN_WAIT)
-
-    events, closes = soak.events_of(sink), sink.record.closes()
-    with _lifecycle._state._lock:
-        owed = _lifecycle._state._closes.owes(sink)
-    shown = _projection(events)
-    assert shown == _projection(SECOND_CONSEQUENCE), shown
-    assert owed, "the premise: the library still owes the sink a close after the put-back"
-    assert soak_verdict.signatures_of(events, closes) == ["CloseBroken:late-write@1"], shown
-    assert row.predicate(events, closes) is False, (
-        f"the live row explains a sink the library still owes a close: {shown}"
-    )
-    assert soak_verdict.explain_run([(events, closes)], soak_known.KNOWN) == [], shown
-    assert soak_verdict.explain_run([(SECOND_CONSEQUENCE, LATE)], soak_known.KNOWN) == []
     assert fired == [1], fired
     log_foundry.shutdown(timeout=SHUTDOWN_WAIT)
 

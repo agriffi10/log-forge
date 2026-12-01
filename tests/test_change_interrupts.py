@@ -46,7 +46,9 @@ and by the exit every sink that was given events has been closed, none twice.
   displaced as taken (``took``) and takes it off the owed record in the arguments of the
   ``release`` that starts its closer; an interrupt between the two loses that close. The code is
   ``c9068a46``'s, unchanged; that run never reaches it because its stop ran inline first. The span
-  is derived from the AST, and the row must fail that check alone.
+  is derived from the AST, and the row must fail that check alone. Since SPEC-116 the take sits
+  before the marks' second read in a ``try`` whose handler puts back a sink not yet handed off,
+  so of that span only the lines from the ``took`` to the ``release`` still lose the close.
 - **An interrupt on the statements that release ``_sink_lock`` or clear ``_sink_holder``.** Each is
   in a ``finally`` of its own, outside the end section, so nothing else leaves either; an
   interrupt on the statement itself is what no statement order closes. The row's line must be in
@@ -213,14 +215,25 @@ def _took_then_release_lines() -> set[int]:
     """The lines from a ``took`` to the ``release`` that starts the taken sink's closer.
 
     Derived from ``_swap_sink``'s source: every ``release(...)`` call whose ``closing`` argument
-    takes from the owed record, with the nearest statement before it in the same block that
-    calls ``took``.
+    takes from the owed record, or names the result of such a take (SPEC-116 moved the fenced
+    branch's take ahead of its second read of the marks), with the nearest statement before it in
+    the same block that calls ``took``.
 
     Returns:
       Absolute line numbers in ``_lifecycle.py``.
     """
     tree, first = _tree(_lifecycle._swap_sink)
     spans: set[int] = set()
+    taken_names = {
+        target.id
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Assign)
+        and isinstance(node.value, ast.Call)
+        and isinstance(node.value.func, ast.Attribute)
+        and node.value.func.attr == "take"
+        for target in node.targets
+        if isinstance(target, ast.Name)
+    }
 
     def calls(node: ast.AST, attr: str) -> bool:
         return any(
@@ -244,7 +257,14 @@ def _took_then_release_lines() -> set[int]:
                     if isinstance(n, ast.Call)
                     and isinstance(n.func, ast.Name)
                     and n.func.id == "release"
-                    and any(k.arg == "closing" and calls(k.value, "take") for k in n.keywords)
+                    and any(
+                        k.arg == "closing"
+                        and (
+                            calls(k.value, "take")
+                            or (isinstance(k.value, ast.Name) and k.value.id in taken_names)
+                        )
+                        for k in n.keywords
+                    )
                 ]
                 if not releases:
                     continue

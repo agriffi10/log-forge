@@ -402,9 +402,17 @@ def test_the_fork_opt_out_lists_both_pinning_records() -> None:
     the after-holder record to the registry's, since each can hold a sink strongly. ``_fork._skipped_names`` reads the
     opt-out off the holder of the attribute. The behavioural half — a child of ``configure(A)``,
     ``info()``, ``configure(B)`` runs no hook on A — is
-    ``test_lifecycle_races.test_a_forked_child_does_not_hook_a_superseded_sink``.
+    ``test_lifecycle_races.test_a_forked_child_does_not_hook_a_superseded_sink``. SPEC-116 adds
+    the marks and the waiter table, since a mark holds its sink strongly and a child keeps only
+    the forking thread's.
     """
-    assert _lifecycle.Runtime._FORK_SKIP == ("_owned", "_signals", "_signal_events")
+    assert _lifecycle.Runtime._FORK_SKIP == (
+        "_owned",
+        "_signals",
+        "_signal_events",
+        "_inside",
+        "_mark_waiters",
+    )
     assert _lifecycle._CloseRegistry._FORK_SKIP == ("owed", "_written", "_after")
 
 

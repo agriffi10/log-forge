@@ -50,8 +50,9 @@ else, such as a sink change, re-armed the sink after the first take, a log finds
 owed, takes the fast path, arms nothing and writes. So the soak records a `Note` at the orphan
 path's entry, before its owed check, and `owed_between` excuses a `Note` on a thread followed by a
 `Write` on that same thread between the two takes. **Not any write:** a write whose log passed its
-owed check before the first take is the race of §12's orphan-log item, and excusing it would read
-Shape A, a sink change arming a sink a `shutdown()` had already taken and closed, as owed. Nothing
+owed check before the first take was the race of §12's orphan-log item, which SPEC-116 closed, and
+excusing it would read Shape A, a sink change arming a sink a `shutdown()` had already taken and
+closed, as owed. Nothing
 else between the takes owes the second close. Every arm and take also records the library function
 that made it, read from the caller's frame, so a red night is filed from a record that says who
 armed and who took.
@@ -107,13 +108,14 @@ failed 6 to 9 of the 48 default soak items and this one 28 to 30 (SPEC-086 *Evid
 is paired with the earliest take not yet discharged. In the library a sink's next take waits for its
 close: every take site asks `held` under `_state._lock`, and a taken entry stays in flight until its
 close's release discharges it, after the close has entered. So two takes are pending at once only
-where a take's entry is discharged with no close, by one of three routes: a put-back, which the
-soak now undoes; a release `releasable` refuses, a forked child's; and a detached release whose
-closer thread never starts. An entry never discharged keeps `held` true for good, so it cannot
-precede a second take. The concurrent half makes neither of the last two, so in every record the
-soak makes the earliest and latest pending take are one take and the choice decides no verdict;
-earliest is kept, and latest-take pairing stays rejected. A close with no take left is `untaken`,
-a wiring failure, and is never judged against a wider window.
+where a take's entry is discharged with no close, by one of three routes: a put-back, which the soak
+now undoes, and which since SPEC-116 the concurrent half makes too, wherever a take's second read of
+the marks finds a log outside a span inside the sink it withdrew; a release `releasable` refuses, a
+forked child's; and a detached release whose closer thread never starts. An entry never discharged
+keeps `held` true for good, so it cannot precede a second take. The concurrent half makes neither of
+the last two, so in every record the soak makes the earliest and latest pending take are one take
+and the choice decides no verdict; earliest is kept, and latest-take pairing stays rejected. A close
+with no take left is `untaken`, a wiring failure, and is never judged against a wider window.
 
 **Why a bad switch stops the session.** Under the default `-n 12`, an import error in the model
 file fails that file alone while every other file runs. A mistyped soak would read as a few errors
@@ -138,6 +140,13 @@ time, a re-run or a later green night, or lets a dispatch's or a pull request's 
 falls back on a value it cannot parse.
 
 ## History
+
+### 2026-12-01
+
+- **Corrected** by SPEC-116, on Andrew's ruling Q4 of 2026-11-30 and his ruling of 2026-12-01: §12's
+  orphan late write is closed, so the `orphan-write-after-close` row, its predicate and ceiling and
+  the model's two orphan pins are retired, and a mark's put-back is one the concurrent half now
+  makes, which the soak already reads as its take's undoing.
 
 ### 2026-11-29
 

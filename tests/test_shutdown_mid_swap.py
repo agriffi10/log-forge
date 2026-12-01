@@ -1298,6 +1298,10 @@ def test_a_no_worker_swap_does_not_arm_a_sink_a_concurrent_shutdown_closed_since
     something owed, reaches its no-worker arm. At ``c9068a46`` that arm made S owed again and the
     last ``shutdown()`` closed it a second time at write count 1. The change was published before
     its write, so the first ``shutdown()``'s take marked it withheld and the arm is skipped.
+
+    A is closed once, after the parked log's late write, where it used to be closed at 1 and again
+    at 2: since SPEC-116 that log marks A before its owed check, so the first ``shutdown()``
+    passes A over and leaves it owed, which is still the one other sink owed when the swap decides.
     """
     a, s = Sink("A"), Sink("S")
     log_foundry.configure(service="fr001", sink=a)
@@ -1318,7 +1322,7 @@ def test_a_no_worker_swap_does_not_arm_a_sink_a_concurrent_shutdown_closed_since
     _finish(changer)
     log_foundry.shutdown(timeout=2.0)
     assert s.at_close == [(1, "MainThread")], f"S was closed again with nothing written: {s}"
-    assert [count for count, _ in a.at_close] == [1, 2], f"A's closes are p11's: {a}"
+    assert [count for count, _ in a.at_close] == [2], f"A is closed once, after its write: {a}"
 
 
 def test_a_nested_change_on_the_changing_thread_leaves_the_outer_change_its_operation(
@@ -1766,8 +1770,8 @@ class _Choreo:
     def hold_after_first_take(self, thread: str = "stop-A") -> None:
         real = _lifecycle._close_owed
 
-        def close_owed(op: Any = None, *, bystander_wait: bool = True) -> Any:
-            result = real(op, bystander_wait=bystander_wait)
+        def close_owed(op: Any = None, *, bystander_wait: bool = True, only: Any = None) -> Any:
+            result = real(op, bystander_wait=bystander_wait, only=only)
             if threading.current_thread().name == thread and not self.first_take_saw:
                 self.first_take_saw.append(_lifecycle._state.worker_exists())
                 self.park("first-take")
@@ -2085,10 +2089,14 @@ def test_a_withheld_no_worker_change_that_cedes_arms_the_holder(
 
     ``configure(sink=W)``, a log with no span resolves W and is held; ``configure(sink=K)`` returns
     at once and the held log arms and writes W. A no-worker stop A is held at its entry; the change
-    C to W publishes and is held before its config write; A's first take closes W and marks C. A log
-    with no span arms and writes K; A returns; C, released with no worker, finds K owed and kept by
-    W's graph, so K is in ``joining``. ``6430b618`` cedes K and arms nothing, leaving K written
-    after its last close and owed by nothing; SPEC-108 arms W because its section cedes.
+    C to W publishes and is held before its config write; A's first take closes W and marks C. A
+    returns; a log with no span arms and writes K; C, released with no worker, finds K owed and
+    kept by W's graph, so K is in ``joining``. ``6430b618`` cedes K and arms nothing, leaving K
+    written after its last close and owed by nothing; SPEC-108 arms W because its section cedes.
+
+    The log to K came while A was still running until SPEC-116: A now closes a sink an orphan log
+    first reached during its closes (FR-005), so that log comes after A returns, which leaves K owed
+    when C decides, the state this test is about.
     """
     choreo = _Choreo(monkeypatch)
     k = _Watched("K")
@@ -2111,9 +2119,9 @@ def test_a_withheld_no_worker_change_that_cedes_arms_the_holder(
         choreo.arrive("published", "change-C never published its change")
         choreo.go("stop-entry")
         choreo.arrive("first-take", "stop-A never finished its first take")
-        log_foundry.info("k")
         choreo.go("first-take")
         _finish(stop_a)
+        log_foundry.info("k")
         no_worker = _lifecycle._state.worker_exists() is None
         choreo.go("published")
         _finish(change_c)
@@ -2161,12 +2169,12 @@ def test_a_withheld_change_whose_take_saw_the_worker_retired_arms_when_it_cedes(
     stale_gate = _ParkStaleOrphan(monkeypatch, k, thread="stale-L")
     real_close_owed = _lifecycle._close_owed
 
-    def close_owed(op: Any = None, *, bystander_wait: bool = True) -> Any:
+    def close_owed(op: Any = None, *, bystander_wait: bool = True, only: Any = None) -> Any:
         if threading.current_thread().name == "stop-B":
             worker = _lifecycle._state.worker_exists()
             if worker is not None:
                 worker._thread.join(GATE_WAIT)
-        return real_close_owed(op, bystander_wait=bystander_wait)
+        return real_close_owed(op, bystander_wait=bystander_wait, only=only)
 
     try:
         log_foundry.configure(service="spec108", sink=k)

@@ -47,7 +47,7 @@ from model_oracles import (
     check_wait,
     served,
 )
-from model_pins import PINS, Cell, PinnedVerdict, cell_id, judge, scheduled, settle
+from model_pins import Cell, PinnedVerdict, cell_id, judge, scheduled, settle
 from model_sinks import (
     FINAL_SHUTDOWN_TIMEOUT,
     ORPHAN,
@@ -362,7 +362,7 @@ def _waiter_body(run: ChildRun, cell: Cell) -> None:
 
 
 def _orphan_write_after_close(run: ChildRun, *, park: bool) -> None:
-    """The reproduction of ``orphan-write-after-close``, or its unparked control.
+    """The reproduction of §12's orphan late write (closed by SPEC-116), or its control.
 
     Installs a recorder and logs once outside a span. Then ``api._note_orphan_emit``, the name
     ``api.py`` imports and calls, is replaced in this child by a wrapper that calls the real
@@ -402,7 +402,10 @@ def _orphan_write_after_close(run: ChildRun, *, park: bool) -> None:
     racer.join()
     _lifecycle._shutdown_worker()
     run.check(check_released, sink.closes())
-    run.note(f"closes: {sink.closes()}")
+    closes = sink.closes()
+    run.note(f"closes: {closes}")
+    if park and (closes.writes != 2 or closes.at_entry != (2,)):
+        run.find("Reproduced:closes", f"wanted two writes and one close at 2, got {closes}")
 
 
 def run_cell(cell: Cell) -> Outcome:
@@ -483,23 +486,21 @@ def test_cell(cell: Cell, record_property: Callable[[str, object], None]) -> Non
     settle(cell, outcome.verdict, outcome.text)
 
 
-_REPRODUCED = next(pin for pin in PINS if pin.name == "orphan-write-after-close")
-
-
-@pytest.mark.xfail(strict=True, raises=PinnedVerdict, reason="pinned by orphan-write-after-close")
 def test_an_orphan_log_parked_after_its_owed_check_writes_after_the_close(
     record_property: Callable[[str, object], None],
 ) -> None:
-    """FR-004's reproduction: an expected failure only at ``CloseBroken:unreleased@1``.
+    """The reproduction of §12's late write, now closed (SPEC-116 FR-002): it passes unpinned.
 
-    An orphan log that has passed its owed check when a ``shutdown()`` takes its sink writes
-    after the close, and the sink is owed nothing. Two threads are needed, so no cell has it.
+    An orphan log that has passed its owed check when a ``shutdown()`` takes its sink used to
+    write after the close, leaving the sink owed nothing (``CloseBroken:unreleased@1``). The log
+    marks the sink before that check, so the take puts it back: the sink is written twice and
+    closed once, after the second write. Two threads are needed, so no cell has it.
     """
     outcome = run_body(functools.partial(_orphan_write_after_close, park=True))
     record_property("model_verdict", " ".join(sorted(outcome.verdict)) or "pass")
     record_property("model_file", outcome.file or "none")
     _assert_this_tree(outcome)
-    judge(_REPRODUCED, outcome.verdict, outcome.text)
+    judge(None, outcome.verdict, outcome.text)
 
 
 def test_the_same_orphan_log_unparked_is_closed_after_its_write(

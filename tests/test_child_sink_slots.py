@@ -60,6 +60,10 @@ _NOT_CHILD_SINK_SLOTS: dict[tuple[str, str], dict[str, str]] = {
         "installing": "the sink a published sink change installs, held only until that change "
         "ends (SPEC-097 FR-001); never a wrapper's child, and a child drops every operation "
         "with the token sets in `_clear_after_fork`",
+        "took": "the sinks a stop's takes handed to a closer (SPEC-116 FR-005), held only for that "
+        "stop; never a wrapper's child, dropped with the operation",
+        "reached": "the sinks an orphan log reached during a stop (SPEC-116 FR-005), held only for "
+        "that stop; never a wrapper's child, dropped with the operation",
     },
     ("_lifecycle", "_Keep"): {
         "remaining": "a decision's record of sinks, alive only for that decision's closes "
@@ -71,6 +75,11 @@ _NOT_CHILD_SINK_SLOTS: dict[tuple[str, str], dict[str, str]] = {
         "ref": "one entry of the after-holder record (SPEC-101): a member the library closes "
         "after a caller's wrapper, held weakly where its type allows; the record is in "
         "_CloseRegistry._FORK_SKIP and a child clears it in `_clear_after_fork`",
+    },
+    ("_lifecycle", "_Mark"): {
+        "sink": "the sink a call on a caller's thread is inside (SPEC-116 FR-001), held only "
+        "while that call runs; never a wrapper's child, and `Runtime._inside` is in "
+        "Runtime._FORK_SKIP, a child keeping only the forking thread's marks",
     },
     ("config", "Config"): {
         "sink_factory": "a callable that builds a sink, never a sink; its built sink is recorded "

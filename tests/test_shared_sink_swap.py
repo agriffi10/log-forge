@@ -936,18 +936,23 @@ def test_a_member_beneath_the_workers_sink_is_not_closed_by_a_stale_wrapper(
 ) -> None:
     """FR-002: the first section's *remaining* holds the worker's current sink.
 
-    `S = MultiSink(X, Y)` is armed again by a straddle beside the worker's
-    `MultiSink(X, Z)`, and the drain thread is parked inside X through the latter. A swap to C
-    takes S as stale; S's forward of X is skipped because X lies beneath the worker's sink, which
-    that section leaves in the record. Leaving the worker's sink out of *remaining* closed X under
-    the drain thread.
+    `S = MultiSink(X, Y)` is armed again as a root beside the worker's `MultiSink(X, Z)`, and the
+    drain thread is parked inside X through the latter. A swap to C takes S as stale; S's forward
+    of X is skipped because X lies beneath the worker's sink, which that section leaves in the
+    record. Leaving the worker's sink out of *remaining* closed X under the drain thread.
+
+    S was armed again by a straddling log until SPEC-116: that log now marks S before its owed
+    check, so the first swap passes S over rather than taking it, and the straddle no longer
+    reaches this state. The arm below stands in for it, as the route a re-arm after a take takes.
     """
     x, y, z, c = Shared("X"), Shared("Y"), Shared("Z"), Shared("C")
     stale = MultiSink(x, y)
     log_foundry.configure(service="remaining-old", sink=stale)
     _write("spans")
-    _straddle(monkeypatch, stale, MultiSink(x, z))
+    log_foundry.configure(sink=MultiSink(x, z))
     assert y.closes == 1, "the first swap took the stale wrapper once"
+    with _lifecycle._state._lock:
+        _lifecycle._state._closes.arm(stale)
     x.park_emit = threading.Event()
     _span()
     assert x.parked.wait(GATE)

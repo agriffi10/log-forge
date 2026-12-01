@@ -29,6 +29,7 @@ import subprocess
 import sys
 import threading
 import time
+import types
 from types import SimpleNamespace
 from typing import TYPE_CHECKING
 
@@ -88,7 +89,18 @@ from model_oracles import (
     soak_from,
     take_of_each_close,
 )
-from model_pins import PINS, Cell, PinnedVerdict, cell_id, cells, judge, pin_of, scheduled, withheld
+from model_pins import (
+    PINS,
+    Cell,
+    Pin,
+    PinnedVerdict,
+    cell_id,
+    cells,
+    judge,
+    pin_of,
+    scheduled,
+    withheld,
+)
 from model_sinks import ChildRun, Forker, Reentrant, Waiter, factory, install_sink, run_body
 from test_model_cells import CellHooks, cell_body
 
@@ -1111,7 +1123,7 @@ def test_the_session_prints_the_worst_margin_line(workers: list[str]) -> None:
     settings cannot rename that run.
     """
     passing = "tests/test_model_cells.py::test_cell[reentrant-emit-orphan-info]"
-    pinned = "tests/test_model_cells.py::test_cell[reentrant-close-orphan-configure+info]"
+    pinned = "tests/test_model_cells.py::test_cell[forker-swap-emit-worker-fork]"
     gating = (
         "tests/test_invariants_model.py::test_the_sequential_driver_holds_the_state_table[seed0]"
     )
@@ -1141,7 +1153,7 @@ def test_the_session_prints_the_worst_margin_line(workers: list[str]) -> None:
     assert "2 passed, 1 xfailed" in result.stdout, result.stdout[-2000:]
     assert len(lines) == 1, result.stdout[-4000:]
     assert "reentrant-emit-orphan-info]" in lines[0]
-    assert "configure+info" not in lines[0]
+    assert "swap-emit-worker-fork" not in lines[0]
     assert len(gate) == 1, result.stdout[-4000:]
     assert "::test_the_sequential_driver_holds_the_state_table[seed0] (" in gate[0], gate
 
@@ -1179,16 +1191,12 @@ def test_the_table_and_the_pins_hold_these_counts() -> None:
     }
     assert by == {"reentrant": 504, "factory": 112, "forker": 9, "waiter": 12}
     assert len(table) == 637
-    assert [pin.name for pin in PINS] == [
-        "orphan-arm-in-close",
-        "fork-mid-swap",
-        "orphan-write-after-close",
-    ]
+    assert [pin.name for pin in PINS] == ["fork-mid-swap"]
     pinned = [cell for cell in table if pin_of(cell) is not None]
     held = [cell for cell in table if withheld(cell)]
-    assert len(pinned) == 3, "SPEC-097 resolved three pins' nine cells (was 12)"
+    assert len(pinned) == 1, "SPEC-116 resolved the two orphan-arm-in-close cells (was 3)"
     assert len(held) == 0, "and with `drain-flush` and `nested-shutdown` gone, nothing is withheld"
-    assert len(table) - len(pinned) - len(held) == 634, "every other cell runs unpinned"
+    assert len(table) - len(pinned) - len(held) == 636, "every other cell runs unpinned"
     assert len(scheduled()) == 637, "every cell is scheduled, a pinned one included"
 
 
@@ -1361,20 +1369,60 @@ def test_every_scheduled_pinned_cell_carries_the_strict_mark() -> None:
         assert "run" not in marks[0].kwargs, cell_id(cell)
 
 
-def test_every_reproduction_is_a_test_function_of_the_cells_file() -> None:
-    """FR-004: a pin held by a reproduction names a strict test function of the cells file."""
-    named = [pin for pin in PINS if pin.reproduction is not None]
-    assert named
-    for pin in named:
-        assert not pin.cells, pin.name
-        function = getattr(test_model_cells, str(pin.reproduction), None)
-        assert callable(function), pin.reproduction
-        assert str(pin.reproduction).startswith("test_")
+def _reproduction_findings(pins: tuple[Pin, ...], cells_file: object = None) -> list[str]:
+    """Each pin held by a reproduction that is not a strict test function of the cells file."""
+    module = test_model_cells if cells_file is None else cells_file
+    found: list[str] = []
+    for pin in pins:
+        if pin.reproduction is None:
+            continue
+        function = getattr(module, str(pin.reproduction), None)
         marks = [mark for mark in getattr(function, "pytestmark", []) if mark.name == "xfail"]
-        assert len(marks) == 1, pin.reproduction
-        assert marks[0].kwargs["strict"] is True
-        assert marks[0].kwargs["raises"] is PinnedVerdict
-        assert "run" not in marks[0].kwargs, pin.reproduction
+        if (
+            pin.cells
+            or not callable(function)
+            or not str(pin.reproduction).startswith("test_")
+            or len(marks) != 1
+            or marks[0].kwargs.get("strict") is not True
+            or marks[0].kwargs.get("raises") is not PinnedVerdict
+            or "run" in marks[0].kwargs
+        ):
+            found.append(pin.name)
+    return found
+
+
+def test_every_reproduction_is_a_test_function_of_the_cells_file() -> None:
+    """FR-004: a pin held by a reproduction names a strict test function of the cells file.
+
+    Since SPEC-116 closed the orphan late write no pin is held by a reproduction, so the check is
+    also run against two fixture pins: one naming the unpinned reproduction, which it must refuse,
+    and one naming a strict ``xfail`` function of a stand-in cells file, which it must accept. A
+    guard whose population is empty proves nothing by passing, and one that refuses everything
+    proves nothing by refusing.
+    """
+    assert _reproduction_findings(PINS) == []
+    fixture = Pin(
+        "fixture-reproduction",
+        (),
+        frozenset({"CloseBroken:unreleased@1"}),
+        "A fixture item",
+        reproduction="test_an_orphan_log_parked_after_its_owed_check_writes_after_the_close",
+    )
+    assert _reproduction_findings((fixture,)) == ["fixture-reproduction"]
+
+    @pytest.mark.xfail(strict=True, raises=PinnedVerdict, reason="pinned by fixture-accepted")
+    def test_a_pinned_reproduction() -> None:
+        """A stand-in reproduction, never run."""
+
+    stand_in = types.SimpleNamespace(test_a_pinned_reproduction=test_a_pinned_reproduction)
+    accepted = Pin(
+        "fixture-accepted",
+        (),
+        frozenset({"CloseBroken:unreleased@1"}),
+        "A fixture item",
+        reproduction="test_a_pinned_reproduction",
+    )
+    assert _reproduction_findings((accepted,), stand_in) == []
 
 
 def test_a_waiting_sink_holds_no_lock_of_its_own_while_it_waits() -> None:

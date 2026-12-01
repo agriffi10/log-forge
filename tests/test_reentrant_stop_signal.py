@@ -15,8 +15,11 @@ the test process in teardown. The child writes a marker just before the call tha
 reads back as that marker alone rather than as silence.
 
 The close counts follow invariant 5: a sink written to after its close is owed a second close. A
-setter that swaps the sink or shuts down during a log's hand closes the sink that log then writes
-to, so that sink is closed twice, once by the setter's call and once at the final ``shutdown()``.
+setter that swaps the sink or shuts down during an orphan log's hand used to close the sink that
+log then wrote to, so that sink was closed twice. Since SPEC-116 the setter runs inside the log's
+mark, so its call passes the sink over and leaves it owed (FR-003), and the final ``shutdown()``
+closes it once: the orphan rows read one close where they read two. On the worker path the
+setter's call was already made on the drain thread, which the closer leaves alone.
 
 Serves invariants 1, 3, 5 and 6.
 """
@@ -401,11 +404,11 @@ def _swapped_out_and_back(sink: _SwappedOut) -> None:
 _ROWS: dict[str, tuple[Callable[[], str], str]] = {
     "orphan-configure": (
         _orphan("configure"),
-        "b_named=True flushed=[] calls=1 a=1/2 b=1/1",
+        "b_named=True flushed=[] calls=1 a=1/1 b=1/1",
     ),
     "orphan-info": (_orphan("info"), "b_named=False flushed=[] calls=1 a=3/1 b=0/0"),
     "orphan-flush": (_orphan("flush"), "b_named=False flushed=[True] calls=1 a=2/1 b=0/0"),
-    "orphan-shutdown": (_orphan("shutdown"), "b_named=False flushed=[] calls=1 a=2/2 b=0/0"),
+    "orphan-shutdown": (_orphan("shutdown"), "b_named=False flushed=[] calls=1 a=2/1 b=0/0"),
     "orphan-trace": (_orphan("trace"), "b_named=False flushed=[] calls=1 a=4/1 b=0/0"),
     "worker-configure": (_worker("configure"), "b_named=True flushed=[] a=0/1 b=4/1"),
     "worker-info": (_worker("info"), "b_named=False flushed=[] a=5/1 b=0/0"),
@@ -428,7 +431,7 @@ _ROWS: dict[str, tuple[Callable[[], str], str]] = {
         "b_named=False flushed=[] reentrant=False a=1/2 b=0/0 p=1/1",
     ),
     "factory-orphan-info": (_factory("info"), "b_named=False a=3/1 b=0/0"),
-    "factory-orphan-configure": (_factory("configure"), "b_named=True a=1/2 b=1/1"),
+    "factory-orphan-configure": (_factory("configure"), "b_named=True a=1/1 b=1/1"),
     "sweep-flush": (_sweep("flush"), "a=3/1"),
     "sweep-trace": (_sweep("trace"), "a=5/1"),
     "retarget-configure": (_retarget("configure"), "b_named=True a_events=0 b_events=2"),
@@ -662,13 +665,18 @@ def test_a_flush_hands_a_sink_another_thread_is_still_handing() -> None:
 def test_a_built_sink_written_after_a_release_is_closed_again(scenario: str, nest: str) -> None:
     """Every factory-built sink ends closed after its last event, nested or not (invariant 5).
 
-    The wrapper is released during its first build — by the built sink's setter swapping the sink
-    or shutting down, or by a ``configure(sink=...)`` on another thread while the factory runs —
-    and the build's emit then writes to the built sink. Configured directly, the library owed the
+    A ``configure(sink=...)`` on another thread while the factory runs releases the wrapper, and
+    the build's emit then writes to the built sink. Configured directly, the library owed the
     wrapper and re-arms it; inside a ``MultiSink`` or ``FilteringSink`` it owes the outer wrapper
     instead, and the wrapper's own release count is what re-arms it. Either way the final
     ``shutdown()`` closes the built sink after that event. Nested, at ``624d817f`` and before the
     count, the event after the release was closed by nobody.
+
+    The built sink's own setter swapping the sink or shutting down released the wrapper too, and
+    the emit then wrote to a sink closed once already, so it was closed again. Since SPEC-116 the
+    setter runs inside the orphan call's mark on the configured sink, so its ``shutdown()`` or
+    sink change passes that sink over and leaves it owed (FR-003), and the final ``shutdown()``
+    closes it once, after the emit: the name keeps the case's history.
     """
     from log_foundry.sinks.filtering import FilteringSink
     from log_foundry.sinks.multi import MultiSink
@@ -727,7 +735,7 @@ def test_a_built_sink_written_after_a_release_is_closed_again(scenario: str, nes
         log_foundry.shutdown(timeout=GATE)
         return " ".join(timeline)
 
-    expected = "emit close" if scenario == "concurrent" else "close emit close"
+    expected = "emit close"
     child = run_in_child(work)
     assert child.output == expected, child.output
 
@@ -745,8 +753,10 @@ def test_a_late_hand_after_a_fresh_worker_leaves_the_sink_its_own_set_event() ->
     held.
 
     Since SPEC-112 FR-001, ``configure(sink=…)`` refuses a sink the library has closed or is
-    closing, so the hand-back this test made is refused, and it asserts the refusal. What it
-    pinned after the hand-back is no longer reachable through ``configure()``.
+    closing. Since SPEC-116, T1's log is inside S's mark while its setter is parked, so the
+    ``shutdown()`` waits for it within its closer grace and then, at its final take, leaves S owed
+    rather than closing it under the log (FR-004): S was never closed, so the hand-back is
+    accepted.
     """
 
     def work() -> str:
@@ -770,7 +780,7 @@ def test_a_late_hand_after_a_fresh_worker_leaves_the_sink_its_own_set_event() ->
         return f"{late} refused=False"
 
     child = run_in_child(work)
-    assert child.output == "own=True set=True refused=True", child.output
+    assert child.output == "own=True set=True refused=False", child.output
 
 
 def test_a_factory_wrapper_inside_a_multisink_closes_what_it_built_once() -> None:

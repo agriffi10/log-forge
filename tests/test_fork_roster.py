@@ -70,8 +70,16 @@ _EXPECTED_ROSTER = (
     ("_diag", "_FOLD_LOCK"),
 )
 
-_EMPTIED_IN_CHILD = {"_lifecycle._state._closes._in_flight": "_clear_after_fork"}
-"""Containers holding primitives that a child handler empties, so nothing needs to reach them."""
+_EMPTIED_IN_CHILD = {
+    "_lifecycle._state._closes._in_flight": "_clear_after_fork",
+    "_lifecycle._state._inside": "_clear_after_fork",
+    "_lifecycle._state._mark_waiters": "_clear_after_fork",
+}
+"""Containers a child handler empties, so nothing needs to reach them.
+
+``_inside`` is emptied but for the forking thread's own entry (SPEC-116 FR-001): that entry
+names a call the child's own ``finally`` clears, and holds sinks, not primitives.
+"""
 
 _SKIPPED_IN_CHILD = {
     "_lifecycle._state._signals": "_seed_signals_after_fork",
@@ -381,17 +389,19 @@ def _undeclared_signals() -> str:
         ),
         (
             "the-signal-table-not-opted-out",
-            lambda: _with_fork_skip(("_owned", "_signal_events")),
+            lambda: _with_fork_skip(("_owned", "_signal_events", "_inside", "_mark_waiters")),
             [(UNSKIPPED, "_lifecycle._state._signals")],
         ),
         (
             "the-event-set-not-opted-out",
-            lambda: _with_fork_skip(("_owned", "_signals")),
+            lambda: _with_fork_skip(("_owned", "_signals", "_inside", "_mark_waiters")),
             [(UNSKIPPED, "_lifecycle._state._signal_events")],
         ),
         (
             "both-opted-out",
-            lambda: _with_fork_skip(("_owned", "_signals", "_signal_events")),
+            lambda: _with_fork_skip(
+                ("_owned", "_signals", "_signal_events", "_inside", "_mark_waiters")
+            ),
             [],
         ),
         (
