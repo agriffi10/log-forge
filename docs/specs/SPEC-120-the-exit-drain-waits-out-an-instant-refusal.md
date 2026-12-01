@@ -244,18 +244,24 @@ today.
       round, `True` from it on.
 - [ ] **The hint is capped too.** A past-budget round answering `retry_after=30` with 1 s left: the
       wait taken is the room, not 30 s, and `shutdown(timeout=1)` returns in under 1.3 s with
-      `close()` run.
+      `close()` run. Uncapped, the 30 s wait outlives the 1 s deadline, so the join expires and
+      `close()` is not run, which is the assertion that discriminates: the call itself still
+      returns by its timeout.
 - [ ] **Idle.** The dead case of FR-001 at `timeout=2`, measured with `cpu_window("process")`
       (`tests/conftest.py`), spends under 0.2 s of CPU.
 - [ ] **The takeover shortens it, and the clear keeps it idle.** The opener double of FR-001 calls
       `log_foundry.shutdown()` from inside an `HTTPSink` round of a steady batch (the drain thread,
-      so the join is owed), then refuses for good; during a past-budget wait of the exit batch,
-      `shutdown(timeout=1)` is called from the test thread. It returns in under 1.3 s with
-      `stopped_reason` `None` and `close()` run once, and the process spends under 0.2 s of CPU
-      across that call (`cpu_window`); the CPU bound is the assertion that keeps the wait idle.
-      As a sanity check only, the exit run makes at most 30 rounds past its budget. With the
-      takeover's `_exit_wake.set()` removed (planted once and reverted) the join expires and the
-      test goes red. With the engine's `wake.clear()` removed (planted once and reverted) the CPU
+      so the join is owed), then refuses for good with a `503` carrying `Retry-After: 10`, so the
+      exit batch's first past-budget wait is 10 s (under `max_retry_after`'s 30 s and the 30 s
+      deadline's room); inside that wait `shutdown(timeout=1)` is called from the test thread. It
+      returns in under 1.3 s with `stopped_reason` `None` and `close()` run once, and the process
+      spends under 0.2 s of CPU across that call (`cpu_window`); the CPU bound is the assertion
+      that keeps the wait idle. As a sanity check only, the exit run makes at most 30 rounds past
+      its budget. With the takeover's `_exit_wake.set()` removed (planted once and reverted) the
+      10 s wait runs on past the 1 s deadline, the join expires, `close()` is not run, and the
+      test goes red on that; a refusal with no hint would not do it, since every wait past a
+      zero-retry budget is a `cycle_backoff` of at most 0.5 s and ends inside the deadline
+      anyway. With the engine's `wake.clear()` removed (planted once and reverted) the CPU
       bound fails and the test goes red; the round count need not, since a wait left with its
       event set spins until its delay's end and the rounds keep about their pace.
 - [ ] **A takeover with no deadline.** The same with the takeover passing `timeout=None`: the run
@@ -660,3 +666,8 @@ docs/                        # FR-005's sites
   inside a round on the drain thread as an accepted trade and FR-005 files it in §12; and the
   final-refusal criteria moved from `HTTPSink`, whose `close()` does nothing, to a TCP
   `SyslogSink`.
+- 2026-12-01, after the plan review (a reversible correction, In Progress): FR-002's takeover
+  criterion gives its double a `Retry-After: 10` past the budget, since without a hint every wait
+  past a zero-retry budget ends within 0.5 s and the takeover's missing wake could not expire the
+  join; it and the hint criterion now name the unrun `close()` as what turns red, since the call
+  returns by its timeout either way.
