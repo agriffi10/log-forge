@@ -68,7 +68,10 @@ jobs:
     # The slowest of the 15 green runs of this job before the hang guard took 329 s (run
     # 43093189328). A hung TEST in either pytest step is cut off sooner, with every thread's
     # stack, by `faulthandler_timeout` in pyproject.toml (600 s); 30 minutes leaves room for that
-    # dump in both steps.
+    # dump in both steps. That runtime predates the unit-suite step below, which is now most of
+    # the job: 322 to 404 s at 12 workers in five runs up to 46719938118, and at `-n 4` expected
+    # near 420 to 530 s by `ci.yml`'s measured ratio, not measured here. Even then a 600 s dump in
+    # each step plus setup stays under 30 minutes.
     timeout-minutes: 30
 
     steps:
@@ -121,11 +124,13 @@ jobs:
         # `LOG_FOUNDRY_INTEGRATION` — that one gates `tests/integration` and its name would lie.
         env:
           LOG_FOUNDRY_EXTRAS: "1"
-        # Bare, so it inherits the parallelism from `addopts` — this is the whole unit suite a
-        # second time, and it is the same sleep-bound suite `ci.yml` runs. The service step above
-        # opts OUT with `-n 0`; this one is where the parallel default is both safe and worth
-        # something.
-        run: poetry run pytest tests
+        # The whole unit suite a second time, at `ci.yml`'s `-n 4` rather than `addopts`' 12. This
+        # follows `ci.yml`'s measurement (pyproject.toml's `addopts` comment), taken on the same
+        # runner and suite; this job's own record at 12 was 59 green of 60 (`gh run list` at
+        # `11508cdd`), so the move is for consistency with that evidence, not from a failure here.
+        # The service step above opts OUT with `-n 0`; this one is where running in parallel is
+        # both safe and worth something.
+        run: poetry run pytest tests -n 4
 
       - name: Service logs on failure
         if: failure()
