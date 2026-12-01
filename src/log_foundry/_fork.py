@@ -387,8 +387,15 @@ def _holds_an_injected_client(holder: object) -> bool:
 
     Such a sink's ``close`` or ``flush`` calls into the caller's object, which is the caller's code
     at close, so the exit's closes of handed sinks treat it as the caller's own (Andrew's ruling of
-    2026-11-30). Read from the instance namespace by :func:`_namespace_items`, so nothing of the
-    holder runs; a flag that is exactly ``False`` is an injected client.
+    2026-11-30). Qualified since SPEC-118 FR-001: of the sixteen sinks this flags, four call into
+    an injected client at ``close()`` (``KafkaSink`` and ``SentrySink`` flush it,
+    ``PostgresSink`` and ``SQLiteSink`` commit on it, per
+    ``tests/test_injected_ownership_roster.py``'s allowed table), and the other twelve, now
+    ``AzureEventHubsSink`` and ``NATSSink`` among them, make no call on it at all. The
+    classification is kept unchanged for every one, and whether it should change for the twelve is
+    an open item in ``architecture.md`` section 12. Read from the instance namespace by
+    :func:`_namespace_items`, so nothing of the holder runs; a flag that is exactly ``False`` is an
+    injected client.
 
     Args:
       holder: Any object.

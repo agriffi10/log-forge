@@ -395,7 +395,10 @@ class SocketTransport:
             bound anything (SPEC-049 FR-002): it reached ``create_connection`` and raised from
             inside every send on every message. **This is a new refusal over UDP**, where the
             value was previously unused and a junk one was harmless — stated rather than
-            discovered, since a UDP caller passing one has been silently fine until now.
+            discovered, since a UDP caller passing one has been silently fine until now. A value
+            above ``threading.TIMEOUT_MAX`` is refused too (SPEC-118 FR-005): over TCP it failed
+            every send with ``OverflowError``; over UDP it was unused and delivered, and refusing
+            it there is an approved 1.x change under Andrew's ruling of 2026-12-01.
           max_retries: Reconnect retries per message, an ``int``, floored at zero for the reason
             ``Worker._emit`` floors its own (SPEC-021) — a negative value made no attempt at all
             and abandoned the message without moving ``failed``. Anything else is refused with
@@ -416,7 +419,8 @@ class SocketTransport:
         Raises:
           TypeError: If ``port`` or ``max_retries`` is not an ``int`` (SPEC-066); ``port``'s type
             is judged before its range, so the range check reads the exact ``int``.
-          ValueError: If the transport is neither TCP nor UDP, the timeout cannot bound anything,
+          ValueError: If the transport is neither TCP nor UDP, the timeout cannot bound anything
+            or is above ``threading.TIMEOUT_MAX`` (SPEC-118),
             the port is outside ``0``–``65535``, or the datagram bound is not positive. The last
             two are SPEC-049's system-frame findings: an out-of-range port raised a raw
             ``OverflowError`` out of every UDP ``sendto`` — not an ``OSError``, so the retry guard

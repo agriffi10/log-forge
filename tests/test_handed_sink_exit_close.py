@@ -457,7 +457,7 @@ _ROWS: dict[str, tuple[str, dict[str, list[str]]]] = {
             "x = Rec('x'); e = AzureEventHubsSink(producer=P(x), max_retries=0); swap(e); "
             "log_foundry.info('orphan'); stop(); swap(x)"
         ),
-        {"P": ["shutdown"], "x": ["shutdown"]},
+        {},
     ),
     "injected-producer-collected": (
         (
@@ -485,7 +485,7 @@ _ROWS: dict[str, tuple[str, dict[str, list[str]]]] = {
             "log_foundry.info('orphan'); stop(); swap(x); import gc; gone = weakref.ref(e); del e; "
             "gc.collect(); EXTRA['e_alive'] = gone() is not None"
         ),
-        {"P": ["shutdown"], "x": ["shutdown"]},
+        {},
     ),
     "caller-closed-syslog": (
         (
@@ -538,7 +538,13 @@ is closed again at exit; the ``MultiSink``'s member, already released, is spared
 k02): an ``AzureEventHubsSink`` over a producer the caller injected, whose ``close`` closes ``x``,
 is not the package's own; unwritten it is not closed at exit, so ``x`` is closed once there, and
 written and closed by ``shutdown()`` it sets the latch, so the exit closes no handed sink and
-``x`` is closed once, by the producer. ``caller-closed-syslog``: a ``SyslogSink`` the caller
+~~``x`` is closed once, by the producer~~. **Superseded by SPEC-118 FR-001** for
+``injected-producer-written`` and ``injected-producer-collected``: the sink's ``close()`` no
+longer calls the injected producer's ``close``, so ``P`` is never noted and ``x`` is never
+closed; the exit still classes the sink as the caller's own
+(``_fork._holds_an_injected_client``) and so still closes no handed sink, which leaves ``x``
+open. Both rows now expect ``{}``, and that classification is the open item ``architecture.md``
+section 12 files for it. ``caller-closed-syslog``: a ``SyslogSink`` the caller
 closed itself, whose closed guard sits on its socket transport, is skipped at exit.
 ``callers-own``: a caller's own sink class, handed and
 never written, is not closed (Andrew's ruling of 2026-11-30). ``callback-hook``: a

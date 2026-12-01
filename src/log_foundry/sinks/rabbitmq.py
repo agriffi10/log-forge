@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from typing import TYPE_CHECKING, Any
 
 from log_foundry import _diag
@@ -31,6 +32,19 @@ if TYPE_CHECKING:
 __all__ = ["RabbitMQSink"]
 
 _PERSISTENT = 2
+
+_INHERITED = (
+    "a forked child opens no channel on a borrowed connection it did not open, after a failed "
+    "publish"
+)
+"""Why a borrowed sink's forked child refuses a publish it would need a new channel for (SPEC-118).
+
+Andrew's ruling of 2026-12-01: each process's copy of a pika connection numbers its channels on
+its own, so a channel the child opens over the parent's socket takes a number the parent believes
+free, and the parent's next ``channel()`` on that connection then made the broker close it,
+``504 CHANNEL_ERROR - second 'channel.open' seen``, losing the caller's own publish and the sink's
+next event (measured on Linux with pika 1.4.4 against a real broker by the second diff review).
+"""
 
 DEFAULT_BLOCKED_CONNECTION_TIMEOUT = 30.0
 """Seconds a broker may hold the connection blocked before ``pika`` gives up (SPEC-049 FR-005).
@@ -150,6 +164,8 @@ class RabbitMQSink:
           ImportError: If the ``amqp`` extra is not installed.
           Exception: Whatever ``pika`` raises when connecting.
         """
+        self._conn_pid = os.getpid()
+        self._closed_in: int | None = None
         if not _diag.is_a(confirm, bool):
             raise TypeError(f"RabbitMQSink confirm must be a bool, not {_diag.type_name(confirm)}")
         bounds = {
@@ -195,18 +211,19 @@ class RabbitMQSink:
 
         A 1.x subclass reading ``self._closed`` keeps working. It reads true from the moment a
         close begins, while that close still waits, which is the guard's ``closed``; assigning it
-        raises ``AttributeError``, since the guard owns the state.
+        raises ``AttributeError``, since the guard owns the state. It reads true too in a forked
+        child that called :meth:`close`, which never reaches the guard there (SPEC-118 FR-003).
 
         Args:
           None.
 
         Returns:
-          The guard's ``closed``.
+          The guard's ``closed``, or whether this process closed the sink before the guard.
 
         Raises:
           None.
         """
-        return self._guard.closed
+        return self._guard.closed or self._closed_in == os.getpid()
 
     @property
     def _lock(self) -> threading.Lock:
@@ -326,7 +343,10 @@ class RabbitMQSink:
         Raises:
           SinkDeliveryError: When the run failed — no message reached the broker (SPEC-026
             FR-001) — with the engine's message. Also when the sink is already closed, by
-            identity, with nothing counted. The reconnect in ``_active_channel`` is reached only
+            identity, with nothing counted, and in a forked child that called :meth:`close`
+            there, whose close never reaches the guard (SPEC-118 FR-003), with that child's own
+            refusal, also final and counting nothing. The reconnect in ``_active_channel`` is
+            reached only
             by a sink that opened its own connection, so for one a publish after ``shutdown()``
             would open a connection nothing would reap; on a borrowed connection, whose
             reference is kept (SPEC-107), it would publish on the caller's connection after
@@ -356,10 +376,15 @@ class RabbitMQSink:
         *rebinds* the channel, and with it a connection it opened — ``_reset`` closes and nulls
         the channel another thread may be mid-publish on — so the round takes the transport
         lock, as ``SocketTransport``'s does. A closed sink's round is a refusal carrying 1.x's
-        closed error. Every event is encoded once per run
+        closed error, and in a forked child that closed it, a refusal of its own made before the
+        guard (SPEC-118 FR-003). Every event is encoded once per run
         (:func:`~log_foundry.sinks._encode.encode_round`), an unencodable one ``DROPPED``
         with SPEC-069's line. A publish that raises runs :meth:`_reset`; a retryable one makes
         that message ``RETRYABLE``, any other ``REJECTED``, and the round goes on to the next.
+        In a forked child that has not reconnected, that reset closes nothing: it drops the
+        inherited references, and the next publish reconnects when the sink owns its
+        connection, or, on a borrowed one, opens nothing and is refused, counted and never
+        resent (SPEC-118 FR-003, Andrew's ruling of 2026-12-01).
 
         With ``confirm=True`` (SPEC-093 FR-004) the round first probes an owned connection
         (:meth:`_probe_owned`). A confirming publish whose connection was lost before the broker
@@ -376,6 +401,15 @@ class RabbitMQSink:
         Raises:
           None. A ``BaseException`` from the driver propagates.
         """
+        if self._closed_in == os.getpid():
+            run_context().refuse(
+                final_refusal(
+                    self,
+                    f"RabbitMQSink published none of {len(batch)} message(s): "
+                    "a forked child closed it",
+                )
+            )
+            return Verdict.uniform(Outcome.REJECTED, len(batch))
         with self._guard.enter() as section:
             if not section:
                 run_context().refuse(
@@ -451,6 +485,25 @@ class RabbitMQSink:
         A connection passed as ``connection=`` is the caller's: it is left open, and the sink's
         reference to it is kept. The channel is the sink's own in both modes and is closed.
 
+        **Only in the process that opened the connection it holds** (SPEC-118 FR-003, the
+        coordinator's ruling in that spec's plan review of 2026-12-01: a process sends close frames
+        only on a connection it opened itself). In any other process, a forked child above all, this
+        returns at once, before the guard, touching neither the guard, the channel nor the
+        connection, owned or borrowed; a second call does the same. The test runs before the guard,
+        as ``NATSSink.close`` and ``SQLiteSink.close`` run theirs, because a lock a parent thread
+        held at the fork may still be held in the child. It still closes the sink for that
+        process (SPEC-118 D14): it records ``_closed_in``, read with no lock, and every later round
+        there is refused at once, before the guard and before any I/O, as SPEC-076 FR-002
+        requires of every round after a close. That refusal carries its own reason, "a forked
+        child closed it", rather than the guard's closed message, which SPEC-076's roster holds
+        to the guard's refused branch alone; like ``SQLiteSink``'s forked-child refusal it is a
+        final refusal and counts nothing. Measured on Linux with a real broker (M4):
+        a child's close of the inherited channel ended the parent's channel on the broker, so the
+        parent's next unconfirmed publish on a borrowed connection was lost uncounted and its next
+        ``emit`` on an owned one hung. A child whose ``_active_channel`` opened a connection of its
+        own holds that one, and closes it here through the guard, which it has already passed
+        through to publish.
+
         Idempotent through the guard (SPEC-076 FR-002): once a close begins every later round is
         refused at once, the one round inside, if any, is waited for and never released under,
         and the release runs once; a second close waits for the first's release, then returns.
@@ -464,6 +517,9 @@ class RabbitMQSink:
         Raises:
           None.
         """
+        if os.getpid() != self._conn_pid:
+            self._closed_in = os.getpid()
+            return
         self._guard.close(self._release)
 
     def _release(self) -> None:
@@ -480,7 +536,8 @@ class RabbitMQSink:
         drift apart.
 
         :meth:`close` hands this to the guard, which runs it once, with the lock held and
-        the state already ``CLOSED``.
+        the state already ``CLOSED``. Only the process that opened the connection reaches it,
+        since :meth:`close` returns before the guard anywhere else (SPEC-118 FR-003).
 
         Args:
           None.
@@ -605,10 +662,12 @@ class RabbitMQSink:
         ``ConnectionOpenAborted`` — and so is ``ChannelWrongStateError``, what a publish on the
         channel a dropped connection left behind raises; :meth:`_reset` has already dropped it, so
         the next attempt opens a new channel, on a new connection when the sink opened its own
-        (``pika/exceptions.py``). On a borrowed connection that is itself gone, opening the
-        channel fails as well, with ``ConnectionWrongStateError``, an ``AMQPConnectionError`` this
-        predicate retries: each retry fails the same way and the message is counted lost once
-        the retries are spent, since the sink never replaces a connection it was handed.
+        (``pika/exceptions.py``), except in a forked child of a borrowed sink, whose next attempt
+        is refused instead (SPEC-118 FR-003). On a borrowed connection that is itself gone,
+        opening the channel fails as well, with ``ConnectionWrongStateError``, an
+        ``AMQPConnectionError`` this predicate retries: each retry fails the same way and the
+        message is counted lost once the retries are spent, since the sink never replaces a
+        connection it was handed.
         ``ChannelClosedByBroker`` and ``ProtocolSyntaxError`` fail at once. ``NackError`` and
         ``UnroutableError`` never reach this predicate: pika raises them only on a confirming
         channel (``confirm=True``), and :meth:`_publish` reads each as a broker refusal,
@@ -680,10 +739,27 @@ class RabbitMQSink:
         a borrowed connection's reference (SPEC-107 FR-002), so on one only the channel is ever
         reopened, and when the borrowed connection is itself gone, opening the channel raises.
 
+        **It opens a channel only on a connection this process opened** (SPEC-118 FR-003). A
+        connection it opens is this process's own, so ``_conn_pid`` is set to it there. A forked
+        child that needs a channel, after its first failed publish dropped the inherited one, is
+        not that process: when the sink owns its connection it drops the inherited connection
+        through :meth:`_reset`, which closes nothing in a child, and reconnects with one of its
+        own, closing and resetting what it opened from then on. ~~A borrowed connection is never
+        replaced, so a child reopens only a channel on it, over the parent's socket~~
+        **Superseded by Andrew's ruling of 2026-12-01:** on a borrowed connection the child opens
+        nothing and refuses the publish with a final refusal (:data:`_INHERITED`), which
+        :meth:`_publish` turns into a ``REJECTED`` message, counted in ``failed`` with the sink's
+        loss line and never resent: each process's copy of a pika connection numbers channels on
+        its own, so a child's channel took the number the parent would open next and the broker
+        then closed the caller's connection. Until its first failed publish a borrowed child keeps
+        publishing on the channel it inherited.
+
         With ``confirm=True`` each channel it opens is put in confirm mode before its first
         publish (SPEC-093 FR-004). ``confirm_delivery`` is probed by name, as ``SentrySink`` probes
         ``flush``, so a stand-in channel without it publishes unconfirmed, as in 1.x; one that
         raises closes the channel it was called on before the exception goes on, so none leaks.
+        Since a channel is opened only on this process's own connection, that close is always
+        this process's to send.
 
         Args:
           None.
@@ -692,10 +768,17 @@ class RabbitMQSink:
           The channel.
 
         Raises:
+          SinkDeliveryError: A final refusal, in a forked child of a borrowed sink that needs a
+            new channel.
           Exception: Whatever connecting or opening a channel raises.
         """
+        if self._channel is None and os.getpid() != self._conn_pid:
+            if not self._owns_connection:
+                raise final_refusal(self, f"RabbitMQSink published nothing: {_INHERITED}")
+            self._reset()
         if self._connection is None:
             self._connection = self._connect()
+            self._conn_pid = os.getpid()
         if self._channel is None:
             channel = self._connection.channel()
             confirm = getattr(channel, "confirm_delivery", None) if self._confirm else None
@@ -718,6 +801,17 @@ class RabbitMQSink:
         is never closed here and its reference is never dropped, so only its channel is ever
         reopened.
 
+        **It closes only in the process that opened the connection** (SPEC-118 FR-003). In any
+        other process, a forked child that has not reconnected, it drops the channel reference
+        and an owned connection's reference without closing either, since closing them sends
+        frames over the socket the parent still publishes on; a borrowed connection's reference
+        is kept there too, as in every process. So a child's next publish after a failed one
+        reconnects through :meth:`_active_channel` when the sink owns its connection, ~~and opens
+        a new channel on the borrowed one when it does not~~ and, **since Andrew's ruling of
+        2026-12-01**, on a borrowed one opens nothing and is refused. The store of ``None`` over
+        the connection stays inside the ownership test's body, so this is still the one place a
+        release is written.
+
         Args:
           None.
 
@@ -727,11 +821,14 @@ class RabbitMQSink:
         Raises:
           None.
         """
+        mine = os.getpid() == self._conn_pid
         if self._channel is not None:
-            _safe_close(self._channel)
+            if mine:
+                _safe_close(self._channel)
             self._channel = None
         if self._owns_connection and self._connection is not None:
-            _safe_close(self._connection)
+            if mine:
+                _safe_close(self._connection)
             self._connection = None
 
     def _connect(self) -> Any:

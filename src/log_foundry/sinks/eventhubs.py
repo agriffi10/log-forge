@@ -414,7 +414,13 @@ class AzureEventHubsSink:
             )
 
     def close(self) -> None:
-        """Closes the producer (FR-009).
+        """Closes the producer the sink built, and leaves an injected one open (SPEC-118 FR-001).
+
+        ~~Closes the producer (FR-009).~~ **Superseded by SPEC-118 FR-001** (Andrew's ruling Q10 of
+        2026-11-30): a ``producer=`` the caller passed in is the caller's to close, as every other
+        sink's injected client is, so the sink makes no call on it at ``close()``. The sink still
+        refuses every later round, because what the refusal follows is that the sink released,
+        never who owns the producer.
 
         Idempotent through the guard (SPEC-076 FR-002): once a close begins every later round is
         refused at once, the one round inside, if any, is waited for and never released under,
@@ -433,10 +439,12 @@ class AzureEventHubsSink:
         self._guard.close(self._release)
 
     def _release(self) -> None:
-        """Closes the producer.
+        """Closes the producer when the sink built it, and touches an injected one not at all.
 
         :meth:`close` hands this to the guard, which runs it once, with the lock held and
-        the state already ``CLOSED``.
+        the state already ``CLOSED``. ``_owns_producer`` is the constructor's record of who built
+        the producer; before SPEC-118 no line of this sink read it, and the producer was closed
+        whoever built it.
 
         Args:
           None.
@@ -445,9 +453,10 @@ class AzureEventHubsSink:
           None.
 
         Raises:
-          Exception: Whatever the producer raises on close.
+          Exception: Whatever a producer the sink built raises on close.
         """
-        self.producer.close()
+        if self._owns_producer:
+            self.producer.close()
 
     def _retryable_error(self, err: Exception) -> bool:
         """Reports whether a failed send is worth another attempt (SPEC-070 FR-002).

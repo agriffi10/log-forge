@@ -97,10 +97,53 @@ def test_send_failure_is_retried_then_counted(capsys) -> None:
     assert "lost 2 event(s)" in capsys.readouterr().err
 
 
-def test_close_closes_producer() -> None:
-    producer = FakeProducer()
-    AzureEventHubsSink(producer=producer).close()
-    assert producer.closed is True
+class RecordingProducer(FakeProducer):
+    """A producer that records every method the sink calls on it, by name."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.calls: list[str] = []
+
+    def __getattribute__(self, name: str) -> object:
+        attribute = super().__getattribute__(name)
+        if callable(attribute) and not name.startswith("_"):
+            super().__getattribute__("calls").append(name)
+        return attribute
+
+
+def test_close_leaves_an_injected_producer_open() -> None:
+    """SPEC-118 FR-001 AC-1 (ruling Q10): no call of any name on the caller's producer."""
+    producer = RecordingProducer()
+    sink = AzureEventHubsSink(producer=producer)
+    sink.emit([{"a": 1}])
+    producer.calls.clear()
+    sink.close()
+    sink.close()
+    assert producer.calls == [] and producer.closed is False
+    with pytest.raises(SinkDeliveryError, match="closed"):
+        sink.emit([{"a": 2}])
+
+
+def test_close_closes_a_producer_it_built_once(monkeypatch) -> None:
+    """SPEC-118 FR-001 AC-1: a producer the sink built from a connection string is still closed."""
+    import types
+
+    built: list[RecordingProducer] = []
+
+    class Client:
+        @staticmethod
+        def from_connection_string(*args: object, **kwargs: object) -> RecordingProducer:
+            built.append(RecordingProducer())
+            return built[-1]
+
+    monkeypatch.setattr(
+        "log_foundry.sinks.eventhubs.import_extra",
+        lambda *a: types.SimpleNamespace(EventHubProducerClient=Client),
+    )
+    sink = AzureEventHubsSink(connection_str="Endpoint=sb://x/", eventhub="hub")
+    sink.close()
+    sink.close()
+    assert len(built) == 1 and built[0].calls.count("close") == 1
 
 
 def test_requires_connection_str_without_producer() -> None:

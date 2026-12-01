@@ -134,6 +134,17 @@ def usable_timeout(value: float, default: float) -> float:
     through — :func:`clamp_server_delay`'s reasoning for ``Retry-After``, applied to a value the
     caller supplies rather than one a destination does.
 
+    ~~``not (0 < value < inf)``~~ **Since SPEC-118 FR-006 the range is (0,
+    ``threading.TIMEOUT_MAX``].** A value above ``threading.TIMEOUT_MAX`` is the same kind of
+    value as ``inf``, an effectively unbounded wait, and it failed later where ``inf`` did not:
+    every thread and socket wait refuses it with ``OverflowError`` (measured at ``a92095fc``,
+    ``NATSSink(publish_timeout=1e10)`` failed every ``emit`` and every ``flush``, and
+    ``GooglePubSubSink(overflow_timeout=1e10).close()`` stopped waiting at all). So it is floored
+    to the default as ``inf`` is. Clamping it to the bound instead was rejected: it would treat
+    ``1e10`` and ``inf`` by two rules, which the decision on bad arguments rejected for
+    ``overflow_timeout=inf``. The comparison runs on the exact number, so ``10**400`` is compared
+    exactly and never converted to a ``float``.
+
     The test runs on the exact builtin (SPEC-065 FR-004), through :func:`_exact_number`, so an
     ``int`` or ``float`` subclass is judged by the number it holds rather than by what its
     comparisons say, and what is returned is that exact ``int`` or ``float``. A non-number is
@@ -146,14 +157,14 @@ def usable_timeout(value: float, default: float) -> float:
         constant baked in here would silently give one sink the other's.
 
     Returns:
-      The value as the exact ``int`` or ``float`` it holds if it bounds anything, else the
-      default.
+      The value as the exact ``int`` or ``float`` it holds if it is in (0,
+      ``threading.TIMEOUT_MAX``], else the default.
 
     Raises:
       None.
     """
     exact = _exact_number(value)
-    return exact if 0 < exact < float("inf") else default
+    return exact if 0 < exact <= threading.TIMEOUT_MAX else default
 
 
 def require_timeout(value: float, name: str, owner: str) -> float:
@@ -175,6 +186,19 @@ def require_timeout(value: float, name: str, owner: str) -> float:
     are overridden to look positive is judged by the number it holds, and the message names that
     number. What is returned is that exact ``int`` or ``float``; ``True`` is returned as ``1``.
 
+    **An upper bound, ``threading.TIMEOUT_MAX`` (SPEC-118 FR-005).** Every socket and thread
+    wait measured refuses a value above the range of ``PyTime_t``, 2**63 - 1 nanoseconds, so a
+    larger timeout was accepted here and failed later: ``HTTPSink(timeout=1e10)`` failed every
+    ``emit``, and a TCP ``SocketTransport`` every send. The bound is ``threading.TIMEOUT_MAX``,
+    Python's published constant, 0.85 s below the socket ceiling on every platform measured and
+    the line ``wait_budget`` already draws for the public waits; every value past it is 292
+    years or more. It is refused on every caller, with no exemption (Andrew's ruling of
+    2026-12-01), including the four arguments that accepted ``1e10`` and delivered:
+    ``RabbitMQSink``'s three and the UDP ``SocketTransport.timeout``. The comparison is on the
+    exact number, so ``10**400`` is compared exactly rather than overflowing a conversion, and
+    the message renders it as the lower refusal does. Zero, negatives, ``inf`` and ``NaN`` keep
+    the lower refusal's message, which runs first.
+
     Args:
       value: The caller's timeout, an ``int`` or a ``float``.
       name: The argument's name, for the message.
@@ -187,15 +211,42 @@ def require_timeout(value: float, name: str, owner: str) -> float:
       TypeError: When the value is not a number — ``None`` was a runtime-working, ``mypy``-invalid
         0.x spelling of "no bound", and the bare comparison would have raised an unnamed
         ``TypeError`` from inside ``<`` (SPEC-049, system-frame review).
-      ValueError: When the exact value is zero, negative, infinite or ``NaN``.
+      ValueError: When the exact value is zero, negative, infinite or ``NaN``, or above
+        ``threading.TIMEOUT_MAX`` (SPEC-118 FR-005).
     """
     exact = exact_seconds(value, name, owner)
     if not 0 < exact < float("inf"):
-        shown = _int_text(exact) if _diag.is_a(exact, int) else repr(exact)
         raise ValueError(
-            f"{owner} {name} must be a positive, finite number of seconds, not {shown}"
+            f"{owner} {name} must be a positive, finite number of seconds, "
+            f"not {seconds_text(exact)}"
+        )
+    if exact > threading.TIMEOUT_MAX:
+        raise ValueError(
+            f"{owner} {name} must be at most threading.TIMEOUT_MAX "
+            f"({threading.TIMEOUT_MAX!r}) seconds, not {seconds_text(exact)}"
         )
     return exact
+
+
+def seconds_text(exact: float) -> str:
+    """Renders an exact number of seconds for a refusal's message (SPEC-118).
+
+    An ``int`` goes through :func:`~log_foundry.sanitize._int_text`, so one too long to convert
+    to a string is named ``<int: ~N digits>`` rather than raising CPython's digit-limit
+    ``ValueError`` out of the message itself (SPEC-066); anything else is its ``repr``. Shared by
+    both of :func:`require_timeout`'s refusals and by ``NATSSink``'s ``connect_timeout``
+    refusal, so the three render one value the same way.
+
+    Args:
+      exact: The exact ``int`` or ``float`` a duration argument holds.
+
+    Returns:
+      The text the message shows.
+
+    Raises:
+      None.
+    """
+    return _int_text(exact) if _diag.is_a(exact, int) else repr(exact)
 
 
 def exact_seconds(value: float, name: str, owner: str) -> float:

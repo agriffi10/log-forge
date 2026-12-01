@@ -120,7 +120,8 @@ class GooglePubSubSink:
 
     Attributes:
       max_pending: Accepted and validated as 1.x surface; it bounds nothing since SPEC-094.
-      overflow_timeout: Seconds one round waits on its futures, under one deadline.
+      overflow_timeout: Seconds one round waits on its futures, under one deadline; the default
+        when the caller's value is outside (0, ``threading.TIMEOUT_MAX``].
       log_foundry_counters: The engine's event totals, which :meth:`losses` reports.
       log_foundry_stop_signal: The sink's own stop signal, set by every stop and cleared by a
         ``configure()`` that installs the sink again (SPEC-098), or ``None``.
@@ -162,7 +163,10 @@ class GooglePubSubSink:
             *existing* argument some of whose degenerate values deliver against a healthy client,
             exactly ``KafkaSink(flush_timeout=)``'s shape, and SPEC-047 floored every one of those
             through :func:`~log_foundry.sinks._retry.usable_timeout`; refusing ``inf`` here while
-            flooring it there would be two rules for one value.
+            flooring it there would be two rules for one value. A value above
+            ``threading.TIMEOUT_MAX`` is floored too (SPEC-118 FR-006): with ``1e10`` a round
+            worked, but ``close()``'s wait on an unconfirmed future raised ``OverflowError``,
+            which it suppresses, so the close did not wait at all.
 
         Returns:
           None.

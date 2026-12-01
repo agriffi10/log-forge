@@ -415,3 +415,37 @@ def test_a_degenerate_overflow_timeout_is_floored_not_refused(bad: float) -> Non
 def test_a_usable_overflow_timeout_is_kept() -> None:
     sink = GooglePubSubSink("projects/p/topics/t", client=FakePublisher(), overflow_timeout=2.5)
     assert sink.overflow_timeout == 2.5
+
+
+def test_a_close_above_the_bound_waits_for_its_unconfirmed_future() -> None:
+    """SPEC-118 FR-006 AC-4: ``overflow_timeout=1e10`` is floored, so ``close()`` really waits.
+
+    The future is a real ``concurrent.futures.Future``, which google-cloud-pubsub's publish future
+    subclasses, so ``result(timeout=)`` above ``threading.TIMEOUT_MAX`` raises ``OverflowError``
+    exactly as the driver's would. At ``a92095fc`` the close's wait raised that, suppressed it,
+    and returned at once with the future still pending. The stop signal is set before the
+    ``emit``, so the round gives up after its first slice and leaves the future for the close.
+
+    Asserted on the future's state when ``close()`` returns, not on elapsed time: a duration floor
+    armed before its clock is what ``tests/test_timing_floors.py`` refuses.
+    """
+    import concurrent.futures
+    import threading
+
+    pending: concurrent.futures.Future[str] = concurrent.futures.Future()
+    client = PollablePublisher(lambda _i: pending)
+    sink = GooglePubSubSink("projects/p/topics/t", client=client, overflow_timeout=1e10)
+    assert sink.overflow_timeout == DEFAULT_OVERFLOW_TIMEOUT
+    stop = threading.Event()
+    stop.set()
+    sink.log_foundry_stop_signal = stop
+    sink.emit([{"a": 1}])
+    assert not pending.done(), "the round left the future unconfirmed for the close"
+    resolve = threading.Timer(0.2, pending.set_result, ["message-id"])
+    resolve.start()
+    try:
+        sink.close()
+        assert pending.done(), "close() returned before the future it holds resolved"
+    finally:
+        resolve.cancel()
+        resolve.join(5)

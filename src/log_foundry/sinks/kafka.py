@@ -182,7 +182,8 @@ def _usable_timeout(value: float) -> float:
       value: The caller's timeout.
 
     Returns:
-      The value if it bounds anything, else :data:`DEFAULT_FLUSH_TIMEOUT`.
+      The value if it is in (0, ``threading.TIMEOUT_MAX``] (SPEC-118 FR-006), else
+      :data:`DEFAULT_FLUSH_TIMEOUT`.
 
     Raises:
       None.
@@ -250,7 +251,8 @@ class KafkaSink:
     takes 10.01 s.
 
     Attributes:
-      flush_timeout: Seconds a round waits for its reports, and :meth:`close` for the producer.
+      flush_timeout: Seconds a round waits for its reports, and :meth:`close` for the producer;
+        the default when the caller's value is outside (0, ``threading.TIMEOUT_MAX``].
       log_foundry_counters: The engine's event totals, which :meth:`losses` reports.
       log_foundry_stop_signal: The sink's own stop signal, set by every stop and cleared by a
         ``configure()`` that installs the sink again (SPEC-098), or ``None``.
@@ -299,7 +301,9 @@ class KafkaSink:
             ``shutdown(timeout=30)``. Non-positive or non-finite values fall back to the
             default, as ``Worker._emit`` floors its own retries (SPEC-021): ``0`` reinstates
             exactly the ``flush(0)`` that switched this sink's exit delivery off, and ``inf``
-            reinstates the unbounded wait.
+            reinstates the unbounded wait. A value above ``threading.TIMEOUT_MAX`` falls back
+            too, as ``inf`` does (SPEC-118 FR-006): it is the same effectively unbounded wait, and
+            ``10**400`` failed every round and the close with an ``OverflowError``.
           producer_config: ``librdkafka`` configuration merged **beneath** this sink's own keys
             when it builds the producer (SPEC-047 FR-003). It is the route to the bound that
             actually governs delivery here: this sink adds no retry — ``produce()`` is a local

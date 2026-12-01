@@ -6,6 +6,7 @@ import asyncio
 import contextlib
 import io
 import json
+import math
 import os
 import pathlib
 import re
@@ -112,15 +113,17 @@ def test_publish_errors_counted(capsys) -> None:
     assert capsys.readouterr().err.count("lost 1 event(s)") == 2
 
 
-def test_close_closes_the_client_and_never_drains() -> None:
-    # SPEC-061 FR-004: `close()` drives `client.close()` itself under its own deadline and never
-    # calls the driver's `drain()`, whose `finally` flush runs to its own 10 s whatever the
-    # caller's timeout (M7). The fake models both so the choice is observable.
+def test_close_leaves_an_injected_client_open_and_never_drains() -> None:
+    # SPEC-061 FR-004: `close()` never calls the driver's `drain()`, whose `finally` flush runs to
+    # its own 10 s whatever the caller's timeout (M7). ~~It drives `client.close()` itself under
+    # its own deadline~~ superseded by SPEC-118 FR-001 (ruling Q10): an injected client is the
+    # caller's, so it is left open. The fake models both so the choice is observable.
     client = FakeNATS()
     sink = NATSSink("logs", client=client)
     sink.close()
-    assert client.closed is True
+    assert client.closed is False
     assert client.drained is False
+    assert not sink._thread.is_alive() and sink._loop.is_closed()
     sink.close()  # idempotent (the sink is already closed)
 
 
@@ -1624,3 +1627,185 @@ def test_the_twin_paths_port_abandons_once_and_resends_once(factor: float, capsy
     assert abandoned == [True], f"{len(abandoned)} publishes abandoned"
     assert sink.losses().resent == 1
     assert health.events.sink_lost == 0, health.events
+
+
+# --- SPEC-118 FR-004: the three float doors, judged where they are written ---------------------
+
+_FLOAT_DOORS = ("connect_timeout", "reconnect_time_wait", "drain_timeout")
+
+
+@pytest.fixture
+def no_loop(monkeypatch) -> list[int]:
+    """Counts every event loop the sink would create, as the refusal tests above do.
+
+    A stand-in ``nats`` module is installed too, so a refusal that regressed fails at once on
+    the stand-in rather than reaching the network: with the ``nats`` extra installed, a ``nan``
+    forwarded to a real ``nats.connect`` killed the loop thread on macOS and the constructor
+    waited until the suite's 600 s hang guard ended the worker (measured by mutation).
+    """
+    monkeypatch.setitem(sys.modules, "nats", FakeNatsModule())
+    created: list[int] = []
+    real = asyncio.new_event_loop
+
+    def counting_new_event_loop():
+        created.append(1)
+        return real()
+
+    monkeypatch.setattr(asyncio, "new_event_loop", counting_new_event_loop)
+    return created
+
+
+def _loop_thread_count() -> int:
+    return sum(1 for t in threading.enumerate() if t.name == "log-foundry-nats-loop")
+
+
+@pytest.mark.parametrize("bad", ["2", b"2"], ids=["str", "bytes"])
+@pytest.mark.parametrize("argument", _FLOAT_DOORS)
+def test_a_float_door_given_a_non_number_is_refused_before_any_loop(
+    argument: str, bad: object, no_loop: list[int]
+) -> None:
+    """FR-004 AC-1: a ``TypeError`` naming the sink and the argument, before any loop or thread."""
+    threads = _loop_thread_count()
+    with pytest.raises(TypeError) as info:
+        NATSSink("logs", servers="nats://example:4222", **{argument: bad})
+    assert str(info.value) == (
+        f"NATSSink {argument} must be a number of seconds, not {type(bad).__name__}"
+    )
+    assert no_loop == [] and _loop_thread_count() == threads
+
+
+@pytest.mark.parametrize(
+    ("value", "shown"),
+    [(0, "0"), (0.0, "0.0"), (-1, "-1"), (math.nan, "nan")],
+    ids=["0", "0.0", "-1", "nan"],
+)
+def test_a_connect_timeout_that_never_connects_is_refused_before_any_loop(
+    value: float, shown: str, no_loop: list[int]
+) -> None:
+    """FR-004 AC-2: measured, none of these ever connected; a ``nan`` killed the loop on macOS."""
+    threads = _loop_thread_count()
+    with pytest.raises(ValueError) as info:
+        NATSSink("logs", servers="nats://example:4222", connect_timeout=value)
+    assert str(info.value) == (
+        f"NATSSink connect_timeout must be a positive number of seconds, not {shown}; "
+        "no connection attempt completes within it"
+    )
+    assert no_loop == [] and _loop_thread_count() == threads
+
+
+@pytest.mark.parametrize("value", [math.inf, 1e10], ids=["inf", "1e10"])
+def test_an_unbounded_connect_timeout_forwards_nothing(monkeypatch, value: float) -> None:
+    """FR-004 AC-3: floored to the driver's own default by forwarding nothing, as ``None`` does."""
+    module = _build(monkeypatch, connect_timeout=value)
+    assert "connect_timeout" not in module.calls[0][1]
+
+
+class _LyingFloat(float):
+    """A float whose comparisons and conversion claim another number."""
+
+    def __gt__(self, other: object) -> bool:
+        return False
+
+    def __float__(self) -> float:
+        return 99.0
+
+
+@pytest.mark.parametrize(
+    ("value", "expected", "kind"),
+    [(1.5, 1.5, float), (True, 1, int), (_LyingFloat(2.5), 2.5, float)],
+    ids=["1.5", "True", "float-subclass"],
+)
+def test_a_usable_connect_timeout_is_forwarded_exact(
+    monkeypatch, value: float, expected: float, kind: type
+) -> None:
+    """FR-004 AC-3: forwarded as the exact builtin number it holds, a subclass read through."""
+    module = _build(monkeypatch, connect_timeout=value)
+    forwarded = module.calls[0][1]["connect_timeout"]
+    assert forwarded == expected and type(forwarded) is kind
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [(-1, 0), (math.nan, 0), (0, 0), (math.inf, None), (1e10, None), (0.25, 0.25)],
+    ids=["-1", "nan", "0", "inf", "1e10", "0.25"],
+)
+def test_reconnect_time_wait_is_judged_where_it_is_written(
+    monkeypatch, value: float, expected: float | None
+) -> None:
+    """FR-004 AC-4: negative and ``nan`` behave as ``0`` did, so ``0`` goes; unbounded goes not."""
+    module = _build(monkeypatch, reconnect_time_wait=value)
+    kwargs = module.calls[0][1]
+    if expected is None:
+        assert "reconnect_time_wait" not in kwargs
+    else:
+        assert kwargs["reconnect_time_wait"] == expected
+        assert not math.isnan(kwargs["reconnect_time_wait"])
+
+
+@pytest.mark.parametrize(
+    "value", [0, -1, math.nan, math.inf, 1e10], ids=["0", "-1", "nan", "inf", "1e10"]
+)
+def test_a_drain_timeout_that_bounds_nothing_is_not_forwarded(monkeypatch, value: float) -> None:
+    """FR-004 AC-5: the close deadline falls back, and the inert driver option is not sent."""
+    from log_foundry.sinks.nats import DEFAULT_CLOSE_TIMEOUT
+
+    module = FakeNatsModule()
+    monkeypatch.setitem(sys.modules, "nats", module)
+    sink = NATSSink("logs", servers="nats://example:4222", drain_timeout=value)
+    deadline = sink._drain_timeout
+    sink.close()
+    assert "drain_timeout" not in module.calls[0][1]
+    assert deadline == DEFAULT_CLOSE_TIMEOUT
+
+
+@pytest.mark.parametrize("value", [0.3, 1.0], ids=["0.3", "1.0-equal-to-the-default"])
+def test_a_drain_timeout_that_bounds_the_close_is_forwarded(monkeypatch, value: float) -> None:
+    """FR-004 AC-5: forwarded and the close deadline; ``1.0`` equals the default and still goes."""
+    module = FakeNatsModule()
+    monkeypatch.setitem(sys.modules, "nats", module)
+    sink = NATSSink("logs", servers="nats://example:4222", drain_timeout=value)
+    deadline = sink._drain_timeout
+    sink.close()
+    assert module.calls[0][1]["drain_timeout"] is value
+    assert deadline is value
+
+
+@pytest.mark.parametrize(
+    ("argument", "value"),
+    [
+        ("connect_timeout", math.inf),
+        ("connect_timeout", 1e10),
+        ("reconnect_time_wait", -1),
+        ("reconnect_time_wait", math.nan),
+        ("reconnect_time_wait", math.inf),
+        ("drain_timeout", 0),
+        ("drain_timeout", -1),
+        ("drain_timeout", math.nan),
+        ("drain_timeout", math.inf),
+        ("drain_timeout", 1e10),
+    ],
+    ids=repr,
+)
+def test_a_floored_value_beside_an_injected_client_is_still_refused(
+    argument: str, value: float
+) -> None:
+    """FR-004 AC-6: the conflict still tests the caller's raw value, so flooring hides nothing."""
+    with pytest.raises(ValueError) as info:
+        NATSSink("logs", client=FakeNATS(), **{argument: value})
+    assert str(info.value).startswith(
+        f"NATSSink cannot apply {argument} to an injected client;"
+    ), str(info.value)
+
+
+def test_the_float_doors_are_judged_after_max_reconnect_attempts_in_signature_order() -> None:
+    """FR-004 *Order*: after ``max_reconnect_attempts``, each type before its value, all first."""
+    with pytest.raises(TypeError, match="max_reconnect_attempts"):
+        NATSSink("logs", max_reconnect_attempts="x", connect_timeout="y")  # type: ignore[arg-type]
+    with pytest.raises(TypeError, match="connect_timeout"):
+        NATSSink("logs", connect_timeout="2", reconnect_time_wait="2")  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="connect_timeout must be a positive"):
+        NATSSink("logs", connect_timeout=0, reconnect_time_wait="2")  # type: ignore[arg-type]
+    with pytest.raises(TypeError, match="reconnect_time_wait"):
+        NATSSink("logs", reconnect_time_wait="2", drain_timeout="2")  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="connect_timeout must be a positive"):
+        NATSSink("logs", client=FakeNATS(), connect_timeout=0)

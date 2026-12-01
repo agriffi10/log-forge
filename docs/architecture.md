@@ -1217,29 +1217,8 @@ itself stays here until a spec resolves it or a change moves it to §13.
   success from an endpoint that omits the key. **Closed by** deciding it with the Astra `_bulk`
   profile spec, which is where an endpoint's response shape gets settled.
 
-- **`NATSSink`'s float timeouts are forwarded to the driver unchecked** (SPEC-066, found while
-  closing the int doors; invariant 13). `connect_timeout`, `reconnect_time_wait` and
-  `drain_timeout` go into `nats.connect(**supplied)` exactly as given whenever they are not
-  `None` — no type check and no value check — so a `nan`, `inf` or a negative reaches `nats-py`
-  from the constructor. SPEC-061 also reads `drain_timeout` for the sink's own close deadline,
-  through `usable_timeout`, so a non-number there now raises that comparison's unnamed `TypeError`
-  at construction, while the driver still receives it unjudged. They are float doors, not the int
-  doors SPEC-066 closed, and `nats.py` was being rewritten by SPEC-061 while SPEC-066 was built,
-  so SPEC-066 changed only `max_reconnect_attempts` there. **Closed by** judging each by the
-  sink-delivery rule — refused if no value of that kind has a working configuration to protect,
-  floored through `usable_timeout` if one does.
-- **A `float` timeout too large for a socket constructs and fails every `emit`** (SPEC-066
-  second diff review, found while closing the int doors; invariant 13). `_retry.require_timeout`
-  accepts any positive finite number, and `socket.settimeout` raises `OverflowError` above about
-  `9.2e9` seconds (the platform's `PyTime_t`), so `HTTPSink(timeout=1e10)` constructs and no
-  `emit` can deliver. ~~Its `emit` raises that `OverflowError` uncounted — not an `OSError`, so the
-  retry guard never sees it.~~ Since SPEC-070 FR-001 the HTTP family catches it — since SPEC-073
-  in `HTTPSink._exchange`, the one classification the round and `_send` share — counts the
-  request in `failed` at its one attempt with a `connection error, OverflowError` line and raises
-  `SinkDeliveryError`, every `emit` (*A sink declares what it retries, and anything else fails at
-  once*); the value still never delivers, so the item stays open. It is a `float` door of SPEC-049's, not an `int` door, so SPEC-066 did not change it.
-  **Closed by** an upper bound in `require_timeout` at what the socket accepts, refused rather
-  than floored if no value above it delivers — once the bound and its message are settled.
+- ~~**`NATSSink`'s float timeouts are forwarded to the driver unchecked**~~ → **closed by SPEC-118**; struck and moved under *Resolved*.
+- ~~**A `float` timeout too large for a socket constructs and fails every `emit`**~~ → **closed by SPEC-118**; struck and moved under *Resolved*.
 - ~~**The after-shutdown submission line announces a loss the final drain can still deliver**~~ → **closed by SPEC-117**; struck and moved under *Resolved*.
 - ~~**`flush()` called on the drain thread waits on itself**~~ → **closed by SPEC-097**; struck and moved under *Resolved*.
 - **A `flush()` made inside the event ledger's registration lock waits on a drain that waits on
@@ -2236,83 +2215,47 @@ an item leaves this list when a spec closes it, not because the arc names it.
   `cancelled`, a queue change, decided for the queue, that treats a cancelled scheduled night of
   `model-soak.yml` as failed, with a plant in `scripts/pr-queue-soak-test.sh`.
 
-- **`AzureEventHubsSink` and `NATSSink` each close a client the caller passed in, against the
-  README's *Ownership* sentence** (found while SPEC-107 was authored and built, 2026-11-27; present
-  on `71fb3b9c`, before SPEC-107, which changed neither sink; recorded and not fixed; no invariant:
-  invariant 5 is about the library closing a sink, not about what a sink's own release does to a
-  client inside it). `README.md:645` says of every sink that "an injected one is left open for you
-  to manage". Line numbers are at `71fb3b9c`. `AzureEventHubsSink._release`
-  (`sinks/eventhubs.py:439`) calls `self.producer.close()` (`:454`) under no ownership test, the
-  class keeps no ownership flag, and `tests/test_sinks_eventhubs.py::test_close_closes_producer`
-  builds the sink with `producer=` and asserts the producer closed, as SPEC-010 FR-009's "`close()`
-  closes the producer" has it. `NATSSink` closes an injected client by design:
-  `_close_on_loop` reads the client's `close` (`sinks/nats.py:1735`) whoever built the client,
-  `_owns_client` being read only for the probe (`:1370`); `close`'s docstring says an injected
-  client's "subscriptions are closed rather than drained"; SPEC-061 FR-004 AC-10 asks for it; and
-  `tests/test_sinks_nats_liveness.py::test_an_injected_client_is_closed_under_the_deadline_and_never_flushed_or_drained`
-  pins it. The Redis pair, `ClickHouseSink`, `MongoDBSink`, `PostgresSink` and `SQLiteSink` leave
-  an injected client or connection open, and since SPEC-107 `RabbitMQSink` does
-  (`docs/decisions/sink-lifecycle/rabbitmqsink-closes-the-channel-it-opened-and-never-a-connection-it-was-handed.md`,
-  which speaks for that sink alone). The other sinks that take an injected `client=`, `producer=`,
-  `stream=` or `opener=` were not read for this item. ~~Whether these two sinks change or the
-  README's universal wording does is a product call that has not been made.~~ **Closed by** a
-  ruling on whether these two sinks go on closing a client they were handed, the sink or README
-  change that ruling asks for, and then a roster derived from the sinks that asserts what the
-  ruling says of every injected client, which SPEC-107 deliberately did not build
-  because it would have ruled on sinks that spec did not change.
-  **The README names the two since the 1.3.0 release preparation** (2026-11-29, Andrew's
-  decision; no sink changed). Its *Ownership* rule for an injected resource now reads "It
-  leaves an injected one open for you to manage, except that `AzureEventHubsSink` closes a
-  `producer=` you passed in, and `NATSSink` closes a `client=` you passed in, without flushing
-  or draining it first", "It" being a sink's own `close()`, and the 1.3.0 notes say the same
-  under *Known gaps* and in SPEC-107's entry. So the README no longer contradicts the code, and
-  this item's lead describes it as it was filed. For that sentence the other sinks were read, at
-  `a03c1fa9`, from each sink's `close`
-  and release bodies and a search of `src/log_foundry/sinks/` for a call that closes, stops,
-  disconnects or releases what the sink was handed, and not run: `ClickHouseSink`,
-  `MongoDBSink`, `PostgresSink`, `SQLiteSink`, the Redis pair and `RabbitMQSink` close it only
-  under an ownership flag, the two SQL sinks committing on it first; the AWS sinks,
-  `GooglePubSubSink`, `HTTPSink` with the sinks built on it, and `LoggingSink` close nothing
-  they were handed; and `KafkaSink`, `SentrySink` and the stream sinks flush what they were
-  handed and do not close it. **The sentence's first half was too broad as well, and the same
-  preparation qualified it.** It said a resource the sink opens itself is closed on
-  `shutdown()`, and six sinks build a client they never close; it now excepts them: "except
-  that the four AWS sinks and `GooglePubSubSink` never close the client they build, and
-  `KafkaSink` flushes the producer it builds without closing it". The bullet now speaks only
-  of what a sink's own `close()` does, and leaves when the library calls it to the
-  *`configure(...)`* paragraph, since a sink that never receives an event may not be closed at
-  all (the item *A sink that never receives an event is closed in some orders of calls and left unclosed in
-  others*, now under *Resolved*: since SPEC-112 such a sink is closed at exit). Read at `a03c1fa9`, and run in the first diff review with a
-  recording client for each sink, owned and injected, which agreed:
-  each builds its client in `__init__` when none is passed (`sinks/sqs.py:211`, `sns.py:200`,
-  `kinesis.py:96`, `firehose.py:93`, `pubsub.py:173`, `kafka.py:332`); the four AWS `close`
-  methods have no body but a docstring, `GooglePubSubSink.close` waits for its unconfirmed
-  publishes and `KafkaSink.close` flushes the producer; none of the six has a base class or a
-  finalizer, and none of the six modules holds a `.close()`, `.stop()` or `.shutdown(` call.
-  `SentrySink` is not named there because it builds no client: it imports `sentry_sdk` and
-  flushes it, and `HTTPSink` holds no connection between requests. **The
-  ruling is still open**: whether these two sinks should
-  leave an injected client open, as `RabbitMQSink` now does, has not been decided, and this
-  item stays open for it and for the roster.
+- ~~**`AzureEventHubsSink` and `NATSSink` each close a client the caller passed in, against the README's *Ownership* sentence**~~ → **closed by SPEC-118**; struck and moved under *Resolved*.
 
-- **`RabbitMQSink.close()` in a forked child closes the channel and the owned connection it
-  inherited** (invariant 12; SPEC-107, Out of Scope, 2026-11-27; present before SPEC-107, which
-  left it as it was for the channel and an owned connection; read from the code as SPEC-107's merge left it,
-  not run). The library never closes an inherited sink in a child, because `_lifecycle.releasable`
-  refuses it, so this is the call a caller makes directly. `sinks/rabbitmq.py` reads no pid:
-  `close` (`:444`) hands `_release` to the guard (`:463`), and `ClosedGuard.close` in a child
-  adopts its state, turns an inherited `CLOSING` back to `OPEN` and runs the release unless the
-  parent had already closed the sink. The release then closes the channel and, when the sink
-  opened it, the connection, both over a socket the parent still uses. `NATSSink.close`
-  (`sinks/nats.py:1662`) and `SQLiteSink.close` (`sinks/sqlite.py:436`) compare the pid first and
-  return having touched nothing. Since SPEC-107 a borrowed connection is left open in a child as
-  in the parent. SPEC-107's second diff reviewer ran it once on macOS against a real broker with
-  `pika` 1.4.4, on a borrowed connection with `confirm` off and on, and after a child's direct
-  `close()` the parent kept publishing and reading, before SPEC-107 and after it; an owned
-  connection and Linux were not measured. **Closed by** a
-  decision on what a caller's `close()` of this sink does in a child, and if it is to touch
-  nothing, a pid comparison before the guard as the two siblings have, held by a test under a
-  real `os.fork`.
+- **The exit treats every shipped sink over an injected client as the caller's own, though only four
+  of the sixteen call into that client at `close()`** (invariant 5; filed by SPEC-118 on
+  2026-12-01, which left it Out of Scope). Since SPEC-112 the exit's closes of handed sinks treat a
+  shipped sink over a client, producer or connection the caller injected as the caller's own
+  (`_fork._holds_an_injected_client`, read by `_lifecycle._the_packages_own`), because its close
+  called into the caller's object; `_the_packages_own`'s docstring gives that reason ("whose
+  `close` or `flush` its own runs", `_lifecycle.py:5250-5251` at `a92095fc`). The set it flags is
+  the sixteen sinks that set `_owns_client`, `_owns_producer` or `_owns_connection`
+  (`tests/test_injected_client_roster.py`'s `EXPECTED_CLASSES`). Of those, exactly four call into
+  an injected client at `close()`, as `tests/test_injected_ownership_roster.py`'s allowed table
+  records and its recording doubles show: `KafkaSink` and `SentrySink` flush it, and `PostgresSink`
+  and `SQLiteSink` commit on it. The other twelve make no call on it, and since SPEC-118 FR-001
+  that includes `AzureEventHubsSink` and `NATSSink`, so for those twelve the reason does not hold.
+  SPEC-118 kept the classification because changing it is a change to the exit in
+  `_lifecycle.py`, which two other specs of the triage arc were changing at the same time, and it
+  qualified `_fork._holds_an_injected_client`'s docstring to point here. Two rows of
+  `tests/test_handed_sink_exit_close.py`, `injected-producer-written` and
+  `injected-producer-collected`, now expect `{}`: the sink never closes the producer, and the exit,
+  classing the sink as the caller's, closes no handed sink, so the caller's object stays open.
+  **Closed by** a decision on which of the sixteen sinks `_holds_an_injected_client` flags the exit
+  classes as the package's own, given that only four of them call into the caller's object at
+  `close()`, the `_lifecycle.py` change and docstring that decision asks for, and the rows of
+  `tests/test_handed_sink_exit_close.py` it moves, those two among them.
+
+- **A caller's direct `close()` in a forked child of a guarded sink with no pid comparison**
+  (invariant 12; filed by SPEC-118 on 2026-12-01, which left it Out of Scope; read from the code,
+  not run). The library never closes an inherited sink in a child, so this is the call a caller
+  makes directly. `ClickHouseSink`, the socket sinks through `SocketTransport`, the file sinks,
+  `AzureEventHubsSink`, `KafkaSink`, `MongoDBSink`, `PostgresSink` and the Redis pair compare no
+  pid in `close()`, so in a child the closed guard adopts the inherited state and runs the
+  release as in the parent. Whether any of those releases ends a transport the parent still uses
+  was not measured. `RabbitMQSink` had the same shape and, on Linux against a real broker, its
+  child's close lost the parent's next publish or hung its next `emit` (SPEC-118 M4); SPEC-118
+  changed that sink alone, as its item asked. `NATSSink` and `SQLiteSink` compare the pid first.
+  **Closed by** measuring each against a real service, on Linux, under a real `os.fork`, and for
+  any that harms the parent, a pid comparison before the guard as the three siblings have, held by
+  a test under a real `os.fork`.
+
+- ~~**`RabbitMQSink.close()` in a forked child closes the channel and the owned connection it inherited**~~ → **closed by SPEC-118**; struck and moved under *Resolved*.
 
 - **The integration harness probes RabbitMQ with a bare TCP connect, which a broker that has not
   begun serving answers** (no invariant: it concerns the integration harness; seen once, by
@@ -2368,10 +2311,92 @@ an item leaves this list when a spec closes it, not because the arc names it.
   so the number of calls a run makes depends on how fast each poll returns; this records the
   sighting and claims no cause. So the two `NATSSink` tests and the socket ack test are what this
   item is still open for.
+  **One more sighting, added by SPEC-118's session on 2026-12-01.**
+  `tests/test_socket_close_corpus.py::test_frames_a_closed_peer_discarded_are_every_one_counted_on_one_line[rst-before-end-unread-ack-wait]`
+  failed once in a full run for SPEC-114 and passed three isolated reruns. SPEC-118's session did
+  not reproduce it at `a92095fc` on macOS: four full parallel suites, at one-minute load averages
+  of 5.27, 88.81 and 23.59 when the first three started, the fourth running in the background
+  while the corpus file ran 15 times under `-n 6` at load averages from 176.68 down to 91.59, and
+  every run exited 0. The raw note is `spec-118-socket-corpus-flake.md` in the shared side-session
+  notes folder. The sighting changes nothing in the socket transport, and the item is now open for
+  this test as well.
+  **And one more, reported to SPEC-118's session on 2026-12-01.**
+  `tests/test_sink_ownership.py::test_a_runaway_container_trips_the_ceiling_and_refuses_everything`
+  failed once on CI under Python 3.13, in run 46688760238 on Dependabot PR #446, which bumps only
+  `zizmor-action`, with `AssertionError: the *parent's* stamp walk is bounded too` at
+  `tests/test_sink_ownership.py:550`; the other 14185 tests passed. The orchestrating session
+  reported it; SPEC-118's session neither reproduced nor examined it, and made no fix. The item is
+  now open for this test as well.
 
 - ~~**A sink that never receives an event is closed in some orders of calls and left unclosed in others**~~ → **closed by SPEC-112**; struck and moved under *Resolved*.
 
 - ~~**A `shutdown()` made before anything is logged is not terminal**~~ → **closed by SPEC-112**; struck and moved under *Resolved*.
+
+- **`_retry.usable_timeout` lets a non-builtin number through, so a `Decimal` timeout is accepted
+  and every emit then fails** (invariant 13; filed by SPEC-118 on 2026-12-01 from its second diff
+  review's system frame, outside that spec's criteria, and not fixed). `usable_timeout` reads its
+  value through `_exact_number`, which converts only an `int` or `float` and returns anything else
+  unchanged, and a `Decimal` passes `0 < exact <= threading.TIMEOUT_MAX`, so the floor side keeps
+  it (`usable_timeout(Decimal(5), 1.0)` returns `Decimal('5')`). The constructors then accept it,
+  and the waits it reaches refuse it later: `NATSSink(publish_timeout=Decimal(5))` counts its
+  `emit` as raised, `SinkDeliveryError` with `failed` at 1, and its `flush()` and `close()` raise
+  `TypeError`; every `emit` of `KafkaSink(flush_timeout=Decimal(5))` fails; and
+  `GooglePubSubSink(overflow_timeout=Decimal(5))` fails its `emit` and raises `TypeError` from
+  `close()`. Identical at `a92095fc`, so SPEC-118's bound did not cause it. `usable_timeout`'s
+  docstring, "A non-number is passed to the comparison unchanged and raises its own `TypeError`",
+  and its `Raises: None.` are false for a `Decimal`. **Closed by** an `exact_seconds` type
+  judgement before the floor at `usable_timeout`'s three callers (`kafka.py`, `nats.py`,
+  `pubsub.py`), with the docstring corrected.
+
+- **`tests/test_multi_engine_children.py::test_a_natssink_child_delivers_a_young_stalls_batch_whole[exit]`
+  is flaky under load, and its ledger and its arrivals disagree** (invariant 2; reproduced by
+  SPEC-118's system-frame diff reviewer on 2026-12-01, not investigated). In a Linux `python:3.12`
+  container, 193 of 200 events reached the sink while the ledger read `delivered=200,
+  sink_lost=0`, an uncounted shape. Looped 80 times under 8-way parallel load it failed 3 times at
+  `46252042` and 3 times at `a92095fc`, so it predates SPEC-118. Run alone and serially in the
+  same container by SPEC-118's execution-frame reviewer, it failed 19 times in 20 ("198 of 200")
+  at `558af8b1`, at `main` `c4f5d6ab` and at `a92095fc` alike, while CI on ubuntu stays green; so
+  it is not load alone, and the container is the reproduction. **Closed by** finding why the
+  ledger's count and the sink's arrivals disagree, and fixing whichever is wrong.
+
+- **A borrowed `RabbitMQSink`'s forked child can still lose an event, uncounted, before its first
+  failed publish, and take the caller's connection with it** (invariants 2 and 12; filed by
+  SPEC-118 on 2026-12-01 from its execution-frame review, not fixed; a ruling for Andrew). Andrew's
+  ruling of 2026-12-01 keeps a borrowed child publishing on its inherited channel until its first
+  failed publish. In that window, if the parent closes or resets the sink's channel while the
+  child still holds its copy, the child's next publish succeeds in the child, and the broker,
+  which no longer holds that channel number, answers `504 CHANNEL_ERROR - expected
+  'channel.open'` and closes the caller's connection; the child's event is lost with nothing
+  counted. Measured on Linux with pika 1.4.4 against a real broker, by the reviewer's fork
+  scenario that closes the sink's channel in the parent and then publishes in the child. Pika's
+  stream abort also calls `shutdown(SHUT_RDWR)` on the shared socket, so any stream termination in
+  a child would take the parent's connection down too; that path was not triggered. **Closed by**
+  a ruling on whether a borrowed child refuses from its first publish, not only after a failure,
+  and the code and test that ruling asks for.
+
+- **`shutdown()` in an owned `RabbitMQSink`'s forked child that reconnected never closes the
+  child's own connection** (invariant 5; filed by SPEC-118 on 2026-12-01 from its
+  execution-frame review, not fixed). After a failed publish the child reconnects with a
+  connection of its own (`_conn_pid` is the child's), but the exit's closes treat the configured
+  sink as one the child inherited (`inherited_sink=True`) and close nothing, so that connection is
+  dropped when the child exits and the broker logs "client unexpectedly closed TCP connection".
+  Nothing was lost. Reproduced by the reviewer's worker fork script, which configures an owned
+  sink, forks, fails one publish in the child and shuts down. **Closed by** the exit's
+  classification learning that a child opened this connection itself, which is a change to
+  `_lifecycle.py`, outside SPEC-118.
+
+- **A failed run's dropped event is invisible** (invariant 2; filed by SPEC-118 on 2026-12-01 from
+  its execution-frame review, not fixed). With `[unencodable, rejected]` in one direct `emit`,
+  `RabbitMQSink.emit` raises "delivered none of 2 event(s): rejected 1, unresolved 0, raised 0",
+  `losses()` reads `dropped=0, failed=1`, and SPEC-069's encoding line is never written:
+  `_engine.py` zeroes `dropped` when the run failed (about `:2009`), and registers the encoding
+  line `SETTLED`, so `_committed(settled=False)` skips it (about `:2012`). Invariant 2 assigns a
+  failed run's drops to its catcher, but the raise's terms carry no dropped term for it to count.
+  Only a direct `emit` with a hand-built batch reaches it, since assembly coerces every value.
+  Other sinks differ: `RedisListSink` counts both events in `failed`, and `SQSSink` with a
+  `SenderFault` counts `dropped=1, failed=1`. Real at `a92095fc` and at `main` `c4f5d6ab`,
+  reproduced by the reviewer's drop scripts for `RabbitMQSink`, `RedisListSink` and `SQSSink`.
+  **Closed by** a dropped term on a failed run's raise, or a recorded decision that it stays.
 
 - **`tests/test_sanitize.py::test_the_finite_path_is_not_measurably_more_expensive` failed
   once under load and was not investigated** (no invariant is claimed, since the failure was
@@ -3344,6 +3369,157 @@ an item leaves this list when a spec closes it, not because the arc names it.
   spelling, an `async def` method and a module-level function, each failed against the old walk
   and pass now.
   The CI evidence is in a comment on this spec's PR, which its squash commit on `main` names.
+
+- ~~**`NATSSink`'s float timeouts are forwarded to the driver unchecked**~~ (SPEC-066, found while
+  closing the int doors; invariant 13). `connect_timeout`, `reconnect_time_wait` and
+  `drain_timeout` go into `nats.connect(**supplied)` exactly as given whenever they are not
+  `None` — no type check and no value check — so a `nan`, `inf` or a negative reaches `nats-py`
+  from the constructor. SPEC-061 also reads `drain_timeout` for the sink's own close deadline,
+  through `usable_timeout`, so a non-number there now raises that comparison's unnamed `TypeError`
+  at construction, while the driver still receives it unjudged. They are float doors, not the int
+  doors SPEC-066 closed, and `nats.py` was being rewritten by SPEC-061 while SPEC-066 was built,
+  so SPEC-066 changed only `max_reconnect_attempts` there. **Closed by** judging each by the
+  sink-delivery rule — refused if no value of that kind has a working configuration to protect,
+  floored through `usable_timeout` if one does.
+  → **closed by SPEC-118** (2026-12-01): FR-004 judges each where it is written, by what the
+  driver did with each value against a real server, a refused port and a silent listener (M1 in
+  `spec-118-measurements.md`). A non-number for any of the three is a `TypeError` through
+  `exact_seconds`. A `connect_timeout` of `0`, a negative or `nan` is refused with `ValueError`,
+  since none connected and a `nan` killed the loop thread on macOS; `inf` or a value above
+  `threading.TIMEOUT_MAX` is floored and not forwarded. A negative or `nan` `reconnect_time_wait`
+  is floored to the `0` it already behaved as, and forwarded; an unbounded one is floored. A
+  `drain_timeout` that `usable_timeout` replaces is no longer forwarded. Each is judged before
+  `refuse_with_injected` and before any loop, thread or client exists. Recorded in the
+  sink-delivery decision *A bad argument is floored if it works and refused if it is already
+  broken; a new one is refused*; `tests/test_sinks_nats.py` holds each judgement.
+
+- ~~**A `float` timeout too large for a socket constructs and fails every `emit`**~~ (SPEC-066
+  second diff review, found while closing the int doors; invariant 13). `_retry.require_timeout`
+  accepts any positive finite number, and `socket.settimeout` raises `OverflowError` above about
+  `9.2e9` seconds (the platform's `PyTime_t`), so `HTTPSink(timeout=1e10)` constructs and no
+  `emit` can deliver. ~~Its `emit` raises that `OverflowError` uncounted — not an `OSError`, so the
+  retry guard never sees it.~~ Since SPEC-070 FR-001 the HTTP family catches it — since SPEC-073
+  in `HTTPSink._exchange`, the one classification the round and `_send` share — counts the
+  request in `failed` at its one attempt with a `connection error, OverflowError` line and raises
+  `SinkDeliveryError`, every `emit` (*A sink declares what it retries, and anything else fails at
+  once*); the value still never delivers, so the item stays open. It is a `float` door of SPEC-049's, not an `int` door, so SPEC-066 did not change it.
+  **Closed by** an upper bound in `require_timeout` at what the socket accepts, refused rather
+  than floored if no value above it delivers — once the bound and its message are settled.
+  → **closed by SPEC-118** (2026-12-01), under Andrew's ruling of that day: FR-005 bounds
+  `require_timeout` at `threading.TIMEOUT_MAX` on every caller, with no exemption, refusing a
+  value above it with `ValueError` (`<owner> <name> must be at most threading.TIMEOUT_MAX
+  (9223372036.0) seconds, not <value>`) before any client, socket or connection is built, and
+  FR-006 floors such a value to the caller's default through `usable_timeout`, as `inf` is, and
+  caps `NATSSink._run`'s thread wait at the bound. The "about `9.2e9`" above was measured as
+  `PyTime_t`'s range, 9223372036.854775807 s (M2); the bound is Python's published
+  `threading.TIMEOUT_MAX`, 0.85 s below it. Four arguments that delivered with `1e10`,
+  `RabbitMQSink`'s three timeouts and the UDP `SocketTransport.timeout`, are now refused, an
+  approved exception to invariant 10. Recorded in the same decision;
+  `tests/test_sink_retry.py`'s census derives every `require_timeout` caller from the AST.
+
+- ~~**`AzureEventHubsSink` and `NATSSink` each close a client the caller passed in, against the
+  README's *Ownership* sentence**~~ (found while SPEC-107 was authored and built, 2026-11-27; present
+  on `71fb3b9c`, before SPEC-107, which changed neither sink; recorded and not fixed; no invariant:
+  invariant 5 is about the library closing a sink, not about what a sink's own release does to a
+  client inside it). `README.md:645` says of every sink that "an injected one is left open for you
+  to manage". Line numbers are at `71fb3b9c`. `AzureEventHubsSink._release`
+  (`sinks/eventhubs.py:439`) calls `self.producer.close()` (`:454`) under no ownership test, the
+  class keeps no ownership flag, and `tests/test_sinks_eventhubs.py::test_close_closes_producer`
+  builds the sink with `producer=` and asserts the producer closed, as SPEC-010 FR-009's "`close()`
+  closes the producer" has it. `NATSSink` closes an injected client by design:
+  `_close_on_loop` reads the client's `close` (`sinks/nats.py:1735`) whoever built the client,
+  `_owns_client` being read only for the probe (`:1370`); `close`'s docstring says an injected
+  client's "subscriptions are closed rather than drained"; SPEC-061 FR-004 AC-10 asks for it; and
+  `tests/test_sinks_nats_liveness.py::test_an_injected_client_is_closed_under_the_deadline_and_never_flushed_or_drained`
+  pins it. The Redis pair, `ClickHouseSink`, `MongoDBSink`, `PostgresSink` and `SQLiteSink` leave
+  an injected client or connection open, and since SPEC-107 `RabbitMQSink` does
+  (`docs/decisions/sink-lifecycle/rabbitmqsink-closes-the-channel-it-opened-and-never-a-connection-it-was-handed.md`,
+  which speaks for that sink alone). The other sinks that take an injected `client=`, `producer=`,
+  `stream=` or `opener=` were not read for this item. ~~Whether these two sinks change or the
+  README's universal wording does is a product call that has not been made.~~ **Closed by** a
+  ruling on whether these two sinks go on closing a client they were handed, the sink or README
+  change that ruling asks for, and then a roster derived from the sinks that asserts what the
+  ruling says of every injected client, which SPEC-107 deliberately did not build
+  because it would have ruled on sinks that spec did not change.
+  **The README names the two since the 1.3.0 release preparation** (2026-11-29, Andrew's
+  decision; no sink changed). Its *Ownership* rule for an injected resource now reads "It
+  leaves an injected one open for you to manage, except that `AzureEventHubsSink` closes a
+  `producer=` you passed in, and `NATSSink` closes a `client=` you passed in, without flushing
+  or draining it first", "It" being a sink's own `close()`, and the 1.3.0 notes say the same
+  under *Known gaps* and in SPEC-107's entry. So the README no longer contradicts the code, and
+  this item's lead describes it as it was filed. For that sentence the other sinks were read, at
+  `a03c1fa9`, from each sink's `close`
+  and release bodies and a search of `src/log_foundry/sinks/` for a call that closes, stops,
+  disconnects or releases what the sink was handed, and not run: `ClickHouseSink`,
+  `MongoDBSink`, `PostgresSink`, `SQLiteSink`, the Redis pair and `RabbitMQSink` close it only
+  under an ownership flag, the two SQL sinks committing on it first; the AWS sinks,
+  `GooglePubSubSink`, `HTTPSink` with the sinks built on it, and `LoggingSink` close nothing
+  they were handed; and `KafkaSink`, `SentrySink` and the stream sinks flush what they were
+  handed and do not close it. **The sentence's first half was too broad as well, and the same
+  preparation qualified it.** It said a resource the sink opens itself is closed on
+  `shutdown()`, and six sinks build a client they never close; it now excepts them: "except
+  that the four AWS sinks and `GooglePubSubSink` never close the client they build, and
+  `KafkaSink` flushes the producer it builds without closing it". The bullet now speaks only
+  of what a sink's own `close()` does, and leaves when the library calls it to the
+  *`configure(...)`* paragraph, since a sink that never receives an event may not be closed at
+  all (the item *A sink that never receives an event is closed in some orders of calls and left unclosed in
+  others*, now under *Resolved*: since SPEC-112 such a sink is closed at exit). Read at `a03c1fa9`, and run in the first diff review with a
+  recording client for each sink, owned and injected, which agreed:
+  each builds its client in `__init__` when none is passed (`sinks/sqs.py:211`, `sns.py:200`,
+  `kinesis.py:96`, `firehose.py:93`, `pubsub.py:173`, `kafka.py:332`); the four AWS `close`
+  methods have no body but a docstring, `GooglePubSubSink.close` waits for its unconfirmed
+  publishes and `KafkaSink.close` flushes the producer; none of the six has a base class or a
+  finalizer, and none of the six modules holds a `.close()`, `.stop()` or `.shutdown(` call.
+  `SentrySink` is not named there because it builds no client: it imports `sentry_sdk` and
+  flushes it, and `HTTPSink` holds no connection between requests. **The
+  ruling is still open**: whether these two sinks should
+  leave an injected client open, as `RabbitMQSink` now does, has not been decided, and this
+  item stays open for it and for the roster.
+  → **closed by SPEC-118** (2026-12-01), on Andrew's ruling Q10 of 2026-11-30 that both sinks
+  leave an injected client open. FR-001: `AzureEventHubsSink._release` closes the producer only
+  under `_owns_producer`, and `NATSSink._close_on_loop` runs `client.close()` only for a client
+  it connected, so the sink makes no call on an injected client at close while it still settles
+  its tasks, stops its loop and joins its thread. With a real client connected on the caller's
+  loop, the old close lost a core event still in the client's buffer, uncounted (M5);
+  `tests/integration/test_nats.py`'s injected-client test holds that against a real server.
+  FR-002 built the roster: `tests/test_injected_ownership_roster.py` derives every constructor
+  argument that hands a sink an object and checks each injected resource by behaviour, failing
+  closed on one it cannot classify. The README's *Ownership* sentence lost its two exceptions.
+  Decision: *A sink's own `close()` leaves an injected client open, and a roster derived from the
+  constructors holds every sink to it* (`docs/decisions/sink-lifecycle/`). What the library's
+  exit does with such a sink is a new item under *Open*, "The exit still treats
+  `AzureEventHubsSink` and `NATSSink` over an injected client as the caller's own…".
+
+- ~~**`RabbitMQSink.close()` in a forked child closes the channel and the owned connection it
+  inherited**~~ (invariant 12; SPEC-107, Out of Scope, 2026-11-27; present before SPEC-107, which
+  left it as it was for the channel and an owned connection; read from the code as SPEC-107's merge left it,
+  not run). The library never closes an inherited sink in a child, because `_lifecycle.releasable`
+  refuses it, so this is the call a caller makes directly. `sinks/rabbitmq.py` reads no pid:
+  `close` (`:444`) hands `_release` to the guard (`:463`), and `ClosedGuard.close` in a child
+  adopts its state, turns an inherited `CLOSING` back to `OPEN` and runs the release unless the
+  parent had already closed the sink. The release then closes the channel and, when the sink
+  opened it, the connection, both over a socket the parent still uses. `NATSSink.close`
+  (`sinks/nats.py:1662`) and `SQLiteSink.close` (`sinks/sqlite.py:436`) compare the pid first and
+  return having touched nothing. Since SPEC-107 a borrowed connection is left open in a child as
+  in the parent. SPEC-107's second diff reviewer ran it once on macOS against a real broker with
+  `pika` 1.4.4, on a borrowed connection with `confirm` off and on, and after a child's direct
+  `close()` the parent kept publishing and reading, before SPEC-107 and after it; an owned
+  connection and Linux were not measured. **Closed by** a
+  decision on what a caller's `close()` of this sink does in a child, and if it is to touch
+  nothing, a pid comparison before the guard as the two siblings have, held by a test under a
+  real `os.fork`.
+  → **closed by SPEC-118** (2026-12-01): FR-003, on the coordinator's ruling in its plan review
+  that a process sends close frames only on a connection it opened itself. `RabbitMQSink` records
+  `_conn_pid` at construction and whenever `_active_channel` opens a connection; `close()` returns
+  before the guard in any other process, and `_reset`, which a child also ran after a failed
+  publish or probe, drops its references there without closing. A child that reconnected closes
+  its own connection normally. Measured on Linux against a real broker (M4), where macOS showed no
+  harm: on a borrowed connection the parent's next unconfirmed publish was lost uncounted, and on
+  an owned one the parent's next `emit` hung. `tests/test_sinks_rabbitmq_fork.py` holds it under a
+  real `os.fork`, and `tests/integration/test_rabbitmq.py`'s forked-child test against a real
+  broker, whose criterion reddens only on Linux and so settles on the spec's PR integration run.
+  Recorded in the RabbitMQ ownership decision (`docs/decisions/sink-lifecycle/`), whose *What this
+  does not settle* paragraph is retired.
 
 - ~~**A timed-out JetStream publish is not retried, and cannot safely be**~~ (SPEC-047, Out of Scope).
   A lost ack is indistinguishable from a lost publish, so re-sending duplicates whatever landed
@@ -5477,7 +5653,9 @@ and a third copy is a fork with no merge.
   (SPEC-061, M10). So the server round trip before a publish, the confirmation after a core batch
   and the round trip at close apply only to a client the sink built from `servers=`; an injected
   `client=` keeps the driver's `is_connected` flag as its only guard, is never probed, and is
-  closed rather than drained. A caller who injects a client owns its liveness.
+  ~~closed rather than drained~~ left open (SPEC-118 FR-001, Andrew's ruling Q10 of 2026-11-30:
+  the sink's `close()` makes no call on it). A caller who injects a client owns its liveness, and
+  closes it.
 
 - **An event logged from a task that outlives its span leaves its trace.** `contextvars` copies the
   same `Span` object into every task created inside a span, so a fire-and-forget `create_task` can

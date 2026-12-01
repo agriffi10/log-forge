@@ -8,6 +8,16 @@ description: "the arming fires **before** the emit, because what must be recorde
 
 ## History
 
+### 2026-12-01
+
+- **Marked, rule unchanged.** SPEC-118 FR-001 (Andrew's ruling Q10 of 2026-11-30) made
+  `AzureEventHubsSink` and `NATSSink` leave an injected client open, so the reason the 2026-11-30
+  entry gives for treating such a sink as the caller's, that its close calls into the caller's
+  object, no longer holds for those two. The exit still classifies them as the caller's own
+  (`_fork._holds_an_injected_client`); SPEC-118 left that classification alone, because changing it
+  is a change to the exit in `_lifecycle.py`, and filed it under `docs/architecture.md` §12. The
+  marker sits in that entry.
+
 ### 2026-11-30
 
 - **Narrowed** by Andrew's ruling of 2026-11-30, after SPEC-112's fourth diff review: the exit's
@@ -18,7 +28,11 @@ description: "the arming fires **before** the emit, because what must be recorde
   a wider reach because a static read cannot see everything a caller's code reaches: a proxy, a
   helper object, a nested container, a bound method or a closure each hid a member, and the exit
   closed it a second time. A shipped sink over a client, producer or connection the caller
-  injected is the caller's too, since its close calls into the caller's object. Once the library
+  injected is the caller's too, since its close calls into the caller's object (*superseded in
+  part by SPEC-118 FR-001: the close of an `AzureEventHubsSink` or `NATSSink` no longer calls into
+  an injected client; the classification is unchanged for them, and whether it should change is
+  open in `docs/architecture.md` §12, "The exit still treats `AzureEventHubsSink` and `NATSSink`
+  over an injected client as the caller's own…"*). Once the library
   has closed such a sink in the process, alive or collected since, or while one it writes to is
   alive, the exit closes none of them, since that sink's
   `close()` reached a handed sink through a closure and closed it again (measured); and a shipped

@@ -39,7 +39,6 @@ from __future__ import annotations
 import ast
 import asyncio
 import contextlib
-import math
 import pathlib
 import re
 import threading
@@ -728,7 +727,10 @@ def test_matrix_cell(cell_id: str, monkeypatch, capsys) -> None:
         assert elapsed <= P + 1.0 or cell.call == "close", f"{cell_id}: {elapsed:.2f}s"
         if cell.call == "close":
             assert elapsed <= D + LOOP_JOIN_TIMEOUT + 0.5, f"{cell_id}: close {elapsed:.2f}s"
-            assert "close" in fake.calls
+            if cell.owned:
+                assert "close" in fake.calls
+            else:
+                assert "close" not in fake.calls, f"{cell_id}: SPEC-118 FR-001, left open"
             assert not sink._thread.is_alive(), f"{cell_id}: the loop thread outlived close()"
         else:
             assert cancelled == 0, f"{cell_id}: the sink cancelled a PONG wait"
@@ -825,8 +827,7 @@ def test_matrix_drain_timeout_that_bounds_nothing_falls_back(monkeypatch, value)
         monkeypatch, factory=lambda: MatrixFake(silent_after=0), drain_timeout=value
     )
     assert sink._drain_timeout == DEFAULT_CLOSE_TIMEOUT
-    forwarded = module.calls[0][1]["drain_timeout"]
-    assert forwarded == value or (math.isnan(value) and math.isnan(forwarded))
+    assert "drain_timeout" not in module.calls[0][1], "SPEC-118 FR-004: a fallback is not sent"
     elapsed, error = _timed(sink.close)
     assert isinstance(error, TimeoutError) and "closing PING" in str(error), error
     assert elapsed <= DEFAULT_CLOSE_TIMEOUT + LOOP_JOIN_TIMEOUT + 0.5, f"{elapsed:.2f}s"
