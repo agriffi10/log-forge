@@ -360,21 +360,25 @@ def _gate_is_set() -> None:
 MODULE_FLOORS: dict[str, int] = {
     "test_postgres": 89,
     "test_redis": 2,
-    "test_kafka": 2,
+    "test_kafka": 4,
     "test_logstash": 2,
     "test_nats": 13,
     "test_pubsub": 2,
-    "test_mongo": 1,
-    "test_rabbitmq": 1,
+    "test_mongo": 3,
+    "test_rabbitmq": 5,
     "test_clickhouse": 107,
 }
 """The least each module may contribute to a full run, keyed by file stem.
 
 A floor rather than an exact count so adding a test is not a two-file edit; a *per-module* floor
 rather than one total so a whole service dropping out cannot be masked by another module's
-tests. The numbers are what each module ships today, not a target. ``test_clickhouse`` and
-``test_postgres`` rose with SPEC-113 FR-007's hostile-value corpus (104 and 78 of their cases), so
-a corpus that stops running cannot hide behind the modules' other tests.
+tests. Each number is what its module passed in a full run when the floor was last raised. A new
+test does not have to raise it, and a floor below what its module passes cannot see a test lost.
+A floor is raised by reading a full run's per-module pass counts from the runner, never the
+source: the status characters of each file's progress output on the `-n 0` step, counting the
+continuation lines a long module wraps onto. ``test_clickhouse`` and ``test_postgres`` rose with
+SPEC-113 FR-007's hostile-value corpus (104 and 78 of their cases), so a corpus that stops running
+cannot hide behind the modules' other tests.
 """
 
 

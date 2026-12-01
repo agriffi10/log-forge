@@ -22,13 +22,21 @@ there, are where such a defect shows.
 **What the decision accepts.** A defect that needs macOS to appear is found by the local gates or
 by a user, never by CI. The open item that carried this recommendation is finding 23 of
 `docs/audits/2026-11-14-post-1.2.0-audit.md`, filed in `docs/architecture.md` §12 as *CI cannot
-see a hang, a platform difference or an untested line*; the rest of that item stays open, and this
-part of it does not.
+see a hang, a platform difference or an untested line*; the rest of that item was closed by
+SPEC-115, and what of it was built, declined and not taken is recorded in *CI measures coverage and
+bounds every job; a required status check and free-threaded builds were declined*.
 
 **Do NOT build:** a macOS leg in the test job, which is what was offered and declined. Reopening it
 is Andrew's call.
 
 ## History
+
+### 2026-11-30
+
+- **Pointer updated** at SPEC-115's completion: the rest of §12's CI item is closed, so the clause
+  saying it stays open now names
+  `ci-measures-coverage-and-bounds-every-job-a-required-status-check-and-free-threaded-builds-were-declined.md`
+  in this area. The fence and the reasoning are unchanged.
 
 ### 2026-11-14
 

@@ -750,6 +750,13 @@ specs:
     depends_on: []
     arc: "section-12-triage"
     path: "docs/specs/SPEC-113-sink-side-delivery-fixes.md"
+  - id: "SPEC-115"
+    title: "CI and Gate Hygiene"
+    description: "Closes four open items in architecture.md §12 about what CI and the repository's own gates can see: CI measures coverage and every workflow job carries a timeout, the five same-repository references take the self-repository form, the integration floors rise to what each module passes, and a roster predicate reads the keyword spelling, for the maintainers who rely on those gates."
+    spec_status: "Completed"
+    depends_on: []
+    arc: "section-12-triage"
+    path: "docs/specs/SPEC-115-ci-and-gate-hygiene.md"
 arcs:
   - name: "assembly-decoration-and-echo-residue"
     order: ["SPEC-055"]
@@ -788,7 +795,7 @@ arcs:
   - name: "robustness"
     order: ["SPEC-017", "SPEC-018", "SPEC-019", "SPEC-020", "SPEC-021"]
   - name: "section-12-triage"
-    order: ["SPEC-113"]
+    order: ["SPEC-113", "SPEC-115"]
   - name: "serverless-usability"
     order: ["SPEC-013"]
   - name: "sink-delivery-correctness"

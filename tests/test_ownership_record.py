@@ -101,7 +101,16 @@ def dead_entry_and_lander(*, pid: int | None = None) -> tuple[int, RecordingSink
     Live ballast of the same types is built first: a sink that was alone in its allocator pool
     empties the pool when it dies, the pool goes back to its arena, and the next build is served
     from another pool — measured, the first such test in a fresh worker then never landed.
+
+    One throwaway landing runs before anything else (:func:`_warm_the_landing_path`), so the
+    landing path has executed once before the landing that counts. A tool that allocates the first
+    time it sees a code path breaks the "nothing allocated" premise above from inside the path:
+    coverage's ``sys.monitoring`` core on Python 3.12 is the one seen, under which the first
+    lander in each process never landed in 10,000 builds, while an unmeasured 3.12 run and 3.13
+    either way landed (SPEC-115's second diff review). The warm-up restores the premise; the
+    landing, its bound and every assertion after it are unchanged.
     """
+    _warm_the_landing_path()
     ballast = [_lifecycle._Entry(RecordingSink(), 0, 0, strong=True) for _ in range(64)]
     doomed = RecordingSink()
     entry = _lifecycle._Entry(doomed, os.getpid() if pid is None else pid, 0, strong=False)
@@ -113,6 +122,23 @@ def dead_entry_and_lander(*, pid: int | None = None) -> tuple[int, RecordingSink
     del ballast
     assert entry.referent() is None, "the precondition: the entry's own sink is dead"
     return target, fresh
+
+
+def _warm_the_landing_path() -> None:
+    """Runs one landing and throws its result away, so a measuring tool has seen the path.
+
+    Whether the throwaway lands does not matter, only that :func:`land_on` and
+    ``RecordingSink``'s construction have run once in this process, so a tool that allocates on a
+    path's first execution has done so before :func:`dead_entry_and_lander` relies on nothing
+    being allocated between a death and the build that lands on it.
+    """
+    warm = RecordingSink()
+    warm_id = id(warm)
+    del warm
+    try:
+        land_on(warm_id)
+    except pytest.fail.Exception:
+        pass
 
 
 def dead_entry_id(*, pid: int | None = None) -> int:

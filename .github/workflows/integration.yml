@@ -84,7 +84,7 @@ jobs:
           python-version: "3.12"
 
       - name: Install Poetry
-        uses: ./.github/actions/install-poetry
+        uses: $/.github/actions/install-poetry
 
       # `--all-extras` rather than only the extras the nine services need. The point of the job
       # is the environment as a consumer has it, and the narrower install would silently drop

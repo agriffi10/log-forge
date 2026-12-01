@@ -11,11 +11,14 @@ permissions:
 jobs:
   # Gate: reuse the existing CI so a publish can never run on a red build.
   test:
-    uses: ./.github/workflows/ci.yml
+    uses: $/.github/workflows/ci.yml
 
   build:
     needs: test
     runs-on: ubuntu-latest
+    # Bounds a hang far below GitHub's six-hour default. The slowest successful run of this job
+    # read for SPEC-115 took 57 s (run 44390955707), so 10 minutes is over ten times that.
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -169,6 +172,10 @@ jobs:
     if: false
     needs: build
     runs-on: ubuntu-latest
+    # Bounds a hang far below GitHub's six-hour default. The slowest successful run of this job
+    # read for SPEC-115 took 85 s (run 33666880088), so 10 minutes is over seven times that.
+    # Set while the job is disabled, so it is bounded the day it is restored.
+    timeout-minutes: 10
     environment:
       name: pypi
       url: https://pypi.org/p/log-foundry
@@ -198,6 +205,11 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/v')
     needs: build
     runs-on: ubuntu-latest
+    # Bounds a hang far below GitHub's six-hour default. The slowest successful run of this job
+    # read for SPEC-115 took 40 s (run 42059341202), so 10 minutes is 15 times that.
+    # Waiting for the `pypi` environment's approval is not running: the job starts once
+    # it is approved, so this cannot cancel a release that is still waiting for one.
+    timeout-minutes: 10
     environment:
       name: pypi
       url: https://pypi.org/p/log-foundry
@@ -226,6 +238,9 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/v')
     needs: publish-release
     runs-on: ubuntu-latest
+    # Bounds a hang far below GitHub's six-hour default. The slowest successful run of this job
+    # read for SPEC-115 took 33 s (run 41692539835), so 10 minutes is over 18 times that.
+    timeout-minutes: 10
     permissions:
       contents: write          # create the release and upload its asset; nothing else
     steps:

@@ -43,6 +43,9 @@ jobs:
   audit:
     name: audit
     runs-on: ubuntu-latest
+    # Bounds a hang far below GitHub's six-hour default. The slowest successful run of this job
+    # read for SPEC-115 took 49 s (run 33427948353), so 10 minutes is over 12 times that.
+    timeout-minutes: 10
     permissions:
       contents: read
     steps:
@@ -58,7 +61,7 @@ jobs:
           python-version: "3.12"
 
       - name: Install Poetry
-        uses: ./.github/actions/install-poetry
+        uses: $/.github/actions/install-poetry
 
       # `--all-extras` is the whole point: runtime dependencies are empty by design, so an audit
       # without the extras audits nothing. `dev` comes along too — this is a supply-chain scan of

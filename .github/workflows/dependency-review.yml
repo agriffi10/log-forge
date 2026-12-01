@@ -16,6 +16,9 @@ jobs:
   review:
     name: review
     runs-on: ubuntu-latest
+    # Bounds a hang far below GitHub's six-hour default. The slowest successful run of this job
+    # read for SPEC-115 took 17 s (run 44115657506), so 10 minutes is over 35 times that.
+    timeout-minutes: 10
     permissions:
       contents: read
       pull-requests: write     # only so comment-summary-in-pr can post

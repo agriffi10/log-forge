@@ -29,8 +29,12 @@ from __future__ import annotations
 
 import ast
 import pathlib
+import types
+
+import pytest
 
 import log_foundry
+from integration.conftest import GATE, MODULE_FLOORS, pytest_sessionfinish
 
 _SINKS = pathlib.Path(log_foundry.__file__).parent / "sinks"
 _INTEGRATION = pathlib.Path(__file__).parent / "integration"
@@ -219,7 +223,7 @@ def test_the_service_rosters_agree_with_each_other() -> None:
     # the conftest's SERVICES/MODULE_FLOORS, and the integration modules on disk. SPEC-038 FR-001
     # AC-1a/AC-1b records what happens without this check -- two rosters drifted twice, once on
     # the trigger and once on the base spelling.
-    from integration.conftest import MODULE_FLOORS, SERVICES
+    from integration.conftest import SERVICES
 
     declared = _compose_services()
     # BOTH directions. The first version asserted only that every SERVICES key was in the compose
@@ -317,3 +321,72 @@ def test_the_marker_pin_names_a_removed_module() -> None:
 
 def test_the_marker_pin_names_an_added_module() -> None:
     assert _marker_findings(set(_PINNED_MARKER | {"extra"})) == ["unexpected: extra"]
+
+
+def _finish(passed: dict[str, int]) -> tuple[list[str], int]:
+    """Runs the integration suite's ``pytest_sessionfinish`` over a stubbed whole-suite session.
+
+    The session, its config and its terminal reporter are plain namespaces holding only what the
+    hook reads: the reporter's ``stats`` and ``write_line``, the config's ``pluginmanager``,
+    ``option.keyword``, ``option.markexpr`` and ``args``, and the session's ``exitstatus``. So the
+    floor check runs in the default suite with no service, and ``_collected_here`` and
+    ``_is_whole_suite`` hold because the reports sit under ``tests/integration/`` and the run names
+    the directory with no selection.
+
+    Args:
+      passed: The passing test count per module stem.
+
+    Returns:
+      The lines the hook wrote, and the session's exit status after it.
+
+    Raises:
+      None.
+    """
+    written: list[str] = []
+    reports = [
+        types.SimpleNamespace(nodeid=f"tests/integration/{stem}.py::test_{i}")
+        for stem, count in passed.items()
+        for i in range(count)
+    ]
+    reporter = types.SimpleNamespace(
+        stats={"passed": reports},
+        write_line=lambda line, **_: written.append(line),
+    )
+    config = types.SimpleNamespace(
+        pluginmanager=types.SimpleNamespace(
+            getplugin=lambda name: reporter if name == "terminalreporter" else None
+        ),
+        option=types.SimpleNamespace(keyword="", markexpr=""),
+        args=["tests/integration"],
+    )
+    session = types.SimpleNamespace(config=config, exitstatus=0)
+    pytest_sessionfinish(session, 0)  # type: ignore[arg-type]
+    return written, session.exitstatus
+
+
+@pytest.mark.parametrize("stem", sorted(MODULE_FLOORS))
+def test_the_floor_check_fires_one_test_short_of_each_floor(
+    stem: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """SPEC-115 FR-005: one passing test short of a module's floor fails the run, naming it.
+
+    Every other module sits exactly at its floor, so the one line written is this module's. The
+    floors are read from ``MODULE_FLOORS``, never copied, so raising one needs no edit here.
+    """
+    monkeypatch.setenv(GATE, "1")
+    passed = dict(MODULE_FLOORS)
+    passed[stem] -= 1
+    floor = MODULE_FLOORS[stem]
+    assert _finish(passed) == (
+        [
+            "",
+            f"INTEGRATION FLOOR: {stem} contributed {floor - 1} passing test(s), floor is {floor}",
+        ],
+        1,
+    )
+
+
+def test_the_floor_check_is_silent_at_every_floor(monkeypatch: pytest.MonkeyPatch) -> None:
+    """SPEC-115 FR-005: a run with every module exactly at its floor writes nothing and passes."""
+    monkeypatch.setenv(GATE, "1")
+    assert _finish(dict(MODULE_FLOORS)) == ([], 0)
