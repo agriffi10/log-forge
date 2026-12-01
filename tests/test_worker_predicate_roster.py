@@ -825,15 +825,6 @@ ROSTER: dict[tuple[str, str, int], tuple[str, str]] = {
             "are read, and a marked one is put back instead of released."
         ),
     ),
-    ("_flush_live_sink", "released(sink)", 0): (
-        MOMENT,
-        (
-            "SPEC-116 FR-001's flush twin, asked after the flush has marked the sink: whether the "
-            "library is closing or has closed it, in which case its close is in hand and the flush "
-            "skips it. Not the owed record, which a sink a swap kept and ceded has left while it is "
-            "still live (the system-frame review's f6)."
-        ),
-    ),
     ("Runtime._move", "self.live_worker()", 0): (
         LIVENESS,
         (
@@ -1032,7 +1023,7 @@ ROSTER: dict[tuple[str, str, int], tuple[str, str]] = {
             "decides by `held`; liveness here only records whether the worker the change "
             "retargets can write again. A retired worker was claimed in the same section that "
             "retired it, so it cannot write the taken sink; an unretired one, as in a forked child "
-            "continuing a stop, may, so its change keeps its arm."
+            "continuing a stop, may, so its change keeps an arm, withheld since SPEC-119."
         ),
     ),
     ("_CloseRegistry._enter", "self._in_flight.get(id(sink))", 0): (
@@ -1149,20 +1140,277 @@ ROSTER: dict[tuple[str, str, int], tuple[str, str]] = {
             "being set, since a process has one worker."
         ),
     ),
-    ("_swap_sink", "not op.withheld or joining", 0): (
+    ("<module>", "('owed', '_written', '_after', 'withheld')", 0): (
         MOMENT,
         (
             "matched by the `held` sentinel inside `withheld`, and kept because over-matching "
-            "demands a classification: it asks no worker anything. It is the record's question "
-            "of the moment - has a stop's `_close_owed` take taken the sink this change installs "
-            "since the config named it (SPEC-097 FR-001) - and, if so, the no-worker branch does "
-            "not arm that sink again, unless its section cedes a kept sink into that sink's graph, "
-            "whose close then rests on the holder being owed (SPEC-108 FR-001)."
+            "demands a classification: it asks no worker anything. It is "
+            "`_CloseRegistry._FORK_SKIP`, naming the withheld record (SPEC-119) among the records "
+            "that hold sinks and are kept out of the fork repair walk."
+        ),
+    ),
+    ("_CloseRegistry._unrecord", "self.withheld.get(id(sink))", 0): (
+        MOMENT,
+        (
+            "matched by the `held` sentinel inside `withheld`, and kept because over-matching "
+            "demands a classification: it asks no worker anything. It reads the sink's own "
+            "withheld entry, which the one home of SPEC-119 FR-002's member rule drops when a move "
+            "makes the record owe the sink a close of its own."
+        ),
+    ),
+    ("_CloseRegistry.arm", "self.withheld", 0): (
+        MOMENT,
+        (
+            "matched by the `held` sentinel inside `withheld`, and kept because over-matching "
+            "demands a classification: it asks no worker anything. The common path's one "
+            "truthiness test before an ordinary arm ends any withheld arm it touches (SPEC-119 "
+            "FR-002)."
+        ),
+    ),
+    ("_CloseRegistry.arm_withheld", "self.withheld.get(key)", 0): (
+        MOMENT,
+        (
+            "matched by the `held` sentinel inside `withheld`, and kept because over-matching "
+            "demands a classification: it asks no worker anything. It reads whether a withheld arm "
+            "of the sink already stands, which decides whether the change records or extends one "
+            "(SPEC-119 FR-001)."
+        ),
+    ),
+    ("_CloseRegistry.cede", "self.withheld", 0): (
+        MOMENT,
+        (
+            "matched by the `held` sentinel inside `withheld`, and kept because over-matching "
+            "demands a classification: it asks no worker anything. The truthiness test before a "
+            "cede folds a withheld sink's members into its new holder (SPEC-119 FR-001)."
+        ),
+    ),
+    ("_CloseRegistry.cede", "self.withheld.get(id(sink))", 0): (
+        MOMENT,
+        (
+            "matched by the `held` sentinel inside `withheld`, and kept because over-matching "
+            "demands a classification: it asks no worker anything. It reads the ceded sink's own "
+            "withheld entry, whose members the cede hands to the caller for the same holder "
+            "(SPEC-119 FR-001)."
+        ),
+    ),
+    (
+        "_CloseRegistry.owed_ordinarily",
+        "self.owed.get(id(sink)) is sink and (not (self.withheld and id(sink) in self.withheld))",
+        0,
+    ): (
+        MOMENT,
+        (
+            "matched by the `held` sentinel inside `withheld`, and kept because over-matching "
+            "demands a classification: it asks no worker anything. The record's question of the "
+            "moment for a writer, read with no lock: does the record owe this sink a close of its "
+            "own, or only a withheld one that the write must turn ordinary first (SPEC-119 "
+            "FR-002)."
+        ),
+    ),
+    ("_CloseRegistry.put_back", "self.withheld", 0): (
+        MOMENT,
+        (
+            "matched by the `held` sentinel inside `withheld`, and kept because over-matching "
+            "demands a classification: it asks no worker anything. The truthiness test before a "
+            "put-back strips its sink from every other withheld entry's members (SPEC-119 FR-002)."
+        ),
+    ),
+    ("_CloseRegistry.settle", "held(member)", 0): (
+        MOMENT,
+        (
+            "the moment question a settle asks of each recorded member through "
+            "`Runtime.held(marks=False)`, passed in as `held`: a member whose close is in flight "
+            "or that a live drain thread may be inside is not taken, and stays recorded for a "
+            "later take (SPEC-119 FR-003)."
+        ),
+    ),
+    ("_CloseRegistry.settle", "self.withheld.get(key) is entry", 0): (
+        MOMENT,
+        (
+            "matched by the `held` sentinel inside `withheld`, and kept because over-matching "
+            "demands a classification: it asks no worker anything. It checks the entry the settle "
+            "read is still the one standing before dropping it, since a re-entrant arm from a "
+            "signal handler may have dropped it meanwhile (SPEC-119 FR-003)."
+        ),
+    ),
+    ("_CloseRegistry.settle", "self.withheld[key]", 0): (
+        MOMENT,
+        (
+            "matched by the `held` sentinel inside `withheld`, and kept because over-matching "
+            "demands a classification: it asks no worker anything. It reads the entry of the sink "
+            "being settled, which the caller found standing in the same section (SPEC-119 FR-003)."
+        ),
+    ),
+    ("_CloseRegistry.unclosed", "self.withheld", 0): (
+        MOMENT,
+        (
+            "matched by the `held` sentinel inside `withheld`, and kept because over-matching "
+            "demands a classification: it asks no worker anything. The truthiness test before a "
+            "discharge with no performed close looks for a withheld arm the discharged entry "
+            "marked (SPEC-119 FR-001)."
+        ),
+    ),
+    ("_CloseRegistry.unclosed", "self.withheld.get(id(sink))", 0): (
+        MOMENT,
+        (
+            "matched by the `held` sentinel inside `withheld`, and kept because over-matching "
+            "demands a classification: it asks no worker anything. It reads the sink's withheld "
+            "entry, dropped when the entry discharged with no close is one of its marking entries "
+            "(SPEC-119 FR-001)."
+        ),
+    ),
+    ("_close_owed", "_state._closes.withheld", 0): (
+        MOMENT,
+        (
+            "matched by the `held` sentinel inside `withheld`, and kept because over-matching "
+            "demands a classification: it asks no worker anything. The truthiness test that keeps "
+            "the settle block off the common path of every take (SPEC-119 FR-003)."
+        ),
+    ),
+    ("_close_owed", "_state._closes.withheld.get(id(sink))", 0): (
+        MOMENT,
+        (
+            "matched by the `held` sentinel inside `withheld`, and kept because over-matching "
+            "demands a classification: it asks no worker anything. It reads whether a sink this "
+            "take took stands under a withheld arm, which the take settles rather than closes "
+            "(SPEC-119 FR-003)."
+        ),
+    ),
+    ("_close_owed", "_state.marked_by(sink)", 2): (
+        MOMENT,
+        (
+            "SPEC-119 FR-003: the marks read for each member a settle took in a withheld sink's "
+            "place, after its withdrawal and by the same rule as the take's second read above, so "
+            "a member a call on some thread is inside goes back to the record as a root and is "
+            "never handed off under that call."
+        ),
+    ),
+    ("_flush_live_sink", "withheld_now.get(id(sink)) is sink or released(sink)", 0): (
+        MOMENT,
+        (
+            "SPEC-116 FR-001's flush twin, asked after the flush has marked the sink: whether the "
+            "library is closing or has closed it, in which case its close is in hand and the flush "
+            "skips it. Not the owed record, which a sink a swap kept and ceded has left while it is "
+            "still live (the system-frame review's f6). Since SPEC-119 FR-003 it first asks the "
+            "withheld record (matched by the `held` sentinel inside `withheld`): a sink under a "
+            "withheld arm, whose close ran or is in flight, holds nothing to flush, and the record "
+            "says so even where a stamp left `released` false."
+        ),
+    ),
+    (
+        "_flush_live_sink",
+        "{id(held): held for held, _, _ in _state._closes.withheld.values()}",
+        0,
+    ): (
+        MOMENT,
+        (
+            "matched by the `held` sentinel inside `withheld`, and kept because over-matching "
+            "demands a classification: it asks no worker anything. The snapshot of the sinks under "
+            "a withheld arm, read under the lock with the owed record, for the skip below "
+            "(SPEC-119 FR-003)."
+        ),
+    ),
+    (
+        "_note_orphan_emit",
+        "id(sink) not in closes.owed or (closes.withheld and id(sink) in closes.withheld)",
+        0,
+    ): (
+        MOMENT,
+        (
+            "matched by the `held` sentinel inside `withheld`, and kept because over-matching "
+            "demands a classification: it asks no worker anything. The orphan path's owed check, "
+            "read with no lock: a sink owed only under a withheld arm is armed ordinarily before "
+            "the write, as an unowed one is (SPEC-119 FR-002)."
+        ),
+    ),
+    (
+        "_note_orphan_emit",
+        "id(sink) not in closes.owed or (closes.withheld and id(sink) in closes.withheld)",
+        1,
+    ): (
+        MOMENT,
+        (
+            "matched by the `held` sentinel inside `withheld`, and kept because over-matching "
+            "demands a classification: it asks no worker anything. The same question re-checked "
+            "under `_state._lock` before the arm (SPEC-119 FR-002)."
         ),
     ),
     (
         "_swap_sink",
-        "joins or not (op.withheld and (outcome.verdict == 'declined' or op.withheld_saw is worker))",
+        "[(member, close) for member, close in pending if _state.marked_by(member)]",
+        0,
+    ): (
+        MOMENT,
+        (
+            "SPEC-119 FR-003: the fenced branch's read of the marks for each member a settle of "
+            "the displaced sink took, after its withdrawal, so a member a call on some thread is "
+            "inside is put back as a root and never handed off under that call."
+        ),
+    ),
+    ("_swap_sink", "[(stale, close) for stale, close in members if _state.marked_by(stale)]", 0): (
+        MOMENT,
+        (
+            "SPEC-119 FR-003: the stale loop's read of the marks for each member a settle of a "
+            "stale withheld sink took, after its withdrawal, as the loop reads them for the stale "
+            "sinks it took."
+        ),
+    ),
+    ("_swap_sink", "_state._closes.withheld", 0): (
+        MOMENT,
+        (
+            "matched by the `held` sentinel inside `withheld`, and kept because over-matching "
+            "demands a classification: it asks no worker anything. The truthiness test before "
+            "the stale take's pre-section read collects the members recorded with each withheld "
+            "sink it may take, so their graphs are read beside the owed ones (SPEC-119 FR-005)."
+        ),
+    ),
+    ("_swap_sink", "_state._closes.withheld", 1): (
+        MOMENT,
+        (
+            "matched by the `held` sentinel inside `withheld`, and kept because over-matching "
+            "demands a classification: it asks no worker anything. The truthiness test that keeps "
+            "the stale loop's settle off the common path (SPEC-119 FR-003)."
+        ),
+    ),
+    ("_swap_sink", "_state._closes.withheld.get(id(previous))", 0): (
+        MOMENT,
+        (
+            "matched by the `held` sentinel inside `withheld`, and kept because over-matching "
+            "demands a classification: it asks no worker anything. It reads the displaced sink's "
+            "withheld entry before the arm decision, so the members the installed graph keeps are "
+            "ceded into it rather than settled (SPEC-119 FR-003)."
+        ),
+    ),
+    ("_swap_sink", "_state._closes.withheld.get(id(previous), (None,))[0] is previous", 0): (
+        MOMENT,
+        (
+            "matched by the `held` sentinel inside `withheld`, and kept because over-matching "
+            "demands a classification: it asks no worker anything. It asks whether the displaced "
+            "sink the fenced branch just took stands under a withheld arm, which it settles rather "
+            "than releases (SPEC-119 FR-003)."
+        ),
+    ),
+    ("_swap_sink", "_state._closes.withheld.get(id(stale))", 0): (
+        MOMENT,
+        (
+            "matched by the `held` sentinel inside `withheld`, and kept because over-matching "
+            "demands a classification: it asks no worker anything. It asks whether a stale sink "
+            "the loop took stands under a withheld arm, which it settles rather than releases "
+            "(SPEC-119 FR-003)."
+        ),
+    ),
+    ("_swap_sink", "arms and op.withheld", 0): (
+        MOMENT,
+        (
+            "matched by the `held` sentinel inside `withheld`, and kept because over-matching "
+            "demands a classification: it asks no worker anything. It chooses, for a change that "
+            "arms, between a withheld arm, when a stop's take withheld it, and an ordinary one "
+            "(SPEC-119 FR-001)."
+        ),
+    ),
+    (
+        "_swap_sink",
+        "bool(joins) or not (op.withheld and (outcome.verdict == 'declined' or op.withheld_saw is worker))",
         0,
     ): (
         MOMENT,
@@ -1171,11 +1419,75 @@ ROSTER: dict[tuple[str, str, int], tuple[str, str]] = {
             "returned as a value and the key the marking take recorded: a withheld change arms "
             "nothing when its retarget declined or when that take saw the worker it retargets "
             "already retired, which cannot write the sink again, and arms when its section cedes "
-            "(SPEC-108 FR-001). A take that saw no worker, or saw it unretired, keeps the arm, "
-            "since that worker may still write the sink."
+            "(SPEC-108 FR-001). A change a take withheld that arms records a withheld arm "
+            "(SPEC-119 FR-001), since the take closed the sink and a worker built after it, or "
+            "unretired, may still write it."
+        ),
+    ),
+    ("_swap_sink", "displaced and _state._closes.withheld", 0): (
+        MOMENT,
+        (
+            "matched by the `held` sentinel inside `withheld`, and kept because over-matching "
+            "demands a classification: it asks no worker anything. It gates the fold of a withheld "
+            "displaced sink's kept members into the section's cedes, before the arm decision "
+            "(SPEC-119 FR-003)."
+        ),
+    ),
+    (
+        "_swap_sink",
+        "kept.get(id(member)) is member and member is not new_sink and (not _state.held(member)) and all((member is not sink for sink in joins))",
+        0,
+    ): (
+        MOMENT,
+        (
+            "the fold's moment question, as `joins` asks it of a kept owed sink: a recorded member "
+            "of the displaced withheld sink that the installed graph keeps, and that nothing may "
+            "still be inside, is ceded into the installed graph with the rest of `joins` (SPEC-119 "
+            "FR-003)."
+        ),
+    ),
+    ("_swap_sink", "not op.withheld", 0): (
+        MOMENT,
+        (
+            "matched by the `held` sentinel inside `withheld`, and kept because over-matching "
+            "demands a classification: it asks no worker anything. The no-worker branch's ordinary "
+            "arm, for a change no stop's take withheld (SPEC-097 FR-001)."
+        ),
+    ),
+    ("_swap_sink", "op.withheld and joining", 0): (
+        MOMENT,
+        (
+            "matched by the `held` sentinel inside `withheld`, and kept because over-matching "
+            "demands a classification: it asks no worker anything. It is the record's question of "
+            "the moment - has a stop's `_close_owed` take taken the sink this change installs "
+            "since the config named it (SPEC-097 FR-001) - and the no-worker branch then records a "
+            "withheld arm when its section cedes a kept sink (SPEC-119 FR-001), and arms nothing "
+            "otherwise."
         ),
     ),
     ("_swap_sink", "worker is None", 0): (
+        LIVENESS,
+        (
+            "in the stale loop's settle: on the no-worker branch the kept members a settle sent "
+            "back as roots join `joining`, since the stale loop and the arm are one section there; "
+            "on the worker branch section two's `joins` picks them up from the record (SPEC-119 "
+            "FR-003)."
+        ),
+    ),
+    ("rearm_if_released", "_state._closes.owed_ordinarily(sink)", 0): (
+        MOMENT,
+        (
+            "the moment question a writer asks before it writes, with no lock: is the sink owed a "
+            "close of its own, so it neither arms nor takes `_state._lock`, or owed only under a "
+            "withheld arm or not at all, so it arms ordinarily (SPEC-119 FR-002). The drain thread "
+            "asks it on every batch through `Worker._emit`."
+        ),
+    ),
+    ("rearm_if_released", "_state._closes.owed_ordinarily(sink)", 1): (
+        MOMENT,
+        ("the same question re-checked under `_state._lock` before the arm (SPEC-119 FR-002)."),
+    ),
+    ("_swap_sink", "worker is None", 1): (
         LIVENESS,
         "arming the new sink is the no-worker branch's job; on the other branch an adoption does it.",
     ),

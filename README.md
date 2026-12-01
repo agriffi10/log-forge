@@ -450,9 +450,10 @@ inside a span, before `shutdown()`); a sink you first log to from inside a `clos
 sink a daemon thread is still logging to outside a span, and that write lands on a closed sink (stop
 such threads first); and an exception raised from a signal handler at the wrong instant can leave a
 sink only the exit closes. A sink can be closed more than once:
-after it takes events again following a close, as when it is logged to after `shutdown()`; and, in
-a narrow race between `shutdown()` and `configure(sink=…)`, a second time with nothing written
-between. The protocol's idempotent `close()` absorbs each of these. A shipped sink that never
+after it takes events again following a close, as when it is logged to after `shutdown()`; and,
+where a wrapper of your own closes a sink it holds that the library also writes, once by your
+wrapper and once by the library after it, in sequence, with nothing written between. The
+protocol's idempotent `close()` absorbs each of these. A shipped sink that never
 receives an event, such as an unused `FileSink`, is closed at exit; close it yourself where the
 process is frozen rather than exited, which never runs the exit, where it sits beneath a wrapper
 of your own whose `close()` leaves it alone, or where a sink of your own class is in use, as

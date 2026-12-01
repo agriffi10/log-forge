@@ -3824,6 +3824,23 @@ class Worker:
         setter on this thread; a setter that waits for a concurrent first offer of the same sink
         holds this batch until that offer's setter returns.
 
+        **The sink is owed before the batch reaches it** (SPEC-119 FR-002). A sink change a stop's
+        take withheld leaves the sink it installs under a withheld arm, owed but owing no close of
+        its own until something writes it, and the worker is such a writer. So each attempt arms
+        the sink it writes, ordinarily, before it writes, through
+        ``_lifecycle.rearm_if_released``: the engine run arms the one sink read at the top, the
+        very object handed to ``run_delivery``, and each 1.x attempt arms the sink it re-reads,
+        since a batch that failed to the old sink retries to the new one once ``retarget``
+        reassigned. One arm at the top would miss that straddle. The check is lock-free on the
+        common path, a sink owed ordinarily (``_CloseRegistry.owed_ordinarily``), and takes
+        ``_state._lock`` only on a miss, through ``rearm_if_released``'s existing section, with no
+        library lock held here. **On a miss the engine path arms only a sink the engine will
+        write**: it asks ``read_deliver``, the probe ``run_delivery`` shares, and leaves a sink
+        with no ``deliver`` to the 1.x attempts, so a reassign between the top read and the first
+        attempt does not leave a withheld sink armed that no batch wrote. Should the probe miss a
+        ``deliver`` the engine then finds, the sink is armed right after the run, before any close
+        of it, since no take takes the worker's current sink.
+
         A failing ``sink.emit`` is retried up to ``max_retries`` times; past that the batch is
         abandoned with a counted warning and draining continues, so a broken sink never crashes
         the worker thread or the app (FR-002, FR-003). The backoff waits on the stop event, so
@@ -3940,7 +3957,16 @@ class Worker:
         batch = [event for events in event_lists for event in events]
         if not batch:
             return
-        _lifecycle.offer_once(self.sink)
+        sink = self.sink
+        _lifecycle.offer_once(sink)
+        missed = False
+        if not _lifecycle_state._closes.owed_ordinarily(sink):
+            from log_foundry.sinks.verdict import read_deliver
+
+            if read_deliver(sink) is not None:
+                _lifecycle.rearm_if_released(sink)
+            else:
+                missed = True
         retries = max(self.max_retries, 0)
         longest = 0.0
         size = len(batch)
@@ -3971,6 +3997,8 @@ class Worker:
             if fold:
                 _diag.fold_into(None)
         if delivery is not None:
+            if missed:
+                _lifecycle.rearm_if_released(sink)
             if exit_batch:
                 self._exit_longest = max(
                     self._exit_longest, time.monotonic() - run_started - delivery.waited
@@ -4009,8 +4037,10 @@ class Worker:
             )
             return
         for attempt in range(retries + 1):
-            started = time.monotonic()
             sink = self.sink
+            if not _lifecycle_state._closes.owed_ordinarily(sink):
+                _lifecycle.rearm_if_released(sink)
+            started = time.monotonic()
             try:
                 if fold:
                     _diag.fold_into(self._exit_fold)

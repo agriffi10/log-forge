@@ -548,8 +548,9 @@ by the graph that holds it, so where that holder is not a shipped wrapper the li
 spare it (SPEC-087 FR-004, `docs/architecture.md` §13): a caller's wrapper that closes its member
 itself closes a kept sink it is displaced from while the sink is still live; a caller's wrapper
 that closes its member closes it once itself, and the library closes it again after, in sequence
-and never overlapping (SPEC-101), save for a sink armed in the swap's unlocked graph-read window,
-which `architecture.md` §12 holds open; a member ordered behind a caller's wrapper is closed only when
+and never overlapping (SPEC-101)~~, save for a sink armed in the swap's unlocked graph-read window,
+which `architecture.md` §12 holds open~~ (struck by SPEC-119, whose stale take takes only the sinks
+it read); a member ordered behind a caller's wrapper is closed only when
 that wrapper's `close()` returns, so a slow close delays the member and one that never returns
 leaves it unclosed (SPEC-101); a sink the library first writes through a caller's wrapper is that
 wrapper's to close (SPEC-101); and a
@@ -566,14 +567,18 @@ the interrupted call returns, so it no longer drains under the change; ~~and whe
 `shutdown()` gave up waiting on a change whose retarget answered `fenced`, that change arms again
 the installed sink the `shutdown()` closed, which is then closed a second time at the same write
 count (`architecture.md` §12)~~ (struck by SPEC-108, which closed that window by keying the
-withhold); a change whose installed sink a stop's take closed keeps its arm when it retargets a
+withhold); ~~a change whose installed sink a stop's take closed keeps its arm when it retargets a
 worker that take saw unretired or did not see at all, so where that worker writes nothing to the
 sink afterwards, the sink is closed a second time in sequence at the same write count (SPEC-108; `architecture.md`
-§12); a withheld change whose section cedes a kept sink into the graph it installs still arms that
+§12)~~ (struck by SPEC-119, whose withheld arm owes that sink no close of its own until something
+writes it); ~~a withheld change whose section cedes a kept sink into the graph it installs still arms that
 graph, so where a stop had already closed it, that graph's root, a caller's wrapper in the measured
-case, is closed a second time in sequence at the same write count, and its member is closed after
+case, is closed a second time in sequence at the same write count~~ (struck by SPEC-119, whose
+withheld arm records the kept sink and whose take settles the root by closing that member in its
+place), and its member is closed after
 its last write where the wrapper forwards its close or the member was armed before the swap read
-the graph (SPEC-108; `architecture.md` §12, which also holds the member that neither reaches); a
+the graph (SPEC-108~~; `architecture.md` §12, which also holds the member that neither reaches~~,
+struck by SPEC-119, whose every cede attaches the member beneath the wrapper); a
 forked child that cannot tell what
 it inherited — its heap scan after a tripped marking raised or met a frozen heap, or its walk
 raised — records a sink it is handed with `sink=` that has no record of its own as `_FOREIGN` and
@@ -655,8 +660,13 @@ one before it returns, and that a swap whose worker such a `shutdown()` retires 
 reassign closes the displaced sink once and leaves the installed one owed, counting no incomplete
 swap when that shutdown took the displaced sink and one when it left it owed, and that a sink
 change a stop's take withheld closes the sink it installs once where that take saw the worker
-retired, keeps its arm where the take saw no worker or saw it unretired, in a forked child
-included, and keeps it for a cede, with no close overlapping a write (SPEC-108);
+retired, records a withheld arm where the take saw no worker or saw it unretired, in a forked child
+included, and for a cede, closing the sink it installs once and the ceded member after its last
+write, with no close overlapping a write (SPEC-108, SPEC-119); `tests/test_swap_residual.py` that
+the withheld arm owes its sink, that a writer turns it ordinary before it writes, that each take
+site settles it by closing its members and not its sink, that a discharge of the marking take's
+entry with no performed close turns it ordinary, that every cede attaches a written member
+beneath a caller's wrapper, and that the stale take takes only the sinks it read (SPEC-119);
 `tests/test_invariants_model.py`
 that every sink written to is closed and no two closes overlap, in both halves, and in its
 sequential half, where one caller makes the count exact, that no close enters at the write count of

@@ -78,8 +78,11 @@ overrun row with none; a red soak item
 whose every finding on every sink has a row ends as a non-strict expected failure naming that item.
 A row whose item leaves `### Open` fails the default suite, so the spec that closes an item removes
 its row. No row may ever explain Shape A's record, which a regression of the swap item SPEC-097
-closed and the open item SPEC-108 narrowed it to (its residual and its cede cost) both produce, so
-either stays red. Each row has a nightly ceiling
+closed, of SPEC-108's keyed withhold or of SPEC-119's withheld arm produces, so each stays red;
+since SPEC-119 closed the item SPEC-108 had narrowed it to (its residual and its cede cost), Shape A
+is only a regression. A withheld arm and a settle are events of their own in the record
+(`ArmWithheld`, `Settle`), neither an `Arm` nor a `Close`, and a settle undoes its take as a
+put-back does. Each row has a nightly ceiling
 in `tests/soak_ceilings.py`, outside the clearing files, set so a rate that doubles stays under it
 and one that triples passes it; a row a clearing pull request has just filed reads 3 until a
 reviewed pull request measures it. That holds because a ceiling is looked up by the row's name
@@ -143,6 +146,9 @@ falls back on a value it cannot parse.
 
 ### 2026-12-01
 
+- **Corrected** by SPEC-119, on Andrew's ruling Q12 of 2026-11-30: the narrowed item is closed, so
+  Shape A is only a regression; the record gains `ArmWithheld` and `Settle`, and `pair_takes` walks
+  a settle as it walks a put-back.
 - **Corrected** by SPEC-116, on Andrew's ruling Q4 of 2026-11-30 and his ruling of 2026-12-01: §12's
   orphan late write is closed, so the `orphan-write-after-close` row, its predicate and ceiling and
   the model's two orphan pins are retired, and a mark's put-back is one the concurrent half now

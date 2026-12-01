@@ -892,7 +892,41 @@ class Close:
     at: float
 
 
-SinkEvent = Arm | Take | Write | Close | Note | PutBack
+@dataclass(frozen=True)
+class ArmWithheld:
+    """The library recorded a withheld arm of a sink (``_CloseRegistry.arm_withheld``, SPEC-119).
+
+    A sink change a stop's take withheld records this where it would have armed the sink it
+    installs: the sink is owed, but owes no close of its own until something writes it. It is not
+    an :class:`Arm`, and subclasses nothing, so :func:`owed_between` never reads it as owing a
+    second close.
+
+    Attributes:
+      by: The name of the library function that called ``arm_withheld``, read from the caller's
+        frame.
+    """
+
+    by: str = ""
+
+
+@dataclass(frozen=True)
+class Settle:
+    """A take settled a sink's withheld arm (``_CloseRegistry.settle``, SPEC-119 FR-003).
+
+    The take's entry was discharged with no close of the sink: its recorded members were taken in
+    its place. Like a :class:`PutBack` it names the entry it discharged, and :func:`pair_takes`
+    pairs no close with that take.
+
+    Attributes:
+      entry: The ``id()`` of the in-flight entry the settle discharged.
+      by: The name of the library function that called ``settle``.
+    """
+
+    entry: int
+    by: str = ""
+
+
+SinkEvent = Arm | Take | Write | Close | Note | PutBack | ArmWithheld | Settle
 
 
 class Pairing(NamedTuple):
@@ -916,7 +950,10 @@ def pair_takes(events: Sequence[SinkEvent]) -> Pairing:
     order and keeps the takes still pending. A :class:`Take` joins them. A :class:`PutBack`
     removes the one pending take whose ``entry`` equals its own; when no pending take names that
     entry, or more than one does, the put-back is **unpaired** and nothing is removed, which the
-    repeat rule reports as ``unpaired-put-back``. A :class:`Close` discharges the earliest take
+    repeat rule reports as ``unpaired-put-back``. A :class:`Settle` (SPEC-119) is walked exactly
+    as a put-back is: it removes the take it names, which then owns no close, and one naming no
+    single pending take is reported under the same ``unpaired-put-back`` key, so the verdict's
+    kinds are unchanged. A :class:`Close` discharges the earliest take
     still pending, or gets ``None`` when none is left.
 
     **An unpaired put-back has three causes.** The record missed the take (the take wrapper is
@@ -956,7 +993,7 @@ def pair_takes(events: Sequence[SinkEvent]) -> Pairing:
     for index, event in enumerate(events):
         if isinstance(event, Take):
             pending.append((index, event.entry))
-        elif isinstance(event, PutBack):
+        elif isinstance(event, PutBack | Settle):
             named = [item for item in pending if item[1] == event.entry]
             if len(named) == 1:
                 pending.remove(named[0])

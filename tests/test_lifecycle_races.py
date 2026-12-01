@@ -719,8 +719,8 @@ def test_a_worker_that_did_adopt_the_recorded_sink_leaves_one_close() -> None:
     assert sink.closes == 1, f"a mixed process closes once, in either order: {sink}"
 
 
-_RECORD_MOVES = frozenset({"arm", "take", "put_back", "cede"})
-"""The close registry's methods that arm or drop an owed sink (SPEC-078 FR-001, SPEC-087)."""
+_RECORD_MOVES = frozenset({"arm", "take", "put_back", "cede", "arm_withheld", "settle"})
+"""The close registry's methods that arm or drop an owed sink (SPEC-078 FR-001, SPEC-087, SPEC-119)."""
 
 _RECORD_WRITERS = frozenset(
     {
@@ -729,6 +729,8 @@ _RECORD_WRITERS = frozenset(
         "_CloseRegistry.take",
         "_CloseRegistry.put_back",
         "_CloseRegistry.cede",
+        "_CloseRegistry.arm_withheld",
+        "_CloseRegistry.settle",
     }
 )
 """The only functions allowed to touch the owed record other than to read it."""
@@ -905,6 +907,34 @@ def test_every_site_that_clears_the_orphan_record_declares_its_disposition() -> 
             "removed with no close — after the retarget: the displaced sink once its fence is "
             "confirmed, or a stale sink the first section passed over, when the graph armed in "
             "this section still holds it; it joins that graph (SPEC-087 FR-001)"
+        ),
+        ("_swap_sink", "settle", 0): (
+            "removed with no close of its own — the stale loop's settle: a stale sink under a "
+            "withheld arm, which the stop that withheld its change already closed, has its take "
+            "discharged with no close and the members recorded with it taken in its place, or "
+            "returned as roots where the installed graph keeps them or a sink in use holds them "
+            "(SPEC-119 FR-003)"
+        ),
+        ("_swap_sink", "arm_withheld", 0): (
+            "armed withheld — no live worker: a change a stop's take withheld whose section cedes "
+            "a kept sink owes the sink it installs, so every reader of 'in use' keeps its answer, "
+            "but owes it no close of its own until something writes it (SPEC-119 FR-001)"
+        ),
+        ("_swap_sink", "arm_withheld", 1): (
+            "armed withheld — after the retarget: a withheld change that arms, by SPEC-108's keys, "
+            "records a withheld arm with the kept sinks it cedes rather than an ordinary arm, so "
+            "the sink the stop closed is not closed again at one count (SPEC-119 FR-001)"
+        ),
+        ("_swap_sink", "settle", 1): (
+            "removed with no close of its own — the fenced branch's settle: the displaced sink, "
+            "under a withheld arm, has its take discharged with no close and its recorded "
+            "members taken in its place; the kept ones were ceded before the arm (SPEC-119 FR-003)"
+        ),
+        ("_close_owed", "settle", 0): (
+            "removed with no close of its own — `_close_owed`'s settle: a taken sink under a "
+            "withheld arm has its take discharged with no close, its entry dropped and its pair "
+            "removed with no call between, and the members recorded with it are taken in its place "
+            "(SPEC-119 FR-003)"
         ),
         ("_close_owed", "take", 0): (
             "removed per sink — the one closer performs that sink's close, and the take records "

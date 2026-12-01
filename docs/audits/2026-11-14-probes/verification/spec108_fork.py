@@ -25,7 +25,8 @@ Run: PYTHONPATH=src python spec108_fork.py [result-file]
 
 Exit (the parent's): 2 when a premise fails (checked first; ``withheld_saw`` is read only where
 the attribute exists; one premise is that the change's retarget began only after A's take); then 3 when S1 is written after its last close, or written and never
-closed; then 1 when S1 is closed twice at one write count; else 0.
+closed; then 1 when S1 is closed twice at one write count; else 0. The wrapper passes SPEC-116's
+``only=`` keyword through. It exits 0 at ``11508cdd`` and on SPEC-119's tree alike.
 """
 
 from __future__ import annotations
@@ -158,11 +159,11 @@ def await_swaps(op, swaps):  # type: ignore[no-untyped-def]
     return real_await(op, swaps)
 
 
-def close_owed(op=None, *, bystander_wait=True):  # type: ignore[no-untyped-def]
+def close_owed(op=None, *, bystander_wait=True, only=None):  # type: ignore[no-untyped-def]
     child_main = os.getpid() != PARENT and threading.current_thread() is threading.main_thread()
     if child_main and not take_saw_live:
         take_saw_live.append(_lifecycle._state.live_worker() is not None)
-    result = real_close_owed(op, bystander_wait=bystander_wait)
+    result = real_close_owed(op, bystander_wait=bystander_wait, only=only)
     if child_main and not c_go.is_set():
         c_go.set()
         for thread in threading.enumerate():

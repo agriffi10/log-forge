@@ -1233,7 +1233,15 @@ def test_concurrent_callers_over_seeds(seed: int, monkeypatch: pytest.MonkeyPatc
     it, never two at once. A wrapper is armed again when a log with no span read it as the
     configured sink before a swap took it and arms it after, which invariant 5 records as owing a
     second close (SPEC-045, `p8_second_close_after_a_rearm.py`); under four logging threads that
-    happens on some seeds, so the count is held to the arms rather than to one.
+    happens on some seeds, so the count is held to the arms rather than to one. A withheld arm
+    counts as an arming of its holder (SPEC-119), since a member closed in its holder's place is
+    closed for that arming.
+
+    The last caller's ``configure(sink=graph())`` races the ``shutdown()``, and every graph holds
+    A, so when it lands after the shutdown's take closed A, SPEC-112's refusal is the right
+    outcome. Its outcome is asserted (SPEC-119 FR-006): installed, or refused at the call with
+    ``_RELEASED_ROOT`` where the graph is A itself and ``_RELEASED_MEMBER`` otherwise; anything
+    else, a thread still alive after its join included, fails the test.
     """
     rng = random.Random(seed)  # noqa: S311
     a = Shared("A")
@@ -1245,7 +1253,16 @@ def test_concurrent_callers_over_seeds(seed: int, monkeypatch: pytest.MonkeyPatc
         arms[id(sink)] = arms.get(id(sink), 0) + 1
         real_arm(registry, sink)
 
+    real_arm_withheld = _lifecycle._CloseRegistry.arm_withheld
+
+    def counting_arm_withheld(
+        registry: Any, sink: Any, members: Any, marking: Any, folded: Any
+    ) -> None:
+        arms[id(sink)] = arms.get(id(sink), 0) + 1
+        real_arm_withheld(registry, sink, members, marking, folded)
+
     monkeypatch.setattr(_lifecycle._CloseRegistry, "arm", counting_arm)
+    monkeypatch.setattr(_lifecycle._CloseRegistry, "arm_withheld", counting_arm_withheld)
 
     def graph() -> object:
         other = Shared(f"O{len(holders)}")
@@ -1287,12 +1304,13 @@ def test_concurrent_callers_over_seeds(seed: int, monkeypatch: pytest.MonkeyPatc
     stop.set()
     for thread in threads:
         thread.join(GATE)
-    last = threading.Thread(target=lambda: log_foundry.configure(sink=graph()))
+    last, outcome = _last_caller(graph)
     last.start()
     log_foundry.shutdown(timeout=5.0)
     last.join(GATE)
     join_graced()
     assert not errors, errors
+    _assert_installed_or_refused(last, outcome, a)
     assert a.closes == 1 and a.overlaps == 0 and a.refused == 0, a
     over = [
         (other, arms.get(id(holder), 0))
@@ -1300,6 +1318,75 @@ def test_concurrent_callers_over_seeds(seed: int, monkeypatch: pytest.MonkeyPatc
         if other.overlaps or other.closes > max(1, arms.get(id(holder), 0))
     ]
     assert not over, over
+
+
+def _last_caller(graph: Any) -> tuple[threading.Thread, list[Any]]:
+    """A thread making one ``configure(sink=graph())``, and the list its outcome lands in.
+
+    The list receives the graph the call built, then ``"ok"`` or the exception it raised.
+    """
+    outcome: list[Any] = []
+
+    def call() -> None:
+        built = graph()
+        outcome.append(built)
+        try:
+            log_foundry.configure(sink=built)
+        except Exception as exc:
+            outcome.append(exc)
+        else:
+            outcome.append("ok")
+
+    return threading.Thread(target=call, name="last"), outcome
+
+
+def _assert_installed_or_refused(last: threading.Thread, outcome: list[Any], a: object) -> None:
+    """The last caller installed its graph, or was refused at the call with SPEC-112's error."""
+    assert not last.is_alive(), "the last caller's configure() never returned"
+    assert len(outcome) == 2, outcome
+    built, result = outcome
+    if result == "ok":
+        return
+    expected = _lifecycle._RELEASED_ROOT if built is a else _lifecycle._RELEASED_MEMBER
+    assert type(result) is ValueError and str(result) == expected, repr(result)
+
+
+@pytest.mark.parametrize("holds", ["root", "member"])
+def test_the_last_caller_racing_a_shutdown_is_refused_at_the_call(
+    holds: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """SPEC-119 FR-006: the forced order of the last caller above, held until A is closed.
+
+    The last caller is held at SPEC-112's refusal, before it reads anything, until the
+    shutdown's take has closed A; released, it is refused at the call, with the error its graph
+    earns, and the outcome check above passes it.
+    """
+    a = Shared("A")
+    log_foundry.configure(service="last", sink=a)
+    log_foundry.info("a")
+    held, go = threading.Event(), threading.Event()
+    real = _lifecycle.refuse_released
+
+    def refuse_released(sink: Any, graph: Any = None) -> Any:
+        if threading.current_thread().name == "last":
+            held.set()
+            go.wait(GATE)
+        return real(sink, graph)
+
+    monkeypatch.setattr(_lifecycle, "refuse_released", refuse_released)
+    last, outcome = _last_caller(
+        (lambda: a) if holds == "root" else (lambda: MultiSink(a, Shared("O")))
+    )
+    last.start()
+    try:
+        assert held.wait(GATE), "the last caller never reached the refusal"
+        log_foundry.shutdown(timeout=5.0)
+        assert a.closes == 1, a
+    finally:
+        go.set()
+    last.join(GATE)
+    assert len(outcome) == 2 and type(outcome[1]) is ValueError, outcome
+    _assert_installed_or_refused(last, outcome, a)
 
 
 @pytest.mark.parametrize("direction", ["forward", "reverse"])

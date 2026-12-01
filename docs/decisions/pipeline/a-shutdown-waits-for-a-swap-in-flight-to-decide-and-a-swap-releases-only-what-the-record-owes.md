@@ -1,7 +1,7 @@
 ---
 type: Decision
 title: "A shutdown waits for a swap in flight to decide, and a swap releases only what the record owes"
-description: "a `shutdown()` or the exit drain waits on each sink change in flight's `_Operation.decided`, published before its config write and snapshotted in its entry section, within its one closer grace, before it drains; one made from inside a running stop or change, or inside a library lock section, never waits: it is merged, deferred or held (SPEC-097). A swap's fenced branch releases the displaced sink only while `_CloseRegistry.owes` it, and cedes it when the installed graph still holds it; a change whose sink a stop's `_close_owed` take took arms nothing with no worker, after `declined`, or where that take saw its worker retired, unless it cedes (SPEC-108). Never hold or wait on `config._sink_lock` for this. (fix after SPEC-079; SPEC-087; SPEC-097; SPEC-108)"
+description: "a `shutdown()` or the exit drain waits on each sink change in flight's `_Operation.decided`, published before its config write, within its one closer grace, before it drains; one made from inside a running stop or change, or inside a library lock section, never waits: it is merged, deferred or held (SPEC-097). A swap's fenced branch releases the displaced sink only while `_CloseRegistry.owes` it, and cedes it when the installed graph still holds it; a change whose sink a stop's `_close_owed` take took arms nothing with no worker, after `declined`, or where that take saw its worker retired, unless it cedes (SPEC-108), and where it arms, arms withheld (SPEC-119). Never hold or wait on `config._sink_lock` for this. (fix after SPEC-079; SPEC-087; SPEC-097; SPEC-108; SPEC-119)"
 ---
 
 **The defect.** `configure(sink=B)` with a live worker on A retargets the worker (A to B, verdict
@@ -217,20 +217,46 @@ the change decides, and the change, which keeps its arm on `fenced`, arms it aga
 closes it a second time at the same write count; `architecture.md` §12 holds that open.~~ (closed
 by SPEC-108: that take saw the worker retired, so the change arms nothing.)
 
-What the keyed withhold leaves, which `architecture.md` §12's open item *A sink change a shutdown
-withheld still arms the sink it installs…* and invariant 5 record:
-- **The residual.** Where the marking take saw no worker or saw it unretired and the worker then
+What the keyed withhold left, which `architecture.md` §12's item *A sink change a shutdown
+withheld still arms the sink it installs…* and invariant 5 recorded until SPEC-119 closed it:
+- ~~**The residual.** Where the marking take saw no worker or saw it unretired and the worker then
   writes nothing to `installing`, the kept arm closes it a second time in sequence at the same write
-  count, as before SPEC-108.
-- **The cede cost.** A withheld change that cedes still arms the graph, so its root, which a stop
+  count, as before SPEC-108.~~ Closed by SPEC-119's withheld arm (below).
+- ~~**The cede cost.** A withheld change that cedes still arms the graph, so its root, which a stop
   already closed, is closed a second time in sequence at the same write count. Its member is closed
   after its last write where the wrapper forwards its close or the member was armed before the swap
-  read the graph. §12 holds the member that neither reaches as an open item of its own.
+  read the graph. §12 holds the member that neither reaches as an open item of its own.~~ Closed by
+  SPEC-119's withheld arm, whose take closes the member in the root's place, and its every-cede
+  attach, which reaches the member that neither reached (§12 #38).
 - ~~**The orphan-log sliver.** An orphan log that passed its owed check before the take writes after
   the close and is owed nothing, which §12's orphan late-write item records.~~ Closed by SPEC-116:
   the log marks the sink before its owed check, and every take reads the marks after it withdraws
   a sink and puts a marked one back (*A call on the caller's thread marks the sink it is inside,
   and no take hands off a marked sink*, in this area).
+
+**The withheld arm** (SPEC-119, on Andrew's ruling Q12 of 2026-11-30, which asked for a fix that
+makes the second close go away rather than a `KNOWN` soak row). Wherever a withheld change arms the
+sink it installs, it records a withheld arm instead (`_CloseRegistry.arm_withheld`): the sink stays
+owed, so every reader of "in use" keeps its answer, but it owes no close of its own until something
+writes it, and the kept sinks the section cedes are recorded with it. A writer, the worker on each
+attempt or a log with no span, arms it ordinarily before it writes, and a take that takes it while
+the arm stands settles it (`_CloseRegistry.settle`): its entry is discharged with no close and its
+members are taken in its place, at `_close_owed`'s take, the stale loop and the fenced branch. The
+arm stands only while the marking take's close ran or is in flight; a put-back of that take's
+entry, a refused or spared release and a closer thread that never starts turn it ordinary
+(`_CloseRegistry.unclosed`). Its rules in full are their own decision: *A withheld arm owes its
+sink no close until a writer arms it…*, in this directory. **Rejected: leaving the installed sink unowed** and having the worker
+re-arm it at its next write. It was built and measured: the residual probe went clean, but
+`test_no_close_of_a_sink_beneath_a_withheld_changes_sink_overlaps_the_workers_write` failed rows 3a
+and 3c, because a sink owed as a root beneath the unowed one was closed under the worker's write
+through it, by the stale loop and by the closer's pass-over, which read "in use" from the owed
+record. That is the four-guard window below, and the reason SPEC-108 kept the arm.
+
+**And the swap's graph-read window** (SPEC-119). Every cede attaches its written member to the
+closest caller's wrapper in the installed graph, from graphs read before the first section, so a
+member armed after the swap's read is closed after a wrapper that does not close it (§12 #38); and
+the stale take takes only the sinks in its pre-section snapshot, so a sink armed after the read is
+left for a later call that reads its graph, and its close no longer overlaps its wrapper's (§12 #61).
 
 What the keyed withhold never opens: **the four-guard window.** A withhold on every `fenced` or
 `unfenced` verdict would leave a live worker's sink owed by nothing until that worker's next write.
@@ -253,6 +279,10 @@ drains under the change and none waits on the close it is inside.
 
 ### 2026-12-01
 
+- **Refined** by SPEC-119, on Andrew's ruling Q12 of 2026-11-30: a withheld change that arms now
+  records a withheld arm, which every take settles by closing its members and not its sink, so the
+  residual and the cede cost are closed; the fence says so, and the body records the rejected
+  unowed design with rows 3a and 3c as its refutation, and the closure of §12 #38 and #61.
 - **Narrowed** by SPEC-116, on Andrew's ruling Q4 of 2026-11-30 and his ruling of 2026-12-01: the
   orphan-log sliver is closed, struck in *Not covered*. A take puts back a sink a log outside a
   span is inside, so the late write the withheld change used to close again by accident cannot

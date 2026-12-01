@@ -792,6 +792,13 @@ specs:
     depends_on: ["SPEC-049", "SPEC-061", "SPEC-066", "SPEC-071", "SPEC-107", "SPEC-112", "SPEC-114"]
     arc: "section-12-triage"
     path: "docs/specs/SPEC-118-ownership-and-argument-doors.md"
+  - id: "SPEC-119"
+    title: "The Swap's Residual and Cede Cost"
+    description: "Closes four open items in architecture.md §12 about a sink change that races a shutdown() or an orphan log: the sink a withheld change installs stays owed but owes no close of its own until something writes it, so it is no longer closed a second time at one write count, every cede attaches a written member beneath a caller's wrapper so it is closed after its last write, the swap's stale take takes only the sinks it read, and the concurrent-callers test asserts its last caller's outcome, for every caller who changes the sink while the library is stopping or logging."
+    spec_status: "Completed"
+    depends_on: ["SPEC-087", "SPEC-097", "SPEC-098", "SPEC-099", "SPEC-101", "SPEC-108", "SPEC-110", "SPEC-111", "SPEC-112", "SPEC-116", "SPEC-117"]
+    arc: "section-12-triage"
+    path: "docs/specs/SPEC-119-the-swaps-residual-and-cede-cost.md"
   - id: "SPEC-120"
     title: "The Exit Drain Waits Out an Instant Refusal"
     description: "Closes architecture.md §12's item where a destination that refuses at once during the stop loses the whole exit backlog in milliseconds: once the 1.x retry budget is spent, the exit drain keeps retrying a shipped sink configured bare through the delivery engine, with spaced waits, until the shutdown() deadline, so a destination back inside the caller's budget takes the backlog, at the cost, stated to callers, that a dead destination now holds shutdown() and the exit for their whole timeout."
@@ -837,7 +844,7 @@ arcs:
   - name: "robustness"
     order: ["SPEC-017", "SPEC-018", "SPEC-019", "SPEC-020", "SPEC-021"]
   - name: "section-12-triage"
-    order: ["SPEC-112", "SPEC-113", "SPEC-114", "SPEC-115", "SPEC-116", "SPEC-117", "SPEC-118", "SPEC-120"]
+    order: ["SPEC-112", "SPEC-113", "SPEC-114", "SPEC-115", "SPEC-116", "SPEC-117", "SPEC-118", "SPEC-119", "SPEC-120"]
   - name: "serverless-usability"
     order: ["SPEC-013"]
   - name: "sink-delivery-correctness"

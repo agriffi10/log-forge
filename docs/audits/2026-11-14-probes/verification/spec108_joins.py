@@ -24,7 +24,10 @@ Run: PYTHONPATH=src python spec108_joins.py [declined|fenced] [noforward]
 Exit: 2 when a premise fails (checked first, holding on ``main`` and SPEC-108's tree alike; the
 ``withheld_saw`` premise is read only where the attribute exists); then 3 when K is written after
 its last close, or written and never closed; then 1 when R is closed twice at one write count;
-else 0.
+else 0. The wrapper passes SPEC-116's ``only=`` keyword through. At ``11508cdd`` the forwarding
+forms exit 1 (the cede cost) and the ``noforward`` forms 3 (K written and never closed, §12 #38).
+Since SPEC-119 every form exits 0: the change records a withheld arm of R with K, attaches K beneath
+R at the cede, and the last take settles R by closing K in its place.
 """
 
 from __future__ import annotations
@@ -129,12 +132,12 @@ def retarget(self, new_sink, deadline=None):  # type: ignore[no-untyped-def]
     return outcome
 
 
-def close_owed(op=None, *, bystander_wait=True):  # type: ignore[no-untyped-def]
+def close_owed(op=None, *, bystander_wait=True, only=None):  # type: ignore[no-untyped-def]
     if threading.current_thread().name == "stop-B":
         worker = _lifecycle._state.worker_exists()
         if worker is not None:
             worker._thread.join(WAIT)
-    return real_close_owed(op, bystander_wait=bystander_wait)
+    return real_close_owed(op, bystander_wait=bystander_wait, only=only)
 
 
 api_mod._ensure_sink = ensure_sink

@@ -55,6 +55,9 @@ _NOT_CHILD_SINK_SLOTS: dict[tuple[str, str], dict[str, str]] = {
     ("_lifecycle", "_CloseRegistry"): {
         "owed": "the owed-close record: a record of sinks, never a wrapper's child; it seeds "
         "the marking frontier and is never walked as a holder",
+        "withheld": "the withheld arms (SPEC-119 FR-001): each sink under one and the members "
+        "recorded with it, a record of sinks and never a wrapper's child; it is in "
+        "_CloseRegistry._FORK_SKIP and a child clears it in `_clear_after_fork`",
     },
     ("_lifecycle", "_Operation"): {
         "installing": "the sink a published sink change installs, held only until that change "

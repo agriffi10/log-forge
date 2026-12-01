@@ -560,10 +560,25 @@ FENCED_LEAD = (
     "did not see the worker retired or its section cedes a kept sink, so that sink can be closed "
     "a second time at the same write count"
 )
-"""The narrowed item's lead (SPEC-108): its residual and its cede cost record Shape A's shape."""
+"""The narrowed item's lead (SPEC-108), closed by SPEC-119, so no longer an open lead."""
 
-PLANTED = Known("fenced-rearm", FENCED_LEAD, "repeat", _swap_predicate)
-"""The row a clearing pull request could add for the narrowed item, which must be refused."""
+
+def _planting_lead() -> str:
+    """An item open on this tree, for a planted row to name, so it passes the open-item check.
+
+    Derived rather than named: the planted rows test the Shape A guard, not one item, and a lead
+    written here would close under them as ``FENCED_LEAD`` did (SPEC-119).
+
+    Returns:
+      The first open lead in §12, in sorted order.
+    """
+    leads = sorted(open_item_leads())
+    assert leads, "§12 has no open item to plant a row against"
+    return leads[0]
+
+
+PLANTED = Known("fenced-rearm", _planting_lead(), "repeat", _swap_predicate)
+"""The row a clearing pull request could add for a Shape A record, which must be refused."""
 
 
 _SHAPE_A_RECORDS: dict[str, tuple[list[SinkEvent], str]] = {
@@ -610,9 +625,8 @@ def _shape_a_explainers(known: Sequence[Known]) -> dict[str, list[str]]:
 def test_no_known_row_explains_shape_a() -> None:
     """FR-002: no live ``KNOWN`` row reads Shape A's record as known.
 
-    The narrowed open item's records are Shape A's exactly, and a regression of the swap item
-    SPEC-097 closed, or of SPEC-108, records the same, so a row for either would read the
-    regression as known. SPEC-110 adds Shape A after a put-back take, constructed and forced,
+    A regression of the swap item SPEC-097 closed, of SPEC-108's keyed withhold or of SPEC-119's
+    withheld arm records Shape A's exactly, so a row for any would read the regression as known. SPEC-110 adds Shape A after a put-back take, constructed and forced,
     which a row keyed on the put-back could explain without touching Shape A's own record.
     """
     found = _shape_a_explainers(soak_known.KNOWN)
@@ -625,11 +639,12 @@ def test_a_planted_fenced_row_is_refused_though_its_item_is_open() -> None:
     """FR-002: the row a clearing pull request could add passes the open-item check, and is caught.
 
     That is why ``test_no_known_row_explains_shape_a`` exists: the open-item check alone would
-    admit it, since the narrowed item is open. The ``fenced`` lead SPEC-108 narrowed is no longer
-    an open lead.
+    admit it, since the item it names is open. Neither the ``fenced`` lead SPEC-108 narrowed nor
+    the narrowed item SPEC-119 closed is an open lead now, so the row is planted against one that
+    is.
     """
     leads = open_item_leads()
-    assert OLD_FENCED_LEAD not in leads
+    assert OLD_FENCED_LEAD not in leads and FENCED_LEAD not in leads
     assert PLANTED.item in leads
     planted = (*FIXTURE, PLANTED)
     assert _shape_a_explainers(planted) == {
@@ -656,7 +671,7 @@ def _put_back_repeat(events: Sequence[SinkEvent], closes: Closes) -> bool:
     return any(isinstance(event, PutBack) for event in events)
 
 
-PUT_BACK_REPEAT = Known("put-back-repeat", FENCED_LEAD, "repeat", _put_back_repeat)
+PUT_BACK_REPEAT = Known("put-back-repeat", _planting_lead(), "repeat", _put_back_repeat)
 """A row a clearing pull request could add that reads Shape A after a put-back as known."""
 
 
