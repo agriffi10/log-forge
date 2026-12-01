@@ -2085,7 +2085,9 @@ class HTTPSink:
     Nothing here *skips* work because a shutdown is in progress — a revision that did was
     measured to disable both retries and the ``413`` search for the whole of
     ``Worker._final_drain``, since the stop event is set before the join. Every wait is the
-    engine's, cut short by the stop signal rather than cancelling an attempt (SPEC-027).
+    engine's, cut short by the stop signal rather than cancelling an attempt (SPEC-027) — the
+    budget's; configured bare, an exit batch then retries past the budget, each wait on the
+    worker's private event and bounded by the ``shutdown()`` deadline (SPEC-120).
 
     Attributes:
       MAX_BATCH_COUNT: Entries one request may carry. A subclass overrides it with its

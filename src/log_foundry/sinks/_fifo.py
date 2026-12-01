@@ -616,7 +616,10 @@ def send_round(
     group; a message that landed, a sender fault and an unadjudicated one block nothing (SPEC-113
     FR-002). In the last round every send is final, so nothing is held: a held
     message follows its predecessor's final send in the same round, chunks going out in batch
-    order, as 1.x sent it after giving up on that predecessor (SPEC-074 Q4). A message a run
+    order, as 1.x sent it after giving up on that predecessor (SPEC-074 Q4). In an exit run past
+    its budget (SPEC-120) every round from the budget's last on is the last, so none holds, and a
+    held message sent after its predecessor's ``max_retries + 1`` sends is the best-effort order
+    *A FIFO message group is a trace, not the process* records. A message a run
     leaves held is counted ``failed`` with the line ``<name>, <n> attempt(s), held behind an
     earlier message of its FIFO group``. Both are called through this module's globals, so a
     patch of ``_fifo.hold`` reaches both sinks. A standard destination holds nothing.

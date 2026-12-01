@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal, Protocol, cast
 
 from log_foundry import _diag, _ledger, _lifecycle
+from log_foundry._sink_arg import package_graph
 from log_foundry.results import FlushResult
 from log_foundry.sinks import _engine
 from log_foundry.sinks._refusal import is_final_refusal
@@ -92,7 +93,10 @@ more: it reserves no time for ``close()``,
 which the lifecycle owner runs inline after the join whatever the budget, and it is a module
 constant rather than a parameter because a knob would let a caller recreate the overrun the
 budget exists to remove. ``_retry_declined`` reads it at each decision rather than binding it
-at definition, so a test can patch it to prove it is added.
+at definition, so a test can patch it to prove it is added. :meth:`Worker._exit_room` subtracts
+it too, so an exit run past its budget (SPEC-120) waits no later than the instant the rule would
+refuse its next round; a round longer than the run's longest so far, such as the first good
+round of a destination that comes back near the deadline, can still outrun it by that round.
 """
 
 _BACKLOG_BATCH_CAP: int = 1_000
@@ -946,7 +950,12 @@ class Worker:
         takes them too. ``_exit_fold`` is the table the sink's and the engine's lines are folded
         into once the first abandoned exit batch is counted (SPEC-103 FR-001): one object for the
         worker's life, cleared in place and never rebound, guarded by ``_diag``'s own lock rather
-        than ``_lock``, and taken by :meth:`_write_exit_tallies`.
+        than ``_lock``, and taken by :meth:`_write_exit_tallies`. **The run to the deadline's
+        state** (SPEC-120): ``_exit_wake`` is the private event an exit run past its budget
+        waits on, never handed to a sink, set only by :meth:`claim_stop`'s takeover when it
+        replaces the deadline, cleared by the engine; ``_exit_past_budget`` records whether the
+        batch :meth:`_emit` just ran went past its budget, drain thread only, read by
+        :meth:`_emit_pending`.
 
         **``_drain_accounted`` is the third drain event** (SPEC-089 FR-003). It is set once the
         drain has debited everything it will ever debit: by :meth:`_terminal_failure` right after
@@ -1046,6 +1055,8 @@ class Worker:
         self._abandoned_tally = (0, 0)
         self._declined_tally = (0, 0)
         self._exit_fold = _diag.FoldTable()
+        self._exit_wake = threading.Event()
+        self._exit_past_budget = False
         self._sweep = sweep
         if offer_signal:
             _lifecycle.offer_once(sink)
@@ -1244,6 +1255,8 @@ class Worker:
         self._abandoned_tally = (0, 0)
         self._declined_tally = (0, 0)
         self._exit_fold.reopen()
+        self._exit_wake = threading.Event()
+        self._exit_past_budget = False
         if not resume:
             self._queue.fix_bound()
             self._drain_finished.set()
@@ -2304,6 +2317,15 @@ class Worker:
         drain left on that event and fixed its final bound without the sentinel, and
         ``health().queued`` read 1.
 
+        **The takeover wakes the exit run's wait** (SPEC-120 FR-002). An exit batch past its
+        budget waits on ``_exit_wake``, capped to the room the recorded deadline leaves; the
+        drain-thread caller's deadline is 30 s by default, and a wait sized from it would hold
+        the drain thread past a shorter deadline recorded here, expire this caller's join and
+        leave the sink open. So the takeover sets the event once it has recorded its own
+        deadline, and the engine clears it and sizes the rest of the wait again. It is set after
+        ``_lock`` is released, so it adds no nesting under ``_lock``; the fresh win sets nothing,
+        since no exit run has started before it.
+
         Whether this caller is the drain thread is read **before** the lock, so the lock is still
         held across no call. In a forked child, ``self._thread`` names the inherited dead thread
         for an instant after the new one starts; :meth:`_reinit_after_fork` says why no caller
@@ -2335,16 +2357,18 @@ class Worker:
                     return False
                 self._join_owed = False
                 self._exit_deadline = deadline
+            else:
+                self._stopped = True
+                self._exit_deadline = deadline
+                self._join_owed = on_drain_thread
+                if not self._drain_finished.is_set():
+                    try:
+                        self._queue.put_nowait(_SHUTDOWN)
+                    except queue.Full:
+                        pass
                 return True
-            self._stopped = True
-            self._exit_deadline = deadline
-            self._join_owed = on_drain_thread
-            if not self._drain_finished.is_set():
-                try:
-                    self._queue.put_nowait(_SHUTDOWN)
-                except queue.Full:
-                    pass
-            return True
+        self._exit_wake.set()
+        return True
 
     def stop(
         self, timeout: float | None = DEFAULT_SHUTDOWN_TIMEOUT, *, claimed: bool | None = None
@@ -2957,7 +2981,9 @@ class Worker:
         target rather than resetting it, and then, once a rate is recorded, the bound below
         lowers what it kept to the time now left. On the steady drain a failure resets the
         target so a failing sink is retried with small batches while it may recover; at exit
-        nothing waits for it to recover, and resetting there cut the rest of a dead sink's
+        no later batch waits for it to recover (a batch of the package's own engine sink waits
+        within its own run, until the deadline, and then every later one is declined: SPEC-120),
+        and resetting there cut the rest of a dead sink's
         backlog into ``batch_size`` submissions each. Every such batch costs the sink's own
         calls and lines: the engine's per-run line and a sink's own per-batch line, such as
         ``HTTPSink``'s. ~~which the exit tallies cannot aggregate~~ — refined by SPEC-103: from
@@ -2986,7 +3012,10 @@ class Worker:
         prediction assumes the next attempt is no longer than the longest seen, and the rate
         rule makes no such promise: after a short delivered exit batch it grew the next to many
         times its length, which the prediction let start and which outran the deadline. So a
-        delivered exit batch records its rate, ``size / elapsed``, in ``_exit_rate`` (FR-001),
+        delivered exit batch records its rate (one whose run went past its budget, SPEC-120, is
+        treated as a failed one instead: its time describes the outage, not the sink, so
+        ``_exit_past_budget`` sends it to the failed branch, which records no rate and keeps the
+        target), ``size / elapsed``, in ``_exit_rate`` (FR-001),
         or ``0.0`` when ``elapsed`` is zero or below, a clock that cannot see the emit and whose
         rate is unbounded, or when the emit straddled a sink change and measured a sink no
         longer installed; a failed one leaves the rate as it was. Then, after ``_set_target``
@@ -3054,13 +3083,14 @@ class Worker:
             self._exit_batches += 1
         generation = self._sink_generation
         before = self.failed_batches
+        self._exit_past_budget = False
         started = time.monotonic()
         self._emit(pending, exit_batch=exit_batch)
         elapsed = time.monotonic() - started
         pending.clear()
         self._pending_events = 0
         failed = self.failed_batches != before
-        if exit_batch and failed:
+        if exit_batch and (failed or self._exit_past_budget):
             if generation == self._sink_generation:
                 self._fit_exit_target()
             return
@@ -3621,6 +3651,10 @@ class Worker:
         then restores the rate rule's target (:meth:`_emit_pending`), so every later declined
         batch is cut at it, and the disagreement costs at most one declined batch.
 
+        An exit run past its budget (SPEC-120) asks this rule after every wait too, and waits no
+        longer than :meth:`_exit_room`, the same rule read as the room left, so the two cannot
+        disagree about when the run ends.
+
         Args:
           longest: The longest attempt of the current batch so far, in seconds, or, before a
             later exit batch, the longest attempt any exit batch has made.
@@ -3633,6 +3667,32 @@ class Worker:
         """
         deadline = self._exit_deadline
         return deadline is not None and time.monotonic() + longest + _JOIN_MARGIN > deadline
+
+    def _exit_room(self, longest: float) -> float | None:
+        """Returns the seconds before :meth:`_retry_declined` would refuse a round (SPEC-120).
+
+        The room an exit run past its budget may wait before its next round:
+        ``_exit_deadline - now - _JOIN_MARGIN - longest``, the decline rule rearranged, so a wait
+        capped to it never carries the next round's start past the instant the rule refuses it.
+        The deadline is read once without the lock and ``_JOIN_MARGIN`` at each call, as
+        :meth:`_retry_declined` reads both. ``None`` when the deadline is ``None``, which happens
+        to a running exit batch only when a caller off the drain thread takes an owed join over
+        with no deadline (:meth:`claim_stop`); the engine then ends the run abandoned, since an
+        unbounded retry would hold the process for good.
+
+        Args:
+          longest: The run's longest round so far, in seconds.
+
+        Returns:
+          The room in seconds, zero or less when none is left, or ``None`` with no deadline.
+
+        Raises:
+          None.
+        """
+        deadline = self._exit_deadline
+        if deadline is None:
+            return None
+        return deadline - time.monotonic() - _JOIN_MARGIN - longest
 
     def _tally_exit_abandon(self, size: int, *, exit_batch: bool) -> bool:
         """Adds an abandoned exit batch to the abandon tally unless it is the first (SPEC-090).
@@ -3678,6 +3738,22 @@ class Worker:
         cycles the run started; a settled run adds nothing, as a partial outcome never did. The
         line counts the batch as it was before the run, so a ``deliver`` that mutates the list it
         was handed cannot change it.
+
+        **An exit batch of the package's own engine sink retries until the deadline** (SPEC-120
+        FR-001). ``self.sink`` is read once into a local, and the run is handed a
+        :class:`~log_foundry.sinks._engine.ToDeadline` carrying :meth:`_exit_room` and
+        ``_exit_wake`` when the batch is an exit batch, a ``shutdown()`` deadline stands, and the
+        sink graph is the package's own all the way down (``_sink_arg.package_graph``). Such a
+        run makes its budget's rounds exactly as any other, then goes on, waiting the continued
+        backoff capped to the room, until a round is declined or nothing is left to send, so a
+        destination that refuses at once and comes back before the deadline takes the batch,
+        and one that never does holds the exit until the deadline, once. A sink of the caller's
+        own, a subclass of a shipped sink, ``MultiSink`` and a ``sink_factory=`` sink (both reach
+        the 1.x loop below) and a ``shutdown(timeout=None)`` keep the budget. Two measurements
+        read such a run less its waits: ``_exit_longest`` takes the run's time less
+        ``Delivery.waited``, since the waits are not the sink's work and a late recovery timed
+        whole would decline every later exit batch, and ``_exit_past_budget`` tells
+        :meth:`_emit_pending` not to record the batch's rate.
 
         **The sink holds its stop signal before the batch reaches it** (SPEC-098 FR-001): the
         batch first offers the worker's current sink its own signal through
@@ -3749,8 +3825,8 @@ class Worker:
         FR-003). ``exit_batch`` is :meth:`_emit_pending`'s verdict that this batch's first
         attempt begins after the stop was claimed. Every 1.x attempt of such a batch is timed,
         on success as on failure, and an engine run is timed whole and counted as one attempt,
-        which overstates it and so declines no later than the true attempts would; the longest
-        is kept in ``_exit_longest`` for the decision before the next exit batch. A declined
+        which overstates it and so declines no later than the true attempts would, less any
+        waits past its budget (SPEC-120); the longest is kept in ``_exit_longest`` for the decision before the next exit batch. A declined
         retry of an exit batch, through the 1.x loop or an engine run that reports
         ``declined``, sets ``_exit_declining``, so every later exit batch is declined
         unattempted while a deadline stands; a deadline of ``None`` declines nothing, as
@@ -3808,23 +3884,33 @@ class Worker:
         longest = 0.0
         size = len(batch)
         fold = exit_batch and self._exit_abandoned_seen
+        sink = self.sink
+        to_deadline = (
+            _engine.ToDeadline(room=self._exit_room, wake=self._exit_wake)
+            if exit_batch and self._exit_deadline is not None and package_graph(sink) is not None
+            else None
+        )
         run_started = time.monotonic()
         if fold:
             _diag.fold_into(self._exit_fold)
         try:
             delivery = _engine.run_delivery(
-                self.sink,
+                sink,
                 batch,
                 worker_retries=self.max_retries,
                 stop=self._stop,
                 decline=self._retry_declined,
+                to_deadline=to_deadline,
             )
         finally:
             if fold:
                 _diag.fold_into(None)
         if delivery is not None:
             if exit_batch:
-                self._exit_longest = max(self._exit_longest, time.monotonic() - run_started)
+                self._exit_longest = max(
+                    self._exit_longest, time.monotonic() - run_started - delivery.waited
+                )
+                self._exit_past_budget = delivery.past_budget > 0
                 if delivery.declined:
                     self._exit_declining = True
             if delivery.failed:

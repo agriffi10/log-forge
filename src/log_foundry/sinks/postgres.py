@@ -147,8 +147,9 @@ class PostgresSink:
     chunk in one transaction, and the engine resends a rolled-back round in the next. The
     worst-case delay (SPEC-027 FR-005) has two halves, and only one of them is interruptible. The
     backoffs are ``max_retries`` waits per run — 0.7 s at the defaults — taken by the engine
-    through ``_retry.wait`` on the stop event, so a shutdown cuts them short, and never under the
-    transport lock, so a ``close()`` arriving during one takes the lock between rounds. The
+    through ``_retry.wait`` on the stop event, so a shutdown cuts them short (the budget's; an
+    exit batch of a sink configured bare then retries past the budget, each wait bounded by the
+    ``shutdown()`` deadline instead, SPEC-120), and never under the transport lock, so a ``close()`` arriving during one takes the lock between rounds. The
     reconnects are up to ``max_retries + 1`` connects of ``connect_timeout`` each, 20 s more at
     the defaults, and they are **bounded but not interruptible**: the wait is inside libpq, which
     consults nothing. That is the settled line rather than a gap — a shutdown shortens a *wait*

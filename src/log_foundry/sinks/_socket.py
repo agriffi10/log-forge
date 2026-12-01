@@ -330,7 +330,9 @@ class SocketTransport:
 
     It delivers through SPEC-072's engine: each round sends every remaining frame once and the
     engine resends only the frames that may land, so the worst-case delay (SPEC-027 FR-005) is
-    ``max_retries`` waits per run, each interruptible by ``shutdown()``.
+    ``max_retries`` waits per run, each interruptible by ``shutdown()`` — within the budget;
+    configured bare, an exit batch then retries past it, its waits bounded by the ``shutdown()``
+    deadline rather than cut short (SPEC-120).
 
     Sends are serialized on a lock (SPEC-028 FR-002). One TCP connection is shared by every
     caller, and ``sendall`` gives no atomicity against a concurrent one: two interleaved calls
