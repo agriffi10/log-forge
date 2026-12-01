@@ -262,5 +262,5 @@ exit close*, *refused frame read*).
 
 ## Verification
 
-Gates green locally on the branch. **Owed until the PR's CI:** the integration suite (Docker was
-not available locally).
+Gates green locally on the branch. The integration suite, which Docker's absence left owed, ran
+green on PR #443's CI at `84d088a0` ("sinks against real services"), with the other eight checks.
