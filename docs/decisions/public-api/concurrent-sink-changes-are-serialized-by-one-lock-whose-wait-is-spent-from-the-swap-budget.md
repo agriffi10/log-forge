@@ -64,7 +64,8 @@ on a `log-foundry-` thread while the change is in flight is deferred rather than
 change. It defers only to the change registered as the taker when it published, the first running
 one, and only while that change's `config._change_sink` frame is on its thread's stack, so a stop
 made inside a nested or unwound change defers to the outer one or, with none running, runs as it
-did before SPEC-097. That rule is read from the live stack, never from a slot, because a deferral
+did before SPEC-097. A change whose frame read an audit hook refused is published but never
+registered as the taker, so a stop made inside it runs at once (SPEC-112 FR-004). That rule is read from the live stack, never from a slot, because a deferral
 recorded in a slot that only a later statement clears was left stale three rounds running. A
 change that raised left its deadline for the next, unrelated change, which retired the library; a
 stop deferred during a re-entrant change on a library thread went onto a list only the outer
@@ -106,6 +107,15 @@ nothing holding any of those takes it. A `configure()` with neither argument, or
 on `_fork._GLOBAL_PRIMITIVES`, so a child forked while a parent thread held it starts unlocked.
 
 ## History
+
+### 2026-11-30
+
+- **Extended by SPEC-112 FR-004** for a frame read an audit hook refuses. The change reads its
+  frame through `_lifecycle.caller_frame`, which reads a refused read as no frame. With no frame
+  the change is still published, so a `shutdown()` on another thread still waits for it, but it
+  is never registered as the taker, so a `shutdown()` made inside it runs at once. A refused second
+  read still ends the change and runs its deferred stops, matched by the operation it bound. A
+  `None` frame never matches an ended operation.
 
 ### 2026-11-18
 

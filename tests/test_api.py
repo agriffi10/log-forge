@@ -7,7 +7,9 @@ emitted events without a decorated call (orphan path), it asserts on the sink di
 
 import contextvars
 import io
+import subprocess
 import sys
+import textwrap
 
 import pytest
 
@@ -557,7 +559,12 @@ def test_a_close_that_raises_does_not_reach_the_caller(capsys) -> None:
 
 
 def test_configure_without_ever_logging_closes_nothing_and_creates_nothing() -> None:
-    """AC-8. Not because the sink was never built — configure() always builds one."""
+    """AC-8. Not because the sink was never built — configure() always builds one.
+
+    ``shutdown()`` closes nothing here, and builds no worker. Since SPEC-112 FR-002 the sink is
+    closed once at exit instead, as a sink handed to ``configure()`` and never written to; the
+    subprocess twin below holds that.
+    """
     import log_foundry as lf
 
     sink = _CountingSink()
@@ -565,8 +572,55 @@ def test_configure_without_ever_logging_closes_nothing_and_creates_nothing() -> 
 
     lf.shutdown()
 
-    assert sink.closes == 0, "no event ever reached it, so closing it is cost with no benefit"
+    assert sink.closes == 0, "shutdown() never closes a handed sink nothing was written to"
     assert _lifecycle._state._worker is None
+
+
+@pytest.mark.parametrize(("kind", "at_exit"), [("shipped", 1), ("callers-own", 0)])
+def test_configure_without_ever_logging_is_closed_once_at_exit(kind: str, at_exit: int) -> None:
+    """SPEC-112 FR-002: the twin of the test above, in a process that exits.
+
+    The probe is registered before the library is imported, so it runs after the library's exit
+    handler and reads the close count the exit left. ``shipped`` is a ``MemorySink``, whose
+    shipped ``close`` the child counts on the class itself, so the class defining ``close`` is
+    still the package's: the exit closes it once. ``callers-own`` is a sink of the caller's own
+    class, which the exit never closes, as in 1.3.1 (Andrew's ruling of 2026-11-30).
+    """
+    script = textwrap.dedent(
+        """
+        import atexit, sys
+        atexit.register(lambda: sys.stdout.write(f"closes={CLOSES[0]}\\n"))
+        CLOSES = [0]
+        import log_foundry as lf
+        from log_foundry.sinks.memory import MemorySink
+
+        def counted(self, _real=MemorySink.close):
+            CLOSES[0] += 1
+            return _real(self)
+
+        MemorySink.close = counted
+
+        class Sink:
+            def emit(self, batch):
+                return None
+            def close(self):
+                CLOSES[0] += 1
+
+        sink = MemorySink() if sys.argv[1] == "shipped" else Sink()
+        lf.configure(service="t", sink=sink)
+        lf.shutdown()
+        sys.stdout.write(f"after_shutdown={CLOSES[0]}\\n")
+        """
+    )
+    result = subprocess.run(  # noqa: S603
+        [sys.executable, "-c", script, kind],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    expected = ["after_shutdown=0", f"closes={at_exit}"]
+    assert result.stdout.split() == expected, result.stdout + result.stderr
 
 
 def test_no_worker_thread_is_created_by_the_orphan_lifecycle() -> None:

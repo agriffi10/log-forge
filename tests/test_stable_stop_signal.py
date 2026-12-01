@@ -67,6 +67,38 @@ class Holder:
         self.closes += 1
 
 
+class Wedging(Holder):
+    """A ``Holder`` whose ``emit`` on the drain thread waits on ``release`` once ``wedge`` is set."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.wedge = False
+        self.inside = threading.Event()
+        self.release = threading.Event()
+
+    def emit(self, batch: list[dict[str, object]]) -> None:
+        drain = threading.current_thread().name.startswith("log-foundry-")
+        if self.wedge and drain and not self.release.is_set():
+            self.inside.set()
+            self.release.wait(GATE)
+        super().emit(batch)
+
+
+def _set_by_an_expired_stop(wedged: Wedging) -> None:
+    """Leaves the drain thread inside ``wedged.emit`` and lets a short ``shutdown()`` expire there.
+
+    The stop sets every event the library made and closes nothing the drain thread is inside, so
+    the sink ends with its event set and not released (SPEC-112 FR-001): a sink a stop set but
+    never closed, which ``configure()`` still accepts and installs again.
+    """
+    wedged.wedge = True
+    _traced()
+    if not wedged.inside.wait(GATE):
+        raise AssertionError("the drain thread never entered the sink")
+    log_foundry.shutdown(timeout=0.2)
+    assert not wedged.closes, "the premise: the expired stop closed nothing it was inside"
+
+
 def _own(sink: object) -> threading.Event | None:
     """The event the library made for ``sink``, or ``None`` if it has no entry."""
     entry = _lifecycle._state._signals.get(id(sink))
@@ -98,21 +130,27 @@ def _joined(out: list[bool], seconds: float = BACKOFF + 2.0) -> list[bool]:
 
 
 def test_one_hand_per_installation_across_the_sequence() -> None:
-    """FR-001 AC-1: the ``sequence`` row reads two assignments of one event.
+    """FR-001 AC-1: two installations of S read two assignments of one event, its own.
 
-    ``configure(S)``, an orphan log, a traced call, ``flush()``, ``configure(T)``,
-    ``configure(S)``, an orphan log, ``shutdown()`` and an orphan log after it: S is handed at its
-    first delivery and again when ``configure(S)`` installs it anew, the same object both times.
-    At ``ead40798`` it read four assignments of two events.
+    ``configure(S)``, an orphan log, a traced call, ``flush()``, a ``shutdown()`` that expires with
+    the drain thread inside S (setting S's event and closing nothing), ``configure(S)``, an orphan
+    log, ``shutdown()`` and an orphan log after it: S is handed at its first delivery and again
+    when ``configure(S)`` installs it anew, the same object both times. At ``ead40798`` it read four
+    assignments of two events.
+
+    Before SPEC-112 the sequence swapped S out with ``configure(T)`` and handed it back; that swap
+    closed S, and FR-001 refuses the hand-back. A sink a stop set and never closed is the one a
+    second installation reaches now, so it is the one used.
     """
-    s, t = Holder(), Holder()
+    s = Wedging()
     log_foundry.configure(service="seq", sink=s)
     log_foundry.info("a")
     _traced()
     log_foundry.flush(timeout=GATE)
-    log_foundry.configure(sink=t)
+    _set_by_an_expired_stop(s)
     log_foundry.configure(sink=s)
     log_foundry.info("b")
+    s.release.set()
     log_foundry.shutdown(timeout=GATE)
     log_foundry.info("after")
     assert len(s.assigned) == 2, s.assigned
@@ -661,39 +699,42 @@ def test_a_stop_entering_between_a_clears_check_and_its_clear_still_sets_the_eve
 
 @pytest.mark.parametrize("wrapper", ["multi", "factory"])
 def test_configuring_a_wrapper_of_sinks_a_shutdown_set_clears_every_event(wrapper: str) -> None:
-    """FR-002 AC-5: ``configure(MultiSink(P, Q))`` after a ``shutdown()`` leaves nothing set.
+    """FR-002 AC-5: installing a wrapper over a sink a ``shutdown()`` set leaves nothing set.
 
-    ``multi``: P and Q are each installed and logged to, so each has its own event, and the
-    ``shutdown()`` sets both. Installing ``MultiSink(P, Q)`` walks its graph and clears P's and Q's
-    events; its first delivery hands it its own event, which it forwards onto them. ``factory``: a
-    ``_FactorySink`` that has built P is installed and logged to, so both hold their own events,
-    and the ``shutdown()`` sets both; installing that wrapper again reaches P through its graph and
-    clears both, and the wrapper's hand offers P through the library, which hands P its own cleared
-    event. That is where the graph walk is observable: without it, P keeps its set event. Before
-    the next stop, no table event and no attribute is set.
+    A ``shutdown()`` that expires with the drain thread inside P sets P's own event and closes
+    nothing, so P is not released and ``configure()`` accepts a graph holding it (SPEC-112 FR-001;
+    before SPEC-112 a ``shutdown()`` that closed P stood in, and FR-001 refuses that hand-back).
+    ``multi``: installing ``MultiSink(P, Q)`` walks its graph and clears P's event; its first
+    delivery hands it its own event, which it forwards onto P and Q. ``factory``: a
+    ``_FactorySink`` whose drain built P, both with their own events, both set by the expired stop;
+    installing that wrapper again reaches P through its graph and clears both, and the wrapper's
+    hand offers P through the library, which hands P its own cleared event. That is where the
+    graph walk is observable: without it, P keeps its set event. Before the next stop, no table
+    event and no attribute is set.
     """
     from log_foundry.sinks._factory import _FactorySink
 
-    p, q = Holder(), Holder()
+    p, q = Wedging(), Holder()
+    top: object
     if wrapper == "multi":
         log_foundry.configure(service="graph", sink=p)
-        log_foundry.info("p")
-        log_foundry.configure(sink=q)
-        log_foundry.info("q")
-        log_foundry.shutdown(timeout=GATE)
-        top: object = MultiSink(p, q)
-        members = [p, q]
+        _set_by_an_expired_stop(p)
+        top = MultiSink(p, q)
+        attributed = [p, q]
     else:
         top = _FactorySink(lambda: p)  # type: ignore[arg-type, return-value]
         log_foundry.configure(service="graph", sink=top)  # type: ignore[arg-type]
-        log_foundry.info("builds P")
-        log_foundry.shutdown(timeout=GATE)
-        members = [p]
-    assert all(_own(m) is not None and _own(m).is_set() for m in members)  # type: ignore[union-attr]
+        _set_by_an_expired_stop(p)
+        own_top = _own(top)
+        assert own_top is not None and own_top.is_set(), "the premise: the stop set the wrapper's"
+        attributed = [p]
+    own_p = _own(p)
+    assert own_p is not None and own_p.is_set(), "the premise: the stop set P's own event"
     log_foundry.configure(sink=top)  # type: ignore[arg-type]
+    p.release.set()
     log_foundry.info("the next delivery, before the next stop")
-    events = [_own(top), *(_own(member) for member in members)]
-    attributes = [member.log_foundry_stop_signal for member in members]
+    events = [_own(top), _own(p)]
+    attributes = [member.log_foundry_stop_signal for member in attributed]
     assert all(event is not None for event in events), events
     assert not any(event.is_set() for event in events if event is not None), events
     assert not any(a is None or a.is_set() for a in attributes), attributes

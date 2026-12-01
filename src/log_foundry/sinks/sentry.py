@@ -171,6 +171,7 @@ class SentrySink:
         """
         if backend not in _BACKENDS:
             raise ValueError(f"SentrySink backend must be one of {_BACKENDS!r}, not {backend!r}")
+        self._owns_client = client is None
         if client is not None and backend == "http":
             raise ValueError(
                 "SentrySink(backend='http') never captures through a client; drop client= or "
@@ -324,7 +325,7 @@ class SentrySink:
     def close(self) -> None:
         """Pushes the SDK transport, then forwards to the HTTP fallback (FR-012, SPEC-048 FR-005).
 
-        **The flush comes first, and without it a terminal ``shutdown()`` stranded everything.**
+        **The flush comes first, and without it a final ``shutdown()`` stranded everything.**
         ``capture_event`` hands to the SDK's background transport and returns, so a process that
         calls ``shutdown()`` and freezes — the whole of the serverless path, where the SDK's own
         timer never fires again — left every captured event in the SDK's worker. :meth:`flush`

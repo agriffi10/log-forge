@@ -203,7 +203,11 @@ def test_five_hundred_reconfigures_leave_a_bounded_record() -> None:
 
 
 def test_superseded_sinks_never_logged_to_go_weak_and_unclosed() -> None:
-    """AC-2. Five configures with nothing logged leave four sinks no close will ever reach."""
+    """AC-2. Five configures with nothing logged leave four sinks no stop will close, held weakly.
+
+    Since SPEC-112 FR-002 the exit closes a handed sink nothing wrote to while it is alive; these
+    four are collected once dropped, and a collected one is not closed.
+    """
     sinks = [RecordingSink() for _ in range(5)]
     for sink in sinks:
         log_foundry.configure(sink=sink)
@@ -251,23 +255,27 @@ def test_held_sinks_stay_strong_until_their_close_ends(fail: bool, short_swap: N
     assert parked.closes == 1
 
 
-def test_a_sink_re_handed_while_its_close_is_parked_stays_strong_and_unclosed(
+def test_a_sink_re_handed_while_its_close_is_parked_is_refused_and_ends_closed(
     short_swap: None,
 ) -> None:
-    """AC-4. The epoch read before the close tells the settle the sink was handed over again."""
+    """SPEC-112 FR-001 AC-2: a sink whose close is in flight is refused; its entry then reads closed.
+
+    Before SPEC-112 this was SPEC-081's AC-4: the hand-back was accepted, bumped the epoch, and the
+    settle left the sink unclosed in the record while its transport was released, so every later
+    event was lost. The hand-back is refused now, changing nothing, so the close's settle marks it.
+    """
     parked = ParkingSink()
     log_foundry.configure(sink=parked)
     log_foundry.info("owed")
     log_foundry.configure(sink=RecordingSink())
     assert parked.entered.wait(5.0)
-    log_foundry.configure(sink=parked)
+    with pytest.raises(ValueError, match="already been closed by the library, or is being closed"):
+        log_foundry.configure(sink=parked)
     parked.release.set()
     join_closers()
     entry = entry_for(parked)
     assert entry is not None
-    assert entry.strong is parked and entry.closed is False, (
-        "a sink the library holds again is not marked finished by its earlier close"
-    )
+    assert entry.closed is True and parked.closes == 1, "the close it raced is marked, once"
 
 
 class Slotted:

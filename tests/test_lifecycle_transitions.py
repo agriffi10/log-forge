@@ -551,14 +551,15 @@ class _Recording(set):  # type: ignore[type-arg]
 def test_a_swap_during_a_drain_with_no_live_worker_declines(
     path: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """FR-004 AC-2, the changed cell. A closes on the calling thread; B is never closed.
+    """FR-004 AC-2, the changed cell. A closes on the calling thread; the drain never closes B.
 
     At ``fda134a``, with the swap landing between ``Worker.stop`` returning and the take, A's
     close ran on ``log-foundry-sink-close`` and B's on the calling thread; without the swap A
     closed on the calling thread and B never. The swap now declines at entry: no token of its own,
     no retarget, no close and no arm. Since SPEC-097 FR-001 the change publishes its operation
     once, before its config write, so the one token recorded is that publication; the swap adds
-    none.
+    none. B, handed and never written to, is closed only at a real exit (SPEC-112 FR-002), which
+    this in-process test does not make.
     """
     a, b = SlowCloseRec("A"), Rec("B")
     if path == "worker":
@@ -740,7 +741,9 @@ def test_a_swap_inside_a_no_worker_drains_inline_close_declines_while_a_late_wor
     registered for it: that is decided only in the section that lowers ``_shutdown_running``. A
     swap landing inside A's inline close, after an orphan log re-armed A, must decline. Taking the
     first pass as the last take let it arm B, and the exit drain then closed B unwritten and moved
-    A's second close onto a fan-out thread.
+    A's second close onto a fan-out thread. ``_shutdown_worker`` stands in for the exit's drain
+    half here; at a real exit SPEC-112 FR-002 then closes B once, as a handed sink nothing wrote to,
+    which is not a close of an armed B.
     """
     a, b = HookCloseRec("A"), Rec("B")
     orphan_on(a)
@@ -1309,6 +1312,298 @@ def test_no_docstring_calls_the_state_after_shutdown_terminal() -> None:
 def test_the_terminal_claim_scan_names_what_it_refuses(text: str, stale: bool) -> None:
     """The scan is not vacuous, and it leaves a worker-scoped sentence alone."""
     assert bool(stale_shutdown_claims(text)) is stale, text
+
+
+_REPO = _SRC.parent.parent
+
+_TERMINAL_PATTERNS: tuple[tuple[str, str], ...] = (
+    ("this-is-terminal", r"\bthis is terminal\b"),
+    ("terminal-by-design", r"terminal by design"),
+    ("nothing-restarts", r"nothing restarts"),
+    ("shutdown-is-terminal", r"shutdown(?:\(\))?`*\s+is terminal\b"),
+    ("it-is-terminal", r"\bit is terminal\b"),
+    ("is-terminal", r"\b(?:is|are) terminal\b"),
+    ("comes-back", r"\b(?:does not|doesn't|never|won't|will not) comes? back\b"),
+    ("stop-for-good", r"\bstops? for good\b"),
+    ("only-the-first-call", r"only the first call does anything"),
+)
+"""SPEC-112 FR-003's patterns for ``README.md`` and the decision fences, by name.
+
+The first four are ``_STALE_SHUTDOWN_CLAIM``'s, which ``src/`` docstrings keep alone; the rest are
+the ones FR-003 adds, widened after the second diff review to ``stops for good``, ``doesn't`` and
+``won't come back``, and any ``is terminal``. Named, so the mutation tests below can remove one.
+"""
+
+_SUBJECT: tuple[str, ...] = ("shutdown", "worker")
+"""A match counts only where its sentence, or a table row's header, names one of these.
+
+So a sentence about something else that is terminal, or a reply that never comes back, is silent:
+FR-003's claim is about ``shutdown()`` and the worker it stops.
+"""
+
+_WORKER_CONDITIONAL: tuple[str, ...] = (
+    "stopped a worker",
+    "stops a worker",
+    "the worker it stops",
+    "the background worker it stops",
+)
+"""A sentence holding one of these says the stop is terminal for the worker it stopped, and is silent.
+
+``found no worker`` was one until the second diff review: it silenced a sentence such as "a
+``shutdown()``, even one that found no worker, is terminal", which says the opposite of FR-003.
+"""
+
+_SENTENCE_END = re.compile(r"(?<=[.!?])[*_`)\]]*\s+")
+
+
+def _paragraphs(text: str) -> list[tuple[str, list[tuple[int, str]]]]:
+    """Groups markdown lines into the units FR-003 reads as runs of sentences, each with a context.
+
+    A table row is a unit of its own, read as one sentence, whose context is its table's header
+    row; a heading is one; consecutive lines of a fenced code block are one, so a comment wrapped
+    over two lines is read whole; consecutive prose lines are one; a blank line or a fence ends a
+    unit. Every unit but a table row has an empty context.
+    """
+    units: list[tuple[str, list[tuple[int, str]]]] = []
+    current: list[tuple[int, str]] = []
+    in_fence = False
+    header = ""
+    for number, line in enumerate(text.splitlines(), 1):
+        stripped = line.strip()
+        if not stripped.startswith("|"):
+            header = ""
+        if stripped.startswith("```"):
+            if current:
+                units.append(("", current))
+            current = []
+            in_fence = not in_fence
+            continue
+        if not stripped:
+            if current:
+                units.append(("", current))
+            current = []
+            continue
+        if not in_fence and stripped.startswith(("|", "#")):
+            if current:
+                units.append(("", current))
+            current = []
+            if stripped.startswith("|") and not header:
+                header = stripped
+            units.append((header if stripped.startswith("|") else "", [(number, stripped)]))
+            continue
+        current.append((number, stripped))
+    if current:
+        units.append(("", current))
+    return units
+
+
+def stale_terminal_claims(
+    text: str,
+    *,
+    patterns: tuple[tuple[str, str], ...] = _TERMINAL_PATTERNS,
+    conditional: tuple[str, ...] = _WORKER_CONDITIONAL,
+    subject: tuple[str, ...] = _SUBJECT,
+) -> list[tuple[int, str, str]]:
+    """Every unconditional claim that ``shutdown()`` is terminal, as ``(line, pattern, match)``.
+
+    Each sentence is read whole, and a match is reported at the line it starts on, so a sentence
+    wrapped over two lines is neither missed nor reported at the wrong line. A sentence holding one
+    of ``conditional`` is silent: it says the stop is terminal once it has stopped a worker. A
+    sentence that, with its table's header, names none of ``subject`` is silent too: it is about
+    something else. An empty ``subject`` drops that rule, for the mutation test below.
+    """
+    compiled = [(name, re.compile(pattern, re.IGNORECASE)) for name, pattern in patterns]
+    hits: list[tuple[int, str, str]] = []
+    for context, unit in _paragraphs(text):
+        joined = ""
+        lines: list[int] = []
+        for number, line in unit:
+            if joined:
+                joined += " "
+                lines.append(number)
+            joined += line
+            lines.extend([number] * len(line))
+        start = 0
+        for piece in [*_SENTENCE_END.finditer(joined), None]:
+            end = len(joined) if piece is None else piece.end()
+            sentence = joined[start:end]
+            about = f"{context} {sentence}".lower()
+            named = not subject or any(word in about for word in subject)
+            if named and not any(phrase in sentence.lower() for phrase in conditional):
+                hits.extend(
+                    (lines[start + match.start()], name, match.group(0))
+                    for name, pattern in compiled
+                    for match in pattern.finditer(sentence)
+                )
+            start = end
+    return hits
+
+
+def _fences() -> list[tuple[pathlib.Path, int, str]]:
+    """Every decision's ``description``, the fence, with its file and line."""
+    found = []
+    for path in sorted((_REPO / "docs" / "decisions").rglob("*.md")):
+        lines = path.read_text(encoding="utf-8").splitlines()
+        if not lines or lines[0] != "---":
+            continue
+        for number, line in enumerate(lines[1:], 2):
+            if line == "---":
+                break
+            if line.startswith("description:"):
+                value = line[len("description:") :].strip()
+                if value.startswith('"') and value.endswith('"'):
+                    value = value[1:-1].replace('\\"', '"')
+                found.append((path, number, value))
+    return found
+
+
+def test_no_readme_sentence_or_fence_calls_shutdown_terminal_unconditionally() -> None:
+    """SPEC-112 FR-003: ``shutdown()`` is terminal only once it has stopped a worker.
+
+    A ``shutdown()`` that found no worker is not terminal: a later traced call builds a live worker
+    and delivers (SPEC-044 FR-001, SPEC-078 FR-004, Andrew's ruling Q3 of 2026-11-30). The README
+    and every decision fence are read sentence by sentence, a table row as one sentence.
+    """
+    readme = _REPO / "README.md"
+    hits = [
+        f"README.md:{line}: {match}"
+        for line, _name, match in stale_terminal_claims(readme.read_text(encoding="utf-8"))
+    ]
+    hits += [
+        f"{path.relative_to(_REPO)}:{line}: {match}"
+        for path, line, fence in _fences()
+        for _at, _name, match in stale_terminal_claims(fence)
+    ]
+    assert not hits, "\n".join(hits)
+
+
+_OLD_1830 = (
+    "- **Never call `shutdown()` per invocation.** It is terminal: the worker does not come back, "
+    "so\n  the first invocation on a warm container would log and every later one would silently "
+    "log\n  nothing."
+)
+_HEADER = "| | `flush()` | `shutdown()` |\n|---|---|---|\n"
+_OLD_ROWS = (
+    _HEADER + "| Worker survives | yes | **no** — it never comes back |",
+    _HEADER + "| Repeatable | yes | idempotent, but only the first call does anything |",
+)
+_OLD_1661 = (
+    "```python\nlf.shutdown()   # drain, close the sink, and stop for good; blocks until drained "
+    "(30s cap on\n```"
+)
+_OLD_1861 = (
+    "```python\n        # In `finally`: the failed invocation is the one worth logging. NEVER "
+    "shutdown() here —\n        # the worker does not come back, and every later invocation on "
+    "this warm container\n        # would log nothing.\n```"
+)
+_OLD_FENCE = (
+    "`shutdown()` is terminal; `flush()` drains on demand and leaves everything running. A "
+    "frozen-not-exited process needs the second, and `atexit` never runs there. (SPEC-013)"
+)
+_NEW_1830 = (
+    "**Never call `shutdown()` per invocation.** Once it has stopped a worker it is terminal: that "
+    "worker does not come back, so the first invocation on a warm container would log and every "
+    "later one would silently log nothing."
+)
+_NEW_ROWS = (
+    _HEADER
+    + (
+        "| Worker survives | yes | **no**, once it has stopped one; after a `shutdown()` that found "
+        "no worker, a later traced call starts one |"
+    ),
+    _HEADER
+    + (
+        "| Repeatable | yes | yes: a later call closes what was written since, and stops a worker "
+        "started since |"
+    ),
+)
+
+
+@pytest.mark.parametrize(
+    ("text", "fires"),
+    [
+        (_OLD_1830, {"it-is-terminal", "is-terminal", "comes-back"}),
+        (_OLD_ROWS[0], {"comes-back"}),
+        (_OLD_ROWS[1], {"only-the-first-call"}),
+        (_OLD_1661, {"stop-for-good"}),
+        (_OLD_1861, {"comes-back"}),
+        (_OLD_FENCE, {"shutdown-is-terminal", "is-terminal"}),
+        (_NEW_1830, set()),
+        (_NEW_ROWS[0], set()),
+        (_NEW_ROWS[1], set()),
+        ("After a `shutdown()` that stopped nothing, logging stops for good.", {"stop-for-good"}),
+        ("After `shutdown()` the worker doesn't come back.", {"comes-back"}),
+        ("After `shutdown()` the worker won't come back.", {"comes-back"}),
+        ("A `shutdown()`, even one that found no worker, is terminal.", {"is-terminal"}),
+        ("A publish whose acknowledgement never comes back is counted.", set()),
+        ("It is terminal for the stream it reads.", set()),
+    ],
+    ids=[
+        "old-1830",
+        "old-worker-survives",
+        "old-repeatable",
+        "old-1661",
+        "old-1861",
+        "old-two-drains-fence",
+        "new-1830",
+        "new-worker-survives",
+        "new-repeatable",
+        "stops-for-good",
+        "doesnt-come-back",
+        "wont-come-back",
+        "even-one-that-found-no-worker",
+        "a-reply-that-never-comes-back",
+        "terminal-for-another-subject",
+    ],
+)
+def test_the_widened_terminal_scan_names_what_it_refuses(text: str, fires: set[str]) -> None:
+    """FR-003's corpus: each text as it stood at ``b52cd38e`` fires by name; each rewrite is silent."""
+    assert {name for _line, name, _match in stale_terminal_claims(text)} == fires, text
+
+
+@pytest.mark.parametrize(
+    ("removed", "text"),
+    [
+        ("it-is-terminal", _OLD_1830),
+        ("comes-back", _OLD_ROWS[0]),
+        ("stop-for-good", _OLD_1661),
+        ("only-the-first-call", _OLD_ROWS[1]),
+        ("is-terminal", "A `shutdown()`, even one that found no worker, is terminal."),
+    ],
+)
+def test_each_new_terminal_pattern_is_what_fires_its_row(removed: str, text: str) -> None:
+    """Each pattern FR-003 adds is load-bearing: removed, its row no longer fires by that name."""
+    kept = tuple(entry for entry in _TERMINAL_PATTERNS if entry[0] != removed)
+    assert removed in {name for _l, name, _m in stale_terminal_claims(text)}
+    assert removed not in {name for _l, name, _m in stale_terminal_claims(text, patterns=kept)}
+
+
+def test_the_worker_conditional_is_what_silences_the_corrected_sentence() -> None:
+    """Without the conditional the corrected ``:1830`` sentence fires; with it, it is silent.
+
+    The two corrected table rows contain none of the patterns, so they are silent with or without
+    the conditional, and only the sentence exercises it.
+    """
+    assert stale_terminal_claims(_NEW_1830) == []
+    unconditional = stale_terminal_claims(_NEW_1830, conditional=())
+    assert {name for _l, name, _m in unconditional} == {
+        "it-is-terminal",
+        "is-terminal",
+        "comes-back",
+    }
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "A publish whose acknowledgement never comes back is counted.",
+        "It is terminal for the stream it reads.",
+    ],
+)
+def test_the_subject_rule_is_what_silences_a_sentence_about_something_else(text: str) -> None:
+    """Without the subject rule a sentence about another subject fires; with it, it is silent."""
+    assert stale_terminal_claims(text) == []
+    assert stale_terminal_claims(text, subject=()) != []
 
 
 def test_the_two_docstrings_state_both_shapes_of_a_later_span() -> None:

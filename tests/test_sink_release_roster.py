@@ -114,8 +114,14 @@ close to the owner.
 _EXPECTED_UNJOINED_REQUESTERS = {
     ("_lifecycle", "_close_owed"),
     ("_lifecycle", "_release_ordered"),
+    ("_lifecycle", "_release_handed"),
 }
-"""The two sites that ask for a detached close and deliberately do **not** join it.
+"""The three sites that ask for a detached close and deliberately do **not** join it.
+
+``_release_handed`` is the third (SPEC-112 FR-002): at exit it releases, detached, each handed
+sink nothing wrote to other than the configured one, and leaves the join to the graced wait its
+caller makes next, at the exit's one ``grace_end``, so a stuck close costs the exit one closer
+grace and is then abandoned, as a swapped-out close is.
 
 ``_release_ordered`` is the second (SPEC-101): it releases the members a take ordered behind a
 caller's wrapper, in the mode the wrapper's release was in. It asks for a detached close only when
@@ -659,6 +665,12 @@ _LATCH_DISPOSITIONS = {
         "record neither owes it nor has a close of it in flight, read in one critical section "
         "under _state._lock, and through the decision's keep, which claims it, so a shipped "
         "forward of the same decision does not close it again (SPEC-101 FR-001)"
+    ),
+    ("_lifecycle", "_release_handed"): (
+        "records nothing of its own — at exit it closes, once per process under a latch set in "
+        "the record lock, handed sinks the record shows nothing armed, released or in flight, "
+        "and every close goes through release, which registers it in flight and marks the "
+        "entry closed at its settle (SPEC-112 FR-002)"
     ),
     ("_lifecycle", "_release_ordered"): (
         "records nothing of its own — each member a take ordered behind a caller's wrapper was "

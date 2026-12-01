@@ -327,6 +327,85 @@ _SUPER_SELF = super.__dict__["__self__"].__get__
 """A ``super`` object's ``__self__``, read through ``super``'s own member, in C."""
 
 
+_CLOSE_HOOK_SLOTS: dict[tuple[str, str], str] = {
+    ("sinks.callback", "CallbackSink"): "_on_close",
+}
+"""Where a package class holds a callable the caller handed it that its ``close`` calls (SPEC-112).
+
+A sink whose ``close`` is the package's but calls such a callable runs the caller's code at
+close, which no static read can follow, so the exit's closes of handed sinks treat it as the
+caller's own (Andrew's ruling of 2026-11-30). Keyed as ``_CHILD_SINK_SLOTS`` is.
+"""
+
+
+def _close_runs_a_hook(holder: object) -> bool:
+    """Whether a package sink's ``close`` calls a callable the caller handed it, read statically.
+
+    The slot is found along the holder's MRO in :data:`_CLOSE_HOOK_SLOTS`, and its value read from
+    the instance namespace by :func:`_namespace_items`, so nothing of the holder runs; a value that
+    is not ``None`` is a hook.
+
+    Args:
+      holder: Any object.
+
+    Returns:
+      Whether its class declares a close hook and the instance holds one.
+
+    Raises:
+      Exception: What reading the instance namespace raises.
+    """
+    if _is_class(holder):
+        return False
+    slots: set[str] = set()
+    for base in _MRO(type(holder)):
+        if not _defined_here(base):
+            continue
+        module = _NAMESPACE(base).get("__module__")
+        qualname = _QUALNAME(base)
+        if type(module) is not str or type(qualname) is not str:
+            continue
+        slot = _CLOSE_HOOK_SLOTS.get((module.removeprefix(f"{_PACKAGE}."), qualname))
+        if slot is not None:
+            slots.add(slot)
+    if not slots:
+        return False
+    return any(name in slots and value is not None for name, value in _namespace_items(holder))
+
+
+_OWNERSHIP_FLAGS = ("_owns_client", "_owns_producer", "_owns_connection")
+"""The flags a shipped sink taking an injected client sets, ``False`` when the caller injected it.
+
+Each of the sixteen sinks that take a ``client``, ``producer`` or ``connection`` sets
+``_owns_<parameter> = <parameter> is None`` before it builds one, which
+``tests/test_injected_client_roster.py`` holds for every such class, so the set is derived from
+the sinks rather than listed here by name (SPEC-112).
+"""
+
+
+def _holds_an_injected_client(holder: object) -> bool:
+    """Whether a shipped sink holds a client, producer or connection the caller injected.
+
+    Such a sink's ``close`` or ``flush`` calls into the caller's object, which is the caller's code
+    at close, so the exit's closes of handed sinks treat it as the caller's own (Andrew's ruling of
+    2026-11-30). Read from the instance namespace by :func:`_namespace_items`, so nothing of the
+    holder runs; a flag that is exactly ``False`` is an injected client.
+
+    Args:
+      holder: Any object.
+
+    Returns:
+      Whether it carries one of :data:`_OWNERSHIP_FLAGS` set to ``False``.
+
+    Raises:
+      Exception: What reading the instance namespace raises.
+    """
+    if _is_class(holder):
+        return False
+    return any(
+        name in _OWNERSHIP_FLAGS and value is False for name, value in _namespace_items(holder)
+    )
+
+
 def _child_sink_slots(holder: object) -> dict[str, str]:
     """Returns the child-sink slots a package holder declares, through its MRO, read statically.
 

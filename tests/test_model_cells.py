@@ -3,7 +3,8 @@
 Every cell follows one procedure in its child (FR-001): install the personality's sink with
 ``configure``; reach it on the path; make the site's extra call, if it has one; call
 ``shutdown(timeout=5.0)``; apply the close, ledger and end-state oracles; run the exit drain,
-which is what ``atexit`` calls; and apply the close oracles again. The time oracle is applied to
+the drain half of what ``atexit`` runs, without SPEC-112's closes of handed sinks nothing wrote to,
+which ``tests/test_handed_sink_exit_close.py`` holds; and apply the close oracles again. The time oracle is applied to
 every call the cell and its scripts made, once nothing is in flight.
 
 A cell that a pin names is an expected failure only at its pin's exact verdict, through a strict

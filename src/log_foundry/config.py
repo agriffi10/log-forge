@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import functools
-import sys
 import threading
 import time
 from dataclasses import dataclass, field, replace
@@ -303,12 +302,25 @@ def configure(
     ``file`` stays open and is closed once, with the graph that holds it, at ``shutdown()``, at
     exit, or by a later call that drops it.
 
-    **Every sink this has been given is closed** (SPEC-045), whatever races the call and however
-    many are outstanding. Handing the previous sink back to a later call is therefore supported
-    rather than forbidden: it is closed again, because it took events again, and what it took
-    after the hand-back is flushed by that second close. The record of which sinks are owed a
-    close used to be a single slot, so an ordinary ``info()`` on another thread could leave the
-    **live** sink closed by nobody and its buffer undelivered.
+    **Every sink this has been given is closed, once** (SPEC-045, SPEC-112 FR-002), whatever
+    races the call and however many are outstanding: one written to is closed by the
+    ``configure()`` that replaces it, by ``shutdown()`` or at exit, and one of the package's own
+    never written to only at exit, never by ``shutdown()``, unless a sink it lies beneath is its
+    holder, or the process is frozen and never exits. A sink of the caller's own class never
+    written to is not closed at exit (Andrew's ruling of 2026-11-30): the caller closes it. The
+    record of which sinks are owed a close used to be a single slot, so
+    an ordinary ``info()`` on another thread could leave the **live** sink closed by nobody and its
+    buffer undelivered.
+
+    **A sink the library has closed, or is closing, is refused** (SPEC-112 FR-001, Andrew's ruling
+    Q1 of 2026-11-30): handing it back raises ``ValueError``, and so does a ``sink=`` whose graph,
+    read beneath it as the library reads what a sink holds, reaches such a sink through any object.
+    A sink that released its transport refuses every later event, so the hand-back lost every
+    event written after it; a sink that keeps accepting after ``close()`` is refused too. Build a
+    new sink, or pass ``sink_factory=`` to build one in each process. A sink the library never
+    closed — kept by the graph a swap installed, or displaced and never written to — is accepted.
+    A sink a forked child's parent closed is accepted in the child, which judges only its own
+    closes.
 
     **What the swap promises differs by delivery path**, because the two have different work to
     do. With a background worker — anything using ``@trace`` — everything submitted so far is
@@ -391,9 +403,10 @@ def configure(
 
     Raises:
       ValueError: If any ceiling is less than 1, a stamp does not encode as UTF-8, both
-        ``sink`` and ``sink_factory`` are given, or ``sink`` holds a ``MultiSink``,
+        ``sink`` and ``sink_factory`` are given, ``sink`` holds a ``MultiSink``,
         ``FilteringSink`` or ``TransformSink`` that leads back to itself, so every call into it
-        would recurse (``_sink_arg.require_sink``).
+        would recurse (``_sink_arg.require_sink``), or ``sink`` is, or holds, a sink this process
+        has closed or is closing (SPEC-112 FR-001).
       TypeError: If ``service``, ``version`` or ``env`` is not a ``str`` (SPEC-055 FR-001), a
         ceiling is not an ``int`` (SPEC-065 FR-001), ``sink`` is a value that can never be a sink,
         or ``sink_factory`` is not callable with no arguments (SPEC-079 FR-005).
@@ -415,7 +428,11 @@ def configure(
     if sink_factory is not None:
         _require_factory(sink_factory)
     copied = None if defaults is None else dict(defaults)
-    if _lifecycle.in_section():
+    held = _lifecycle.in_section()
+    graph: list[object] | None = None
+    if sink is not None and not held:
+        graph = _lifecycle.refuse_released(sink)
+    if held:
         _lifecycle.hold(
             functools.partial(
                 configure,
@@ -453,11 +470,14 @@ def configure(
         _ensure_sink()
         return
     with _lifecycle.yielding():
-        _change_sink(changed, sink, sink_factory)
+        _change_sink(changed, sink, sink_factory, graph)
 
 
 def _change_sink(
-    changed: dict[str, object], sink: Sink | None, sink_factory: Callable[[], Sink] | None
+    changed: dict[str, object],
+    sink: Sink | None,
+    sink_factory: Callable[[], Sink] | None,
+    graph: list[object] | None = None,
 ) -> None:
     """Writes a new sink or factory into the config and swaps delivery to it, under one lock.
 
@@ -508,7 +528,11 @@ def _change_sink(
     or the exit drain would defer to. The frame is passed inline, never bound to a local: a local
     holding its own frame is a reference cycle that kept this call's frame, its caller's, and
     every sink they named alive until a garbage collection, on every ``configure(sink=...)`` (the
-    final execution review's ``p_cycle.py``). Once the lock is released, a non-re-entrant change
+    final execution review's ``p_cycle.py``). Both reads go through
+    :func:`_lifecycle.caller_frame`, which reads a frame an audit hook refuses as no frame
+    (SPEC-112 FR-004): the change is still published and still ended through the operation it
+    bound, but is never registered as a taker, so a ``shutdown()`` made inside it runs at once, as
+    before SPEC-097 FR-002. Once the lock is released, a non-re-entrant change
     runs one stop for them (FR-002, :func:`_lifecycle.run_deferred_stops`), within what is left of
     its budget, before ``configure()`` returns, on every exit: a change that raises runs it too,
     and a failure of that stop never replaces the change's own exception.
@@ -533,11 +557,16 @@ def _change_sink(
       changed: The validated fields :func:`configure` is about to write.
       sink: The sink passed, or ``None`` when only a factory was.
       sink_factory: The factory passed, or ``None``.
+      graph: The graph :func:`configure` read beneath ``sink`` for its own check, which
+        ``_lifecycle.stamp`` re-judges rather than reading again; ``None`` when it read none.
 
     Returns:
       None.
 
     Raises:
+      ValueError: When ``sink`` is, or holds, a sink this process has closed or is closing, found
+        where ``_lifecycle.stamp(..., handed=True)`` writes the record: a close that began after
+        :func:`configure`'s own check (SPEC-112 FR-001). Nothing is changed.
       BaseException: A ``KeyboardInterrupt`` or ``SystemExit`` from a sink's own
         ``log_foundry_stop_signal`` setter while the swap hands it a stop signal
         (``_lifecycle._swap_sink``); an ``Exception`` from it is absorbed.
@@ -589,10 +618,14 @@ def _change_sink(
                     changed["sink"] = sink
                     changed["sink_factory"] = sink_factory
                 if sink is not None:
-                    _lifecycle.stamp(sink, built=built)
+                    _lifecycle.stamp(
+                        sink, built=built, handed=not built, graph=None if built else graph
+                    )
                     _lifecycle.reinstall_signals(sink)
                     if not reentrant:
-                        command = _lifecycle.open_command_swap(budget, sink, sys._getframe())
+                        command = _lifecycle.open_command_swap(
+                            budget, sink, _lifecycle.caller_frame()
+                        )
 
                 _rebind(**changed)
 
@@ -608,7 +641,7 @@ def _change_sink(
                     _swap_live_sink(sink, remaining)
                 completed = True
             finally:
-                deferred = _lifecycle.end_command_swap(command, sys._getframe())
+                deferred = _lifecycle.end_command_swap(command, _lifecycle.caller_frame())
         finally:
             try:
                 if serialized:

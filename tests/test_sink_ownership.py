@@ -772,6 +772,13 @@ def test_the_record_lock_is_last_in_the_process_order() -> None:
     tokens. The new work is reads and writes of the table and the event set, and ``set`` and
     ``clear`` of events the library made, whose own condition is a leaf private to each event; no
     sink code runs and no library lock is taken.
+
+    **SPEC-112 adds the released check under the same lock**, and its helper ``_released_at`` is
+    walked like ``_entry_for``: it reads ids against a set the caller read *before* taking the
+    record lock, and entries through ``_entry_for``. The registry's in-flight half is never read
+    under the record lock, because its leaf would then nest under it. FR-002 registers the exit
+    handlers there, ``atexit.register``, which stores a callable and runs none, so that the drain's
+    registration and the close-only one read and set their flags in one section.
     """
     import ast
     import pathlib
@@ -798,6 +805,7 @@ def test_the_record_lock_is_last_in_the_process_order() -> None:
             "_referent",
             "_new_signal",
             "_no_stop_running",
+            "_released_at",
         ):
             walk(node, True)
             helpers += 1
@@ -806,7 +814,7 @@ def test_the_record_lock_is_last_in_the_process_order() -> None:
                 if isinstance(method, ast.FunctionDef) and method.name in ("__init__", "referent"):
                     walk(method, True)
                     helpers += 1
-    assert helpers == 6, "the helpers the record sections call were found"
+    assert helpers == 7, "the helpers the record sections call were found"
     permitted = {
         "_state._owned.get",
         "_state._owned.items",
@@ -832,6 +840,8 @@ def test_the_record_lock_is_last_in_the_process_order() -> None:
         "seen.add",
         "ref",
         "type",
+        "_released_at",
+        "atexit.register",
     }
     assert set(under_lock) <= permitted, (
         f"new work under the record lock: {sorted(set(under_lock) - permitted)}. It is the last "

@@ -830,7 +830,8 @@ futures its rounds left unconfirmed, kept for `close()` to wait on, *corrected 2
   that breaks a driver (§13).
 
 - **A retired worker still receiving submissions is a reported state, not a prevented one**
-  (SPEC-030). `shutdown()` is terminal and the worker never comes back, but `submit()` keeps
+  (SPEC-030). Once `shutdown()` has stopped a worker it is terminal and that worker never comes
+  back, but `submit()` keeps
   accepting — so a process that logs again queues events nothing will drain. `health().retired`
   and `submitted_after_shutdown` name that pair, and the first such submission writes one
   throttled stderr line. It is a *pair* because `retired` alone is correct usage, and it is not
@@ -1082,61 +1083,7 @@ itself stays here until a spec resolves it or a change moves it to §13.
 - ~~**A sink can be released while it is still live inside the graph that replaced it.**~~ →
   **closed by SPEC-087**; struck and moved under *Resolved*, with two corrections to its
   **Closed by** sentence.
-- **A sink the library has released loses every later event when it is handed back, and two
-  documents disagree about whether handing it back is allowed** (invariants 2, 5 and 13, each as
-  below; no spec yet; found while SPEC-087 was authored, which leaves it Out of Scope). `configure(F)`, an event,
-  `configure(M)`, then `configure(F)` again shares no sink between the two graphs at either swap,
-  so it is not the item above: the first swap releases F rightly, because nothing installed holds
-  it. A sink that released its transport refuses from then on (invariant 7, SPEC-032), so every
-  event written after the hand-back is lost. The probe is
-  `docs/audits/2026-11-14-probes/lifecycle/released_sink_handed_back.py`, written while SPEC-087
-  was authored and not one of the audit's own. Its output at `5cb0f449`, with a shipped
-  `FileSink` as F:
-
-  ```
-  orphan exit=0 events written by the caller=3 lines in the file=1 | orphan_lost=2 failed_batches=0 queued=0 sink=None
-         stderr: log-foundry: absorbed a failure while emitting an orphan log (SinkDeliveryError); the event was lost | log-foundry: absorbed a failure while emitting an orphan log (SinkDeliveryError); the event was lost
-  worker exit=0 events written by the caller=6 lines in the file=2 | orphan_lost=0 failed_batches=1 queued=0 sink=None
-         stderr: log-foundry: lost 4 event(s); batch abandoned after 1 emit attempts
-  ```
-
-  The same probe against the tree at `v1.0.0` (`git archive v1.0.0 src`, which is `a85b6f08`)
-  leaves the same lines in the file and differs only in the attempts before the abandon:
-
-  ```
-  orphan exit=0 events written by the caller=3 lines in the file=1 | orphan_lost=2 failed_batches=0 queued=0 sink=None
-         stderr: log-foundry: absorbed a failure while emitting an orphan log (SinkDeliveryError); the event was lost | log-foundry: absorbed a failure while emitting an orphan log (SinkDeliveryError); the event was lost
-  worker exit=0 events written by the caller=6 lines in the file=2 | orphan_lost=0 failed_batches=1 queued=0 sink=None
-         stderr: log-foundry: lost 4 event(s); batch abandoned after 4 emit attempts
-  ```
-
-  **Invariant 2 holds**: every lost event is counted and announced, so this is a loss a caller
-  can see. **Invariant 5 holds only by its recorded exception**, and the exception's reason does
-  not: F is closed twice, by the first swap and at `shutdown()`, which the page records as "a
-  sink written to after its close is owed a second close" (SPEC-045), but a shipped F took
-  nothing after its close, so the second close flushes nothing. **Invariant 13's observable
-  fails**, and no recorded exception names the case: `configure(sink=F)` accepts an argument that
-  then raises from every `emit`. The nearest exception accepts a `sink=` that `configure()`
-  "cannot prove unpatchable" (SPEC-079 FR-005), and this one it can judge, because the ownership
-  record marks a sink this process closed (`_Entry.closed`, read true after the first swap) and
-  `stamp` clears that mark when the sink is handed over again.
-  **The two documents.** `configure()`'s docstring, `src/log_foundry/config.py:301-303` at
-  `5cb0f449`: "Handing the previous sink back to a later call is therefore supported rather than
-  forbidden: it is closed again, because it took events again, and what it took after the
-  hand-back is flushed by that second close." `README.md:299-300` at the same commit: "The
-  previous sink **is** closed, so do not hand it back to a later call." The docstring's claim is
-  SPEC-045 FR-002's first two criteria, pinned by
-  `tests/test_owed_closes.py::test_a_sink_written_to_after_its_close_is_owed_another` with
-  `BufferingSink`, the double whose `emit` never refuses, so the pin holds for a sink that keeps
-  accepting after `close()` and for no sink that releases a transport. **Closed by** one of two
-  things, and neither is chosen here. Either the handed-back sink is refused at `configure()`,
-  where it is written (invariant 13's rule), which narrows SPEC-045's "supported" and widens the
-  fence *A sink factory builds each process's own sink lazily, and sink= refuses only what can
-  never work* (`docs/decisions/sink-lifecycle/`), and has to say what becomes of a sink that does
-  keep accepting. Or the hand-back is made to work, which means a released sink re-acquires its
-  transport when it is handed over again, against SPEC-032's rule that it refuses. Either way
-  the docstring and the README are brought into agreement, and the pin gains a shipped sink that
-  refuses after `close()`.
+- ~~**A sink the library has released loses every later event when it is handed back, and two documents disagree about whether handing it back is allowed**~~ → **closed by SPEC-112**; struck and moved under *Resolved*.
 - ~~**A sink the library wrote to and never closes, behind a wrapper that leaves its member alone**~~ → **closed by SPEC-101**; struck and moved under *Resolved*.
 - ~~**A kept sink a straddling orphan log put back in the record can be handed a stop signal on its own**~~ → **closed by SPEC-098**; struck and moved under *Resolved*.
 - **Whether the predicate roster still earns its weight** (SPEC-040 FR-005 AC-1).
@@ -1924,16 +1871,7 @@ an item leaves this list when a spec closes it, not because the arc names it.
   `dis.Bytecode(...).exception_entries`. **Closed by** a CPython fix for the class, or by stating
   it in §13 as a constraint of interrupting Python code that holds a lock; no statement order
   inside the library reaches it.
-- **An audit hook that refuses `sys._getframe` makes `configure(sink=...)` raise outside its
-  documented `Raises:`** (SPEC-097's final execution review; invariant 1). A change identifies
-  itself by its own frame, which `_change_sink` reads with `sys._getframe()`. With a hook raising
-  `RuntimeError` on that event, `configure(sink=...)` raised `RuntimeError` (a probe at
-  `d00bc13c`), leaving the config on the old sink, `_sink_lock` free and no taker registered; a
-  hook refusing `sys._current_frames` would reach `_on_stack` from a `shutdown()` made on another
-  thread while a change is the registered taker (read from the code, not reproduced). **Closed
-  by** the change treating a refused frame read as no frame, so nothing registers and a stop made
-  inside it runs as it did before SPEC-097, or by `configure()`'s and `shutdown()`'s `Raises:`
-  naming the hook's exception.
+- ~~**An audit hook that refuses `sys._getframe` makes `configure(sink=...)` raise outside its documented `Raises:`**~~ → **closed by SPEC-112**; struck and moved under *Resolved*.
 - **A stop on a library thread deferred to a blocked first taker runs with timeout 0, its own
   timeout discarded** (read from `run_deferred_stops` against FR-002's Deferred clause, not
   reproduced; invariant 3). A `shutdown()` made on a `log-foundry-` thread defers to the
@@ -2068,17 +2006,7 @@ an item leaves this list when a spec closes it, not because the arc names it.
   truthy `errors`, since routing a non-empty `items` to unadjudicated for want of `errors` is what
   that item leaves to the Astra `_bulk` profile.
 
-- **`DEFAULT_CLOSER_GRACE` does not bound the live sink's close** (found by SPEC-094's execution
-  review, 2026-11-22; present before it, unfixed under the audit scope freeze; invariant 3).
-  Invariant 3's recorded exceptions say what bounds the exit is `DEFAULT_CLOSER_GRACE`, carved
-  from the shutdown budget. The grace bounds only a swapped-out sink's close, which runs on a
-  daemon closer thread; the live sink's close runs inline on the thread that called
-  `shutdown()`, so a slow one holds `shutdown(timeout=t)` past `t` for as long as it takes.
-  Measured: a `MemorySink` subclass sleeping 5 s in `close()` made `shutdown(timeout=1.0)` take
-  5.01 s, and a `GooglePubSubSink` at `overflow_timeout=6` against futures that never resolve
-  took 6.06 s. **Closed by** a spec that either bounds the live sink's close by the shutdown
-  budget, at the cost of a close that may outlive `shutdown()` on a thread, or corrects
-  invariant 3's sentence to name only the swapped-out close, with Andrew's answer on which.
+- ~~**`DEFAULT_CLOSER_GRACE` does not bound the live sink's close**~~ → **closed by SPEC-112**; struck and moved under *Resolved*.
 
 - ~~**A `RabbitMQSink` publish whose channel never opened is counted as a resend that may have landed**~~ → **closed by SPEC-113**; struck and moved under *Resolved*.
 - **The overlap SPEC-101's FR-002 removes returns in the swap's unlocked graph-read window**
@@ -2390,7 +2318,8 @@ an item leaves this list when a spec closes it, not because the arc names it.
   `KafkaSink` flushes the producer it builds without closing it". The bullet now speaks only
   of what a sink's own `close()` does, and leaves when the library calls it to the
   *`configure(...)`* paragraph, since a sink that never receives an event may not be closed at
-  all (the last open item below). Read at `a03c1fa9`, and run in the first diff review with a
+  all (the item *A sink that never receives an event is closed in some orders of calls and left unclosed in
+  others*, now under *Resolved*: since SPEC-112 such a sink is closed at exit). Read at `a03c1fa9`, and run in the first diff review with a
   recording client for each sink, owned and injected, which agreed:
   each builds its client in `__init__` when none is passed (`sinks/sqs.py:211`, `sns.py:200`,
   `kinesis.py:96`, `firehose.py:93`, `pubsub.py:173`, `kafka.py:332`); the four AWS `close`
@@ -2477,80 +2406,9 @@ an item leaves this list when a spec closes it, not because the arc names it.
   sighting and claims no cause. So the two `NATSSink` tests and the socket ack test are what this
   item is still open for.
 
-- **A sink that never receives an event is closed in some orders of calls and left unclosed in
-  others** (invariant 5, whose promise is for a sink the library wrote to; found in the first
-  diff review of the 1.3.0 release preparation on 2026-11-29 and widened by the second and the
-  third the same day; present on `v1.2.0`, apart from the one order marked below; recorded and
-  not fixed, and not ruled on). Measured in the second
-  diff review with a recording sink, on `src/` at `a03c1fa9` and on a `git archive` of `v1.2.0`,
-  and re-run for the preparation with the same result on both trees; the corpus is in neither
-  tree. `work()` is a traced call that logs once, and each count is `close()` calls by the end
-  of the process:
-  - `configure(s)`, `shutdown()`: `s` zero. The same with `flush()` before the `shutdown()`,
-    and with no `shutdown()` at all, only the exit.
-  - `configure(a)`, `configure(b)`, `work()`, `shutdown()`: `a` zero, and `b`, which took the
-    events, one.
-  - `configure(a)`, `work()`, `flush()`, `configure(b)`, `shutdown()`: `b`, which took no
-    event, one, made by the `shutdown()`. Without the `shutdown()`: one, made at exit.
-  - `configure(a)`, a log outside any span, `configure(b)`, `shutdown()`: `b` one, made by the
-    `shutdown()`.
-  - `configure(a)`, `work()`, `flush()`, `configure(b)`, `configure(c)`: `b` one, made by the
-    swap to `c`.
-  - A `FileSink` and a `SQLiteSink`, each built, configured and shut down with nothing
-    logged: no `close()` call, and the descriptor each opened at construction still open after
-    the `shutdown()`. With one log between, each was closed once and its descriptor released.
+- ~~**A sink that never receives an event is closed in some orders of calls and left unclosed in others**~~ → **closed by SPEC-112**; struck and moved under *Resolved*.
 
-  Three more orders, measured in the third diff review on 2026-11-29 on the same two trees and
-  re-run for the preparation with the same results:
-  - `configure(a)`, `work()`, `shutdown()`, `configure(b)`: `b`, configured after the
-    `shutdown()` and never logged to, zero, on both trees. With `configure(c)` after it, `b`
-    and `c` both zero. With a log outside any span between those two, `b`, which took it,
-    one, made by the swap, and `c`, which took nothing, one, made at exit.
-  - `configure(a)`, then, inside the process's first traced call while it is still open, a
-    log and `configure(b)`: `a`, which took no event, one on this tree, made by the swap, and
-    zero on `v1.2.0`. The same with that span held open on another thread while the main
-    thread swaps. This is the one order in which the trees differ.
-  - `configure(FilteringSink(a, predicate=lambda e: False))`, `work()`, `shutdown()`: the
-    member `a`, which received nothing, one, on both trees.
-
-  No rule is read from these rows. An earlier revision of this item read the first six as
-  leaving unclosed only a sink installed before the process's first log or traced call, and
-  as always closing one installed after it. The third review's orders contradict both: in
-  the first of them a sink installed after logging began is left unclosed, and in the
-  second, on this tree, a sink installed before the first log is closed.
-  Invariant 5 promises a close to "a sink the library wrote to", and its observable to
-  "every sink that received an event", so the invariants page does not say otherwise, and the
-  item *A sink a swap installs is closed twice… when an orphan log armed it…*, under
-  *Resolved*, already records a sink closed once at count 0. Two sites did say otherwise. The
-  README, under *`configure(...)`*, said "Every sink you pass here is closed, once"; the
-  preparation rewrote that paragraph to what every row above bears, a close for a sink that
-  receives events, save for an expired timeout and a forked child's inherited sink, which the
-  README documents elsewhere, and no promise for one that never does, and reworded *Ownership*
-  to speak only of what a sink's own `close()` does. **`configure()`'s docstring still states the
-  unqualified claim** (`src/log_foundry/config.py:306-307` at `a03c1fa9`: "Every sink this has
-  been given is closed (SPEC-045), whatever races the call and however many are
-  outstanding"), which the first two rows falsify; the preparation changed nothing under
-  `src/`, so it stands until this item is ruled on. Whether the library should close a sink it
-  was handed and never wrote to is a product call that has not been made. **Closed by** that
-  ruling; then either a close owed from the `configure()` that hands a sink over or the
-  behaviour kept as it is, held in either case by a test of the rows above; and with it
-  `configure()`'s docstring corrected to what the code then does, and invariant 5's observable
-  saying of a sink that received no event only what every one of those rows bears.
-
-- **A `shutdown()` made before anything is logged is not terminal** (no invariant is named,
-  since none was read for this item; found in the third diff review of the 1.3.0 release
-  preparation on 2026-11-29; measured on `src/` at `a03c1fa9` and on a `git archive` of
-  `v1.2.0`, and re-run for the preparation with the same result on both; recorded and not
-  fixed). `shutdown()`,
-  `configure(a)`, then a traced call that logs: a worker is built, `a` receives the span's
-  three events, and the exit closes `a` once. `configure(a)`, `shutdown()`, then the traced
-  call: the same. The corpus is in neither tree. Two rows of the README's `flush()` and
-  `shutdown()` table, under *Flushing and shutdown*, say otherwise of `shutdown()` and are the
-  sites to correct: "Worker survives", which reads "**no** — it never comes back", and
-  "Repeatable", which reads "idempotent, but only the first call does anything". The
-  preparation did not edit them. **Closed by** a decision on whether a `shutdown()` that
-  found no worker should be terminal, and then those two rows, and any other site that calls
-  `shutdown()` terminal without that condition, saying what the code does.
+- ~~**A `shutdown()` made before anything is logged is not terminal**~~ → **closed by SPEC-112**; struck and moved under *Resolved*.
 
 - **`tests/test_sanitize.py::test_the_finite_path_is_not_measurably_more_expensive` failed
   once under load and was not investigated** (no invariant is claimed, since the failure was
@@ -2592,6 +2450,82 @@ an item leaves this list when a spec closes it, not because the arc names it.
   the file, the function and the argument without a line number; at `0af1a70a` no two
   calls share those three, so the line number disambiguates nothing.
 
+- **A member a caller's wrapper closed itself is not marked released, so handing it back is
+  accepted** (SPEC-112 FR-001's stated gap; invariants 2 and 13; recorded and not fixed).
+  `configure(sink=…)` refuses a sink the ownership record marks released, and the record marks
+  only closes the library performed through `release()`. A caller's wrapper whose `close()` calls
+  `member.close()` directly closes the member outside the record, so `configure(sink=member)`
+  afterwards is accepted, and a member that released its transport then refuses every later event,
+  each counted and announced (invariant 2), as the item *A sink the library has released loses
+  every later event…*, under *Resolved*, did. A member added to a wrapper after `configure()`
+  walked it is the same unless `_repin`'s capture recorded it; a sink the caller closed directly is
+  outside the record by design (`releasable`'s docstring, §13). **Closed by** the library learning
+  of a close it did not perform — for example `release()` marking, when it closes a caller's
+  wrapper, every member it finds closed after — or by moving the gap to §13 as a constraint with
+  invariant 13's recorded exception, with Andrew's answer on which.
+- **A forked child accepts a sink its parent closed, and every event it then refuses is counted
+  and announced** (SPEC-112 FR-001's stated gap; invariants 2 and 12; recorded and not fixed). A
+  child judges only closes it performed: an inherited entry names the parent's pid or `_FOREIGN`,
+  and `_clear_after_fork` empties the inherited in-flight half, so `_released_at` reads nothing
+  released and `configure(sink=X)` for an X the parent closed before the fork is accepted.
+  `tests/test_released_sink_refused.py` pins the acceptance, and that the child never closes X
+  (`releasable` refuses). A shipped X that released its transport then refuses every event the
+  child writes to it. **Closed by** a child reading an inherited entry's `closed` mark as released
+  when the parent's close finished before the fork, with a test of both halves, or by recording it
+  in §13 beside invariant 12's inherited-sink rule.
+- **A sink change published with no frame and interrupted before it bound its operation stays
+  published** (SPEC-112 FR-004's residual; invariant 3; read from the code, not reproduced).
+  With an audit hook refusing `sys._getframe`, `config._change_sink` publishes its operation with
+  no frame. `end_command_swap` finds an operation the change never bound — an interrupt between
+  publication and the binding of `command` — only by the frame, so with no frame it finds neither,
+  and the operation stays in `_swaps_running` with `decided` never set: each later `shutdown()`
+  waits out its closer grace on it. It needs a hook refusing the read and an interrupt in a window
+  of a few bytecodes (`end_command_swap`'s docstring). **Closed by** the change binding its
+  operation before any statement an interrupt can split from the publication, or by
+  `end_command_swap` finding the thread's own published operation by thread rather than frame,
+  held by an interrupt-corpus row run under the refusing hook; or by recording it in §13.
+- **A `KeyboardInterrupt` from an audit hook on the change's second frame read drops a stop
+  deferred to that change** (SPEC-112 FR-004; invariant 5; measured by SPEC-112's build, not
+  fixed). `caller_frame` absorbs only `Exception`, so a hook raising `KeyboardInterrupt` on the
+  `sys._getframe` read in `_change_sink`'s `finally` makes `configure()` raise it. Measured: the
+  token and `config._sink_lock`'s slot end clean, but the change stays registered as the taker
+  with one deferred deadline, which `_live_taker` drops once the change's frame is gone, so the
+  `shutdown()` deferred to that change never runs; a later explicit `shutdown()` works. **Closed
+  by** the second read moving ahead of the `finally`'s end section, or the end section running
+  the deferred stops when the read raises, with a corpus row for it; or by recording it in §13 as
+  a case of interrupting the library from an audit hook.
+- **SPEC-098's paths for a sink re-installed while its own close is in flight are no longer
+  reachable through `configure()`** (SPEC-112 FR-001; invariant 5; found by SPEC-112's measured
+  set). SPEC-098 pinned what a sink's stop signal does when `configure(sink=S)` installs S again
+  while a stop is closing it, a swap's detached close of it is parked, or a build runs inside that
+  close. Since SPEC-112 that hand-back is refused, so nine items of
+  `tests/test_reentrant_stop_signal.py` (`test_a_late_hand_after_a_fresh_worker_leaves_the_sink_its_own_set_event`,
+  `test_a_worker_built_in_a_stops_tail_delivers_on_the_set_event_until_a_configure`,
+  `test_a_build_inside_a_stops_second_pass_close_keeps_that_close_short`,
+  `test_an_orphan_log_after_the_last_take_finds_the_sinks_own_set_event`, both ids of
+  `test_a_retarget_onto_a_sink_a_shutdown_is_closing_leaves_that_close_the_shutdowns_signal`,
+  `test_a_retarget_onto_a_sink_a_shutdown_is_closing_hands_it_nothing_again`,
+  `test_a_retarget_with_no_stop_running_hands_at_once_during_a_close` and
+  `test_a_retarget_inside_a_stops_second_pass_close_keeps_that_close_short`) now assert the
+  refusal, and what they pinned after the hand-back runs in none of them. The code those paths
+  exercise remains, and a sink can still be re-armed while its close is in flight by routes other
+  than `configure()` — a stop-signal setter's write to a sink it released (`rearm_if_released`) —
+  which no test drives into those paths. **Closed by** a test that reaches each path through a
+  route still open, or by removing the handling a route can no longer reach, with the roster that
+  names it.
+- **A caller closing its own never-handed wrapper during the exit can race the exit's close of a
+  member it shares with a handed sink** (SPEC-112 FR-002; invariant 5; found by SPEC-112's third
+  diff-review round and narrowed by its fourth). The exit closes a handed, never-written sink of
+  the package's own through its shipped forward. A shipped wrapper the caller built and never
+  handed to `configure()`, closed by the caller's own code while the exit runs, forwards to the
+  same member, and a close of a sink the record never held leaves no trace the exit can read: a
+  `_Close` holds no sink (SPEC-079), so the exit sees only a member whose close has already
+  started. Measured on SPEC-112's build: three of three runs closed the shared member once,
+  because the process ended before the caller's forward reached it; the window is not closed.
+  Recorded as an exception under invariant 5. **Closed by** `release()` recording a closed entry
+  for every sink it closes that the record does not hold, and a wrapper marking its whole forward
+  set as closing when its close begins, with a test that parks the caller's forward inside the
+  exit.
 - **On a borrowed connection the caller left inside its own transaction, a failed batch's
   rollback discards the caller's rows too** (no invariant: the rows are the caller's, not events
   the library accepted; no spec; found by SPEC-113's second diff review, present on
@@ -2668,6 +2602,209 @@ an item leaves this list when a spec closes it, not because the arc names it.
   by recording what it guards that the file's other tests do not.
 
 ### Resolved
+
+- ~~**A sink the library has released loses every later event when it is handed back, and two
+  documents disagree about whether handing it back is allowed**~~ (invariants 2, 5 and 13, each as
+  below; no spec yet; found while SPEC-087 was authored, which leaves it Out of Scope). `configure(F)`, an event,
+  `configure(M)`, then `configure(F)` again shares no sink between the two graphs at either swap,
+  so it is not the item above: the first swap releases F rightly, because nothing installed holds
+  it. A sink that released its transport refuses from then on (invariant 7, SPEC-032), so every
+  event written after the hand-back is lost. The probe is
+  `docs/audits/2026-11-14-probes/lifecycle/released_sink_handed_back.py`, written while SPEC-087
+  was authored and not one of the audit's own. Its output at `5cb0f449`, with a shipped
+  `FileSink` as F:
+
+  ```
+  orphan exit=0 events written by the caller=3 lines in the file=1 | orphan_lost=2 failed_batches=0 queued=0 sink=None
+         stderr: log-foundry: absorbed a failure while emitting an orphan log (SinkDeliveryError); the event was lost | log-foundry: absorbed a failure while emitting an orphan log (SinkDeliveryError); the event was lost
+  worker exit=0 events written by the caller=6 lines in the file=2 | orphan_lost=0 failed_batches=1 queued=0 sink=None
+         stderr: log-foundry: lost 4 event(s); batch abandoned after 1 emit attempts
+  ```
+
+  The same probe against the tree at `v1.0.0` (`git archive v1.0.0 src`, which is `a85b6f08`)
+  leaves the same lines in the file and differs only in the attempts before the abandon:
+
+  ```
+  orphan exit=0 events written by the caller=3 lines in the file=1 | orphan_lost=2 failed_batches=0 queued=0 sink=None
+         stderr: log-foundry: absorbed a failure while emitting an orphan log (SinkDeliveryError); the event was lost | log-foundry: absorbed a failure while emitting an orphan log (SinkDeliveryError); the event was lost
+  worker exit=0 events written by the caller=6 lines in the file=2 | orphan_lost=0 failed_batches=1 queued=0 sink=None
+         stderr: log-foundry: lost 4 event(s); batch abandoned after 4 emit attempts
+  ```
+
+  **Invariant 2 holds**: every lost event is counted and announced, so this is a loss a caller
+  can see. **Invariant 5 holds only by its recorded exception**, and the exception's reason does
+  not: F is closed twice, by the first swap and at `shutdown()`, which the page records as "a
+  sink written to after its close is owed a second close" (SPEC-045), but a shipped F took
+  nothing after its close, so the second close flushes nothing. **Invariant 13's observable
+  fails**, and no recorded exception names the case: `configure(sink=F)` accepts an argument that
+  then raises from every `emit`. The nearest exception accepts a `sink=` that `configure()`
+  "cannot prove unpatchable" (SPEC-079 FR-005), and this one it can judge, because the ownership
+  record marks a sink this process closed (`_Entry.closed`, read true after the first swap) and
+  `stamp` clears that mark when the sink is handed over again.
+  **The two documents.** `configure()`'s docstring, `src/log_foundry/config.py:301-303` at
+  `5cb0f449`: "Handing the previous sink back to a later call is therefore supported rather than
+  forbidden: it is closed again, because it took events again, and what it took after the
+  hand-back is flushed by that second close." `README.md:299-300` at the same commit: "The
+  previous sink **is** closed, so do not hand it back to a later call." The docstring's claim is
+  SPEC-045 FR-002's first two criteria, pinned by
+  `tests/test_owed_closes.py::test_a_sink_written_to_after_its_close_is_owed_another` with
+  `BufferingSink`, the double whose `emit` never refuses, so the pin holds for a sink that keeps
+  accepting after `close()` and for no sink that releases a transport. **Closed by** one of two
+  things, and neither is chosen here. Either the handed-back sink is refused at `configure()`,
+  where it is written (invariant 13's rule), which narrows SPEC-045's "supported" and widens the
+  fence *A sink factory builds each process's own sink lazily, and sink= refuses only what can
+  never work* (`docs/decisions/sink-lifecycle/`), and has to say what becomes of a sink that does
+  keep accepting. Or the hand-back is made to work, which means a released sink re-acquires its
+  transport when it is handed over again, against SPEC-032's rule that it refuses. Either way
+  the docstring and the README are brought into agreement, and the pin gains a shipped sink that
+  refuses after `close()`.
+  → **closed by SPEC-112** (2026-11-30), by the first of the two closers, on Andrew's ruling Q1
+  of that day and his sub-ruling the same day that a released sink which keeps accepting after
+  `close()` is refused too. `configure(sink=X)` now raises `ValueError` when this process's
+  ownership record marks X, or a sink the graph read beneath X reaches (`_walk_beneath`),
+  released: an own-pid entry `closed`, a release under way (`_Entry.closing`, set where the
+  release reads its epoch and dropped where it settles), or a close in flight
+  (`_lifecycle.released`, `refuse_released`, and the same check inside `stamp`'s write section).
+  Nothing changes before the refusal. `configure()`'s docstring no longer says "supported rather
+  than forbidden", the README says the call is refused and names both remedies, the pin became
+  FR-001's first criterion with a `BufferingSink` and a shipped `FileSink`, and invariants 10 and
+  13 and the sink-lifecycle decision *A sink factory builds each process's own sink lazily, and
+  sink= refuses only what can never work or the library has closed* carry the widening. Two gaps
+  the refusal leaves are open items below: a member a caller's wrapper closed itself, and a forked
+  child handed a sink its parent closed.
+
+- ~~**A sink that never receives an event is closed in some orders of calls and left unclosed in
+  others**~~ (invariant 5, whose promise is for a sink the library wrote to; found in the first
+  diff review of the 1.3.0 release preparation on 2026-11-29 and widened by the second and the
+  third the same day; present on `v1.2.0`, apart from the one order marked below; recorded and
+  not fixed, and not ruled on). Measured in the second
+  diff review with a recording sink, on `src/` at `a03c1fa9` and on a `git archive` of `v1.2.0`,
+  and re-run for the preparation with the same result on both trees; the corpus is in neither
+  tree. `work()` is a traced call that logs once, and each count is `close()` calls by the end
+  of the process:
+  - `configure(s)`, `shutdown()`: `s` zero. The same with `flush()` before the `shutdown()`,
+    and with no `shutdown()` at all, only the exit.
+  - `configure(a)`, `configure(b)`, `work()`, `shutdown()`: `a` zero, and `b`, which took the
+    events, one.
+  - `configure(a)`, `work()`, `flush()`, `configure(b)`, `shutdown()`: `b`, which took no
+    event, one, made by the `shutdown()`. Without the `shutdown()`: one, made at exit.
+  - `configure(a)`, a log outside any span, `configure(b)`, `shutdown()`: `b` one, made by the
+    `shutdown()`.
+  - `configure(a)`, `work()`, `flush()`, `configure(b)`, `configure(c)`: `b` one, made by the
+    swap to `c`.
+  - A `FileSink` and a `SQLiteSink`, each built, configured and shut down with nothing
+    logged: no `close()` call, and the descriptor each opened at construction still open after
+    the `shutdown()`. With one log between, each was closed once and its descriptor released.
+
+  Three more orders, measured in the third diff review on 2026-11-29 on the same two trees and
+  re-run for the preparation with the same results:
+  - `configure(a)`, `work()`, `shutdown()`, `configure(b)`: `b`, configured after the
+    `shutdown()` and never logged to, zero, on both trees. With `configure(c)` after it, `b`
+    and `c` both zero. With a log outside any span between those two, `b`, which took it,
+    one, made by the swap, and `c`, which took nothing, one, made at exit.
+  - `configure(a)`, then, inside the process's first traced call while it is still open, a
+    log and `configure(b)`: `a`, which took no event, one on this tree, made by the swap, and
+    zero on `v1.2.0`. The same with that span held open on another thread while the main
+    thread swaps. This is the one order in which the trees differ.
+  - `configure(FilteringSink(a, predicate=lambda e: False))`, `work()`, `shutdown()`: the
+    member `a`, which received nothing, one, on both trees.
+
+  No rule is read from these rows. An earlier revision of this item read the first six as
+  leaving unclosed only a sink installed before the process's first log or traced call, and
+  as always closing one installed after it. The third review's orders contradict both: in
+  the first of them a sink installed after logging began is left unclosed, and in the
+  second, on this tree, a sink installed before the first log is closed.
+  Invariant 5 promises a close to "a sink the library wrote to", and its observable to
+  "every sink that received an event", so the invariants page does not say otherwise, and the
+  item *A sink a swap installs is closed twice… when an orphan log armed it…*, under
+  *Resolved*, already records a sink closed once at count 0. Two sites did say otherwise. The
+  README, under *`configure(...)`*, said "Every sink you pass here is closed, once"; the
+  preparation rewrote that paragraph to what every row above bears, a close for a sink that
+  receives events, save for an expired timeout and a forked child's inherited sink, which the
+  README documents elsewhere, and no promise for one that never does, and reworded *Ownership*
+  to speak only of what a sink's own `close()` does. **`configure()`'s docstring still states the
+  unqualified claim** (`src/log_foundry/config.py:306-307` at `a03c1fa9`: "Every sink this has
+  been given is closed (SPEC-045), whatever races the call and however many are
+  outstanding"), which the first two rows falsify; the preparation changed nothing under
+  `src/`, so it stands until this item is ruled on. Whether the library should close a sink it
+  was handed and never wrote to is a product call that has not been made. **Closed by** that
+  ruling; then either a close owed from the `configure()` that hands a sink over or the
+  behaviour kept as it is, held in either case by a test of the rows above; and with it
+  `configure()`'s docstring corrected to what the code then does, and invariant 5's observable
+  saying of a sink that received no event only what every one of those rows bears.
+  → **closed by SPEC-112** (2026-11-30), on Andrew's rulings Q2 and Q16 of that day: a sink
+  passed as `sink=` that this process never armed, that is still alive, not released, releasable,
+  and beneath no other live sink handed to the library or held by it, is closed once at exit,
+  after the drain's own closes and within its one closer grace (`_close_handed`), never by
+  `shutdown()` and never by a swap that displaces it. The drain handler keeps its five sites and
+  binds `_exit_drain`; `configure(sink=…)` registers a close-only handler (`_exit_closes`) only
+  while no library handler exists, and the closes run once per process under a latch. Every row
+  above is a row of `tests/test_handed_sink_exit_close.py`, with condition 5's and the keep's
+  rows beside them. `configure()`'s docstring now says what the code does, and invariant 5's title,
+  observable and recorded exceptions were rewritten. A frozen serverless process never runs
+  `atexit`, so it never makes this close; the README and the pipeline decision *Two drains,
+  deliberately distinct* say so.
+
+- ~~**A `shutdown()` made before anything is logged is not terminal**~~ (no invariant is named,
+  since none was read for this item; found in the third diff review of the 1.3.0 release
+  preparation on 2026-11-29; measured on `src/` at `a03c1fa9` and on a `git archive` of
+  `v1.2.0`, and re-run for the preparation with the same result on both; recorded and not
+  fixed). `shutdown()`,
+  `configure(a)`, then a traced call that logs: a worker is built, `a` receives the span's
+  three events, and the exit closes `a` once. `configure(a)`, `shutdown()`, then the traced
+  call: the same. The corpus is in neither tree. Two rows of the README's `flush()` and
+  `shutdown()` table, under *Flushing and shutdown*, say otherwise of `shutdown()` and are the
+  sites to correct: "Worker survives", which reads "**no** — it never comes back", and
+  "Repeatable", which reads "idempotent, but only the first call does anything". The
+  preparation did not edit them. **Closed by** a decision on whether a `shutdown()` that
+  found no worker should be terminal, and then those two rows, and any other site that calls
+  `shutdown()` terminal without that condition, saying what the code does.
+  → **closed by SPEC-112** (2026-11-30), on Andrew's ruling Q3 of that day that a `shutdown()`
+  that found no worker stays non-terminal. FR-003 changed no code: the README's comment, both
+  table rows and the serverless bullet, `log_foundry.shutdown`'s and `_shutdown_worker`'s
+  docstrings, `Runtime`'s, §9, §13 and two decision files (*Two drains, deliberately distinct*;
+  *A `shutdown()` that stopped a worker, and a captured sink, are both reported, not prevented*,
+  its file name kept) now say `shutdown()` is terminal once it has stopped a worker. The docstring
+  gate in `tests/test_lifecycle_transitions.py` was widened to the README and every decision
+  fence, with a corpus of firing and silent rows.
+
+- ~~**An audit hook that refuses `sys._getframe` makes `configure(sink=...)` raise outside its
+  documented `Raises:`**~~ (SPEC-097's final execution review; invariant 1). A change identifies
+  itself by its own frame, which `_change_sink` reads with `sys._getframe()`. With a hook raising
+  `RuntimeError` on that event, `configure(sink=...)` raised `RuntimeError` (a probe at
+  `d00bc13c`), leaving the config on the old sink, `_sink_lock` free and no taker registered; a
+  hook refusing `sys._current_frames` would reach `_on_stack` from a `shutdown()` made on another
+  thread while a change is the registered taker (read from the code, not reproduced). **Closed
+  by** the change treating a refused frame read as no frame, so nothing registers and a stop made
+  inside it runs as it did before SPEC-097, or by `configure()`'s and `shutdown()`'s `Raises:`
+  naming the hook's exception.
+  → **closed by SPEC-112** (2026-11-30), by the first closer. `_change_sink` reads its frame
+  through `_lifecycle.caller_frame`, which reads a refused read (`Exception` only) as no frame:
+  the change is still published, so a `shutdown()` on another thread still waits for it, but is
+  never registered as the taker, so a `shutdown()` made inside it runs at once. A refused second
+  read still ends the change and runs its deferred stops, matched by the operation it bound; a
+  `None` frame never matches an ended operation; `_on_stack` reads a refused read as not on the
+  stack. `configure()`'s and `shutdown()`'s `Raises:` are unchanged and true. Two residuals are
+  open items below: an operation published with no frame and never bound, and a
+  `KeyboardInterrupt` from the hook on the second read.
+
+- ~~**`DEFAULT_CLOSER_GRACE` does not bound the live sink's close**~~ (found by SPEC-094's execution
+  review, 2026-11-22; present before it, unfixed under the audit scope freeze; invariant 3).
+  Invariant 3's recorded exceptions say what bounds the exit is `DEFAULT_CLOSER_GRACE`, carved
+  from the shutdown budget. The grace bounds only a swapped-out sink's close, which runs on a
+  daemon closer thread; the live sink's close runs inline on the thread that called
+  `shutdown()`, so a slow one holds `shutdown(timeout=t)` past `t` for as long as it takes.
+  Measured: a `MemorySink` subclass sleeping 5 s in `close()` made `shutdown(timeout=1.0)` take
+  5.01 s, and a `GooglePubSubSink` at `overflow_timeout=6` against futures that never resolve
+  took 6.06 s. **Closed by** a spec that either bounds the live sink's close by the shutdown
+  budget, at the cost of a close that may outlive `shutdown()` on a thread, or corrects
+  invariant 3's sentence to name only the swapped-out close, with Andrew's answer on which.
+  → **closed by SPEC-112** (2026-11-30), by the second closer, on Andrew's ruling Q13 of that
+  day: the live sink's close stays inline. Invariant 3's recorded exception now says
+  `DEFAULT_CLOSER_GRACE` bounds only the wait for a swapped-out sink's detached close, and that
+  the live sink's close is unbounded, and points at §13's *`shutdown()`'s timeout bounds the
+  drain, not the sink's `close()`*; the closing-sink decision says the same. The sentence quoted
+  above is the old one, kept as history.
 
 - ~~**One value `ClickHouseSink`'s typed columns refuse costs its whole insert chunk**~~ (invariant 8;
   no spec — deferred past 1.2.0 by Andrew, 2026-11-13). A non-`str`, non-`None` value or a lone
@@ -5192,7 +5329,10 @@ and a third copy is a fork with no merge.
   [SPEC-033](spec-delivery/SPEC-033-orphan-path-sink-handoff.md); it is not repeated here.
 
 - ~~**A sink handed back after being swapped out is closed twice, on both paths**, and two
-  concurrent `configure(sink=…)` calls double-close a sink.~~ — **the entry was wrong in both
+  concurrent `configure(sink=…)` calls double-close a sink.~~ — superseded: since SPEC-112 that
+  hand-back is refused at `configure()` (`docs/decisions/sink-lifecycle/`, *A sink factory builds
+  each process's own sink lazily, and sink= refuses only what can never work or the library has
+  closed*). **The entry was wrong in both
   halves, and SPEC-045 corrects it rather than deleting it, because it was believed and acted
   on.** A sink that takes an event *after* its close has something new to flush, so a second
   close is owed rather than spurious: refusing it was built and measured stranding 2 of 3
@@ -5270,7 +5410,9 @@ and a third copy is a fork with no merge.
     `configure(X)` with nothing written and then `configure(Leaves(X))`, the library has
     delivered only to the wrapper, so X is not attached and its close is the wrapper's: at
     `60afdb03` both read `X.closes=0` with every event delivered. Invariant 5 promises a close
-    only to a sink the library wrote to.
+    to a sink the library wrote to, and since SPEC-112 at exit to a sink it was handed and never
+    wrote to that no other live sink handed to it or held by it reaches; X lies beneath the
+    wrapper, so it is still the wrapper's.
 
   Deferring the displaced wrapper's release was built and is rejected: under 200 rounds of
   `configure(Mine(A))` and `configure(A)` it left 201 sinks owed and called `A.close()` 201
@@ -5900,8 +6042,9 @@ and a third copy is a fork with no merge.
   is frozen when the handler returns and killed later without running exit handlers, so there is
   no point at which that drain is guaranteed to run. `flush()` (SPEC-013) is the only guaranteed
   drain there, and is the first thing to check when tail events go missing in a serverless
-  deployment. `shutdown()` is the wrong tool per-invocation: it is terminal, so only the first
-  invocation on a warm container would log. That mistake is no longer silent — `health().retired`
+  deployment. `shutdown()` is the wrong tool per-invocation: once it has stopped the worker a
+  traced handler builds, it is terminal, so only the first invocation on a warm container would
+  log. That mistake is no longer silent — `health().retired`
   with a non-zero `submitted_after_shutdown` is its signature (§9, SPEC-030).
 
 - **A forked child closing a transport it never opened is fixed by ownership records, not by

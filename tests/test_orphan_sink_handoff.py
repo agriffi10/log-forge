@@ -91,8 +91,12 @@ def test_the_recorded_sink_is_the_one_emitted_to_not_the_one_configured() -> Non
     assert later.closed == 0, "not whatever the config happens to name now"
 
 
-def test_a_configured_but_never_written_sink_is_not_closed() -> None:
-    """AC-3. `configure()` runs `_ensure_sink()` unconditionally; that must not arm a close."""
+def test_a_configured_but_never_written_sink_is_not_closed_by_a_stop() -> None:
+    """AC-3. `configure()` runs `_ensure_sink()` unconditionally; that must not arm a close.
+
+    A stop's closer takes nothing here. Since SPEC-112 FR-002 such a sink is closed once at exit,
+    as a sink handed to `configure()` and never written to (`tests/test_handed_sink_exit_close.py`).
+    """
     sink = CountingSink()
     log_foundry.configure(service="t", sink=sink)
 
@@ -725,11 +729,14 @@ def test_a_sink_adopted_after_a_retired_worker_still_gets_a_signal() -> None:
 
 @pytest.mark.parametrize("case", ["newly-configured", "reconfigured", "logged-again"])
 def test_a_sink_emitted_to_after_shutdown_still_backs_off(case: str) -> None:
-    """AC-6, as SPEC-098 FR-002 leaves it: the configured sinks back off, the late log does not.
+    """AC-6: a newly configured sink backs off; the late log and a refused hand-back do not.
 
     ``newly-configured``: a sink configured after the ``shutdown()`` gets its own event, unset,
-    and backs off. ``reconfigured``: the sink the shutdown set, installed again by
-    ``configure()`` with no stop running, has its event cleared in place and backs off.
+    and backs off. ``reconfigured``: the sink the shutdown set and closed, handed to
+    ``configure()`` again, is refused since SPEC-112 FR-001, so its event is not cleared and the
+    next log, to the sink the config still names, finds it set, as ``logged-again`` does. A
+    reinstall that clears is held where the sink was not closed
+    (``tests/test_stable_stop_signal.py``).
     ``logged-again``: the same sink logged to after the shutdown with no ``configure()`` between
     keeps its own event, which the shutdown set, so its wait collapses. That case is struck from
     SPEC-033 FR-004 AC-6 by SPEC-098, Andrew's call of 2026-11-16, for the cost FR-002 records.
@@ -746,7 +753,8 @@ def test_a_sink_emitted_to_after_shutdown_still_backs_off(case: str) -> None:
         sink = CountingSink("fresh")
         log_foundry.configure(sink=sink)
     elif case == "reconfigured":
-        log_foundry.configure(sink=same)
+        with pytest.raises(ValueError, match="already been closed by the library"):
+            log_foundry.configure(sink=same)
     log_foundry.info("after shutdown")
 
     signal = sink.log_foundry_stop_signal
@@ -755,7 +763,7 @@ def test_a_sink_emitted_to_after_shutdown_still_backs_off(case: str) -> None:
     start = time.monotonic()
     returned = signal.wait(0.3)
     waited = time.monotonic() - start
-    if case == "logged-again":
+    if case in ("logged-again", "reconfigured"):
         assert returned is True, f"{case}: the late log's wait collapses, the event being set"
     else:
         assert returned is False and waited >= 0.25, f"{case}: still backs off"
@@ -868,14 +876,16 @@ def test_a_swap_after_a_retired_worker_hands_off_on_the_orphan_path() -> None:
     assert b.delivered, "and b's held event was delivered by its close"
 
 
-def test_a_sink_a_retired_worker_holds_still_gets_a_usable_signal() -> None:
-    """A sink a retired worker holds gets a usable signal back from a ``configure()`` (SPEC-098).
+def test_a_sink_a_retired_worker_holds_keeps_its_set_event_and_is_refused_again() -> None:
+    """A sink a retired worker holds keeps its set event; handing it back is refused (SPEC-112).
 
     Before SPEC-098 the next orphan log handed such a sink a fresh unset event, since the
     retired worker's ``_stop`` is set forever. Now the sink holds its own event, which the
     shutdown set: an orphan log after the shutdown, with no ``configure()`` between, finds it set
-    and its wait collapses (FR-002's accepted cost), and a ``configure()`` that installs the sink
-    again clears it, so the sink backs off again. Each step asserts what ``Event.wait`` returned.
+    and its wait collapses (FR-002's accepted cost). Handing the sink to ``configure()`` again,
+    which cleared the event before SPEC-112, is refused now (FR-001): the shutdown closed the sink.
+    The refusal changes nothing, so the event stays set. Each step asserts what ``Event.wait``
+    returned.
     """
     sink = CountingSink()
     log_foundry.configure(service="t", sink=sink)
@@ -895,11 +905,10 @@ def test_a_sink_a_retired_worker_holds_still_gets_a_usable_signal() -> None:
     signal = sink.log_foundry_stop_signal
     assert signal is not None and signal is _lifecycle._state._signals[id(sink)][1]
     assert signal.wait(0.3) is True, "the late log finds its own event set"
-    log_foundry.configure(sink=sink)
-    log_foundry.info("after the sink is configured again")
-    assert sink.log_foundry_stop_signal is signal, "the same object, cleared in place"
-    start = time.monotonic()
-    assert signal.wait(0.3) is False and time.monotonic() - start >= 0.25, "it backs off again"
+    with pytest.raises(ValueError, match="already been closed by the library"):
+        log_foundry.configure(sink=sink)
+    assert sink.log_foundry_stop_signal is signal, "the refusal handed nothing"
+    assert signal.is_set(), "and cleared nothing"
 
 
 def test_the_worker_path_grants_the_closer_grace_exactly_once(monkeypatch) -> None:

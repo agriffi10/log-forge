@@ -212,6 +212,7 @@ class SQSSink:
         is_fifo = judge(
             owner, "queue", "queue_url", queue_url, fifo, message_group_id, message_deduplication_id
         )
+        self._owns_client = client is None
         if client is None:
             client = import_extra("boto3", "aws").client("sqs")
         self.queue_url = queue_url

@@ -87,6 +87,7 @@ TRACED: dict[str, Callable[..., Any]] = {
     "_merged_or_deferred": _lifecycle._merged_or_deferred,
     "_live_taker": _lifecycle._live_taker,
     "run_deferred_stops": _lifecycle.run_deferred_stops,
+    "caller_frame": _lifecycle.caller_frame,
 }
 """Every function the child traces, by name; the child must trace exactly these."""
 

@@ -338,6 +338,7 @@ class _SwappedOut(Plain):
         self.offers: list[threading.Event | None] = []
         self.act: Callable[[], None] | None = None
         self.armed = False
+        self.refused = False
         self._signal: threading.Event | None = None
 
     @property
@@ -378,7 +379,11 @@ class _SwappedOut(Plain):
 
 
 def _swapped_out_and_back(sink: _SwappedOut) -> None:
-    """Arms ``sink``, swaps it out — its close parks on a detached thread — and configures it again."""
+    """Arms ``sink``, swaps it out — its close parks on a detached thread — and hands it back.
+
+    Since SPEC-112 FR-001 the hand-back is refused, the sink's close being in flight, and
+    ``sink.refused`` records it.
+    """
     from log_foundry import worker as worker_mod
 
     worker_mod.DEFAULT_SWAP_TIMEOUT = 0.2
@@ -387,7 +392,10 @@ def _swapped_out_and_back(sink: _SwappedOut) -> None:
     log_foundry.configure(sink=Plain())
     if not sink.in_close.wait(GATE):
         raise AssertionError("the swap never started closing the sink")
-    log_foundry.configure(sink=sink)
+    try:
+        log_foundry.configure(sink=sink)
+    except ValueError:
+        sink.refused = True
 
 
 _ROWS: dict[str, tuple[Callable[[], str], str]] = {
@@ -725,7 +733,7 @@ def test_a_built_sink_written_after_a_release_is_closed_again(scenario: str, nes
 
 
 def test_a_late_hand_after_a_fresh_worker_leaves_the_sink_its_own_set_event() -> None:
-    """A late delivery after a shutdown finds the sink's own event set, until a ``configure()``.
+    """A late delivery after a shutdown finds the sink's own event set; handing S back is refused.
 
     SPEC-098 FR-002, rewritten from ``..._still_leaves_the_current_signal``. T1's first log parks in
     S's setter holding E, S's own event; ``shutdown()`` sets E; a ``@trace`` builds a fresh worker
@@ -735,6 +743,10 @@ def test_a_late_hand_after_a_fresh_worker_leaves_the_sink_its_own_set_event() ->
     settle re-check kept it there. A ``configure()`` that installs S again then clears E in place,
     so S's backoffs wait again. At ``624d817f`` the shutdown waited on the lock the parked setter
     held.
+
+    Since SPEC-112 FR-001, ``configure(sink=…)`` refuses a sink the library has closed or is
+    closing, so the hand-back this test made is refused, and it asserts the refusal. What it
+    pinned after the hand-back is no longer reachable through ``configure()``.
     """
 
     def work() -> str:
@@ -751,11 +763,14 @@ def test_a_late_hand_after_a_fresh_worker_leaves_the_sink_its_own_set_event() ->
         log_foundry.info("after")
         held = sink.log_foundry_stop_signal
         late = f"own={held is own} set={held is not None and held.is_set()}"
-        log_foundry.configure(sink=sink)
-        return f"{late} reconfigured_unset={_unset(sink.log_foundry_stop_signal)}"
+        try:
+            log_foundry.configure(sink=sink)
+        except ValueError:
+            return f"{late} refused=True"
+        return f"{late} refused=False"
 
     child = run_in_child(work)
-    assert child.output == "own=True set=True reconfigured_unset=True", child.output
+    assert child.output == "own=True set=True refused=True", child.output
 
 
 def test_a_factory_wrapper_inside_a_multisink_closes_what_it_built_once() -> None:
@@ -1239,7 +1254,7 @@ def test_a_build_inside_a_setters_hand_leaves_the_sink_its_own_set_event() -> No
 
 
 def test_a_worker_built_in_a_stops_tail_delivers_on_the_set_event_until_a_configure() -> None:
-    """A live worker built in a stop's tail delivers on S's set event; ``configure(S)`` clears it.
+    """A hand-back of S while its swap's close is parked is refused while in flight; S closes once.
 
     SPEC-098 FR-002, rewritten from ``..._is_handed_its_signal_when_the_stop_ends``, and the one
     test that now holds the outcome six deleted tests of the declined-hand payment pinned
@@ -1250,47 +1265,27 @@ def test_a_worker_built_in_a_stops_tail_delivers_on_the_set_event_until_a_config
     accepts, where before SPEC-098 the last stop out handed S the live worker's unset event and
     the backoff waited 0.3 s. A ``configure()`` that installs S again, with no stop running, clears
     S's event in place and hands it again, and the next backoff waits 0.3 s.
+
+    Since SPEC-112 FR-001, ``configure(sink=…)`` refuses a sink the library has closed or is
+    closing, so the hand-back this test made is refused, and it asserts the refusal. What it
+    pinned after the hand-back is no longer reachable through ``configure()``.
+    The sink whose close is parked is refused, and it is closed once, by the swap.
     """
 
     def work() -> str:
         sink = _SwappedOut()
         _swapped_out_and_back(sink)
-        real = _lifecycle._announce_unsettled
-
-        def build_in_the_tail(op: object) -> None:
-            _traced()()
-            real(op)  # type: ignore[arg-type]
-
-        _lifecycle._announce_unsettled = build_in_the_tail  # type: ignore[assignment]
-        log_foundry.shutdown(timeout=1.0)
-        _lifecycle._announce_unsettled = real
-        live = _lifecycle._state.live_worker()
-        held = sink.log_foundry_stop_signal
-        own = held is _lifecycle._state._signals[id(sink)][1]
-        late = f"live={live is not None and live.sink is sink} own={own}"
         in_flight = _lifecycle._state._closes.in_flight(sink)
-        sink.waits.clear()
-        _traced()()
-        log_foundry.flush(timeout=GATE)
-        after_stop = sink.waits[:1]
-        log_foundry.configure(sink=sink)
-        sink.waits.clear()
-        _traced()()
-        log_foundry.flush(timeout=GATE)
         sink.go.set()
-        return (
-            f"in_flight={in_flight} {late} waited_late={after_stop} "
-            f"waited_reconfigured={sink.waits[:1]}"
-        )
+        log_foundry.shutdown(timeout=1.0)
+        return f"refused={sink.refused} in_flight={in_flight} closes={sink.closes}"
 
     child = run_in_child(work, timeout=40)
-    assert child.output == (
-        "in_flight=True live=True own=True waited_late=[0.0] waited_reconfigured=[0.3]"
-    ), child.output
+    assert child.output == "refused=True in_flight=True closes=1", child.output
 
 
 def test_a_build_inside_a_stops_second_pass_close_keeps_that_close_short() -> None:
-    """A build inside a no-worker shutdown's second-pass close is deferred like one in its first.
+    """A hand-back of S while a swap's close of it is parked is refused, and S is closed once.
 
     S's first close is a swap's, parked on its own thread, so the shutdown's first pass takes
     nothing and waits on it as a bystander; once it is released, the second pass — after
@@ -1299,6 +1294,12 @@ def test_a_build_inside_a_stops_second_pass_close_keeps_that_close_short() -> No
     signal, since a stop is running and is closing S. Gating the deferral on
     ``_shutdown_running`` instead handed the close the worker's fresh signal and it served its
     whole 4 s backoff: measured 4.92 s against 0.91 s.
+
+    Since SPEC-112 FR-001, ``configure(sink=…)`` refuses a sink the library has closed or is
+    closing, so the hand-back this test made is refused, and it asserts the refusal. What it
+    pinned after the hand-back is no longer reachable through ``configure()``.
+    With no hand-back S is never re-armed, so there is no second close, and the shutdown waits on
+    the parked first close as a bystander and returns once it is released.
     """
 
     def work() -> str:
@@ -1319,12 +1320,12 @@ def test_a_build_inside_a_stops_second_pass_close_keeps_that_close_short() -> No
         elapsed = time.monotonic() - started
         releaser.join(GATE)
         return (
-            f"shutdown_running={sink.second_close_shutdown_running} "
+            f"refused={sink.refused} shutdown_running={sink.second_close_shutdown_running} "
             f"second_close_held_set={sink.second_close_held_set} quick={elapsed < 2.0}"
         )
 
     child = run_in_child(work, timeout=40)
-    expected = "shutdown_running=[0] second_close_held_set=[True] quick=True"
+    expected = "refused=True shutdown_running=[] second_close_held_set=[] quick=True"
     assert child.output == expected, child.output
 
 
@@ -1482,7 +1483,7 @@ def test_a_hand_before_the_take_leaves_the_close_the_shutdowns_signal(row: str) 
 
 
 def test_an_orphan_log_after_the_last_take_finds_the_sinks_own_set_event() -> None:
-    """After a stop's last take, an orphan log re-arms S on its own set event, until a configure.
+    """After a stop's last take, an orphan log re-arms S on its own set event; a hand-back is refused.
 
     SPEC-098 FR-002, rewritten from ``..._is_handed_a_fresh_signal``. The no-worker
     ``shutdown()`` has closed S and made its last take, and is parked in its tail; an ``info()``
@@ -1491,6 +1492,10 @@ def test_an_orphan_log_after_the_last_take_finds_the_sinks_own_set_event() -> No
     stop with no ``configure()`` between finds the event set, the cost FR-002 accepts (it
     supersedes SPEC-033 FR-004 AC-6's "the same sink logged to again"). A ``configure()`` that
     installs S again once the stop has returned clears it.
+
+    Since SPEC-112 FR-001, ``configure(sink=…)`` refuses a sink the library has closed or is
+    closing, so the hand-back this test made is refused, and it asserts the refusal. What it
+    pinned after the hand-back is no longer reachable through ``configure()``.
     """
 
     def work() -> str:
@@ -1512,17 +1517,20 @@ def test_an_orphan_log_after_the_last_take_finds_the_sinks_own_set_event() -> No
         late_set = held is not None and held.is_set()
         go.set()
         stopper.join(GATE * 2)
-        log_foundry.configure(sink=sink)
-        cleared = not e0.is_set()
+        try:
+            log_foundry.configure(sink=sink)
+            refused = False
+        except ValueError:
+            refused = True
         return (
             f"closed={sink.closes} stop_running={running} own={own} set={late_set} "
-            f"reconfigured_unset={cleared}"
+            f"refused={refused}"
         )
 
     child = run_in_child(work, timeout=30)
-    assert child.output == (
-        "closed=1 stop_running=True own=True set=True reconfigured_unset=True"
-    ), child.output
+    assert child.output == ("closed=1 stop_running=True own=True set=True refused=True"), (
+        child.output
+    )
 
 
 def _stop_on(name: str, took: list[float]) -> threading.Thread:
@@ -2106,6 +2114,8 @@ def _retargeted_into_a_close(route: str) -> str:
     and marks nothing, and ``configure(sink=S)`` retargets it onto S, so only the retarget's hand
     can mark the close.
     The report is S's record (``_Recording.render``) and whether the shutdown took under 1 s.
+    Since SPEC-112 FR-001 the retarget onto S is refused, S's close being in flight, and the
+    report ends with whether it was.
     """
     sink, other = _Recording(backoff=True), Plain()
     log_foundry.configure(service="t", sink=sink)
@@ -2127,17 +2137,21 @@ def _retargeted_into_a_close(route: str) -> str:
     else:
         log_foundry.configure(sink=other)
         _traced()()
-    log_foundry.configure(sink=sink)
+    try:
+        log_foundry.configure(sink=sink)
+        refused = False
+    except ValueError:
+        refused = True
     sink.go.set()
     stopper.join(GATE * 2)
-    return f"{sink.render()} quick={bool(took) and took[0] < 1.0}"
+    return f"{sink.render()} quick={bool(took) and took[0] < 1.0} refused={refused}"
 
 
 @pytest.mark.parametrize("route", ["built-on-it", "built-elsewhere"])
 def test_a_retarget_onto_a_sink_a_shutdown_is_closing_leaves_that_close_the_shutdowns_signal(
     route: str,
 ) -> None:
-    """Invariant 3: a retarget onto S inside a ``shutdown()``'s close of S does not hold that close.
+    """Invariant 3: a retarget onto S inside a ``shutdown()``'s close of S is refused, close unheld.
 
     The late worker is retargeted onto S while the stop is closing S, already waiting on S's
     signal E0, which the stop set. ``Worker.retarget`` must not hand S the worker's unset W1 there.
@@ -2147,11 +2161,11 @@ def test_a_retarget_onto_a_sink_a_shutdown_is_closing_leaves_that_close_the_shut
     child = run_in_child(lambda: _retargeted_into_a_close(route), timeout=30)
     first_close = [entry for entry in child.output.split(" ") if entry.startswith("close")][:1]
     assert first_close == ["close:E0:set:stopper"], child.output
-    assert child.output.endswith("quick=True"), child.output
+    assert child.output.endswith("quick=True refused=True"), child.output
 
 
 def test_a_retarget_onto_a_sink_a_shutdown_is_closing_hands_it_nothing_again() -> None:
-    """A retarget onto S inside a ``shutdown()``'s close of S assigns S nothing (SPEC-098).
+    """A retarget onto S inside a ``shutdown()``'s close of S is refused, and assigns S nothing.
 
     Rewritten from ``test_a_retarget_hand_declined_for_a_close_is_paid_when_it_finishes``. The
     late worker is built on T and ``configure(sink=S)`` retargets it onto S while the stop is
@@ -2159,21 +2173,31 @@ def test_a_retarget_onto_a_sink_a_shutdown_is_closing_hands_it_nothing_again() -
     its own E0 at its first log, is assigned nothing by the retarget's offer: both closes run on
     E0, which the stop set. Before SPEC-098 the retarget declined, marked S's close, and its
     discharge handed S the late worker's W1, on which the second pass then closed it.
+
+    Since SPEC-112 FR-001, ``configure(sink=…)`` refuses a sink the library has closed or is
+    closing, so the hand-back this test made is refused, and it asserts the refusal. What it
+    pinned after the hand-back is no longer reachable through ``configure()``.
+    With the retarget refused, S is assigned nothing after its first offer and closed once, on E0.
     """
     child = run_in_child(lambda: _retargeted_into_a_close("built-elsewhere"), timeout=30)
     assert child.output == (
-        "offer:E0:unset:MainThread close:E0:set:stopper close:E0:set:stopper quick=True"
+        "offer:E0:unset:MainThread close:E0:set:stopper quick=True refused=True"
     ), child.output
 
 
 def test_a_retarget_with_no_stop_running_hands_at_once_during_a_close() -> None:
-    """A retarget onto a sink whose bare release is in flight hands it its own event at once.
+    """A retarget onto a sink whose bare release is in flight is refused, and hands it nothing.
 
     A mutant guard, green at ``a8e91fac`` too. A bare release of S is parked on the ``closer``
     thread with no ``shutdown()`` running, so nothing will set S's signal and its close waits for
     none. ``configure(sink=S)`` retargets the live worker onto S and must hand S its signal at
     once, on the main thread, while that close is still parked: since SPEC-098, S's own event.
     Deferring outside a stop left S holding nothing until the close ended.
+
+    Since SPEC-112 FR-001, ``configure(sink=…)`` refuses a sink the library has closed or is
+    closing, so the hand-back this test made is refused, and it asserts the refusal. What it
+    pinned after the hand-back is no longer reachable through ``configure()``.
+    A sink whose bare release is in flight is refused, and is handed nothing.
     """
 
     def work() -> str:
@@ -2185,17 +2209,19 @@ def test_a_retarget_with_no_stop_running_hands_at_once_during_a_close() -> None:
         closer.start()
         if not sink.in_close.wait(GATE):
             return "the close never started"
-        log_foundry.configure(sink=sink)
-        own = _lifecycle._state._signals.get(id(sink))
-        holds = own is not None and sink.log_foundry_stop_signal is own[1]
+        try:
+            log_foundry.configure(sink=sink)
+            refused = False
+        except ValueError:
+            refused = True
         handed_on = [thread for kind, _, _, thread in sink.log if kind == "offer"]
         in_flight = _lifecycle._state._closes.in_flight(sink)
         sink.go.set()
         closer.join(GATE)
-        return f"in_flight={in_flight} holds_now={holds} handed_on={handed_on}"
+        return f"in_flight={in_flight} refused={refused} handed_on={handed_on}"
 
     child = run_in_child(work, timeout=30)
-    assert child.output == "in_flight=True holds_now=True handed_on=['MainThread']", child.output
+    assert child.output == "in_flight=True refused=True handed_on=[]", child.output
 
 
 class _RetargetedInSecondClose(_SwappedOut):
@@ -2230,7 +2256,7 @@ class _RetargetedInSecondClose(_SwappedOut):
 
 
 def test_a_retarget_inside_a_stops_second_pass_close_keeps_that_close_short() -> None:
-    """A retarget onto S inside a no-worker stop's second-pass close defers as in its first.
+    """A hand-back of S while its swap's close is parked is refused, so no second close follows.
 
     S's first close is a swap's, parked on its own thread, so the shutdown's first pass takes
     nothing and waits on it; once it is released, the second pass, after ``_shutdown_running``
@@ -2239,6 +2265,11 @@ def test_a_retarget_inside_a_stops_second_pass_close_keeps_that_close_short() ->
     signal, since a stop is running and is closing S. At ``a8e91fac`` the retarget handed S the
     worker's fresh signal and the close served its whole 4 s backoff; gating the deferral on
     ``_shutdown_running`` rather than on the whole stop does the same.
+
+    Since SPEC-112 FR-001, ``configure(sink=…)`` refuses a sink the library has closed or is
+    closing, so the hand-back this test made is refused, and it asserts the refusal. What it
+    pinned after the hand-back is no longer reachable through ``configure()``.
+    With no hand-back S is never re-armed, so there is no second close to retarget into.
     """
 
     def work() -> str:
@@ -2259,10 +2290,10 @@ def test_a_retarget_inside_a_stops_second_pass_close_keeps_that_close_short() ->
         elapsed = time.monotonic() - started
         releaser.join(GATE)
         return (
-            f"shutdown_running={sink.second_close_shutdown_running} "
+            f"refused={sink.refused} shutdown_running={sink.second_close_shutdown_running} "
             f"second_close_held_set={sink.second_close_held_set} quick={elapsed < 2.0}"
         )
 
     child = run_in_child(work, timeout=40)
-    expected = "shutdown_running=[0] second_close_held_set=[True] quick=True"
+    expected = "refused=True shutdown_running=[] second_close_held_set=[] quick=True"
     assert child.output == expected, child.output

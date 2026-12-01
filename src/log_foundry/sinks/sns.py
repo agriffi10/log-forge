@@ -196,6 +196,7 @@ class SNSSink:
             message_group_id,
             message_deduplication_id,
         )
+        self._owns_client = client is None
         if client is None:
             client = import_extra("boto3", "aws").client("sns")
         self.topic_arn = topic_arn

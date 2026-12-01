@@ -317,9 +317,12 @@ at most `CLOSE_OVERLAP_WAIT` before it releases.
 *Observable:* elapsed wall time ≤ the timeout plus the sink's one in-flight call; CPU time ≈ 0.
 *Recorded exceptions:* `Sink.close()` takes no timeout and is unbounded on both delivery paths:
 the release itself is as unbounded as the driver's, and a `SERIAL` close's wait for its one
-section is bounded only by that driver call's own timeout, where it has one (SPEC-076); what
-bounds the exit is `DEFAULT_CLOSER_GRACE`, carved from the shutdown budget
-(`architecture.md` §13). A sink blocked *inside* a network call holds the thread for that call.
+section is bounded only by that driver call's own timeout, where it has one (SPEC-076);
+`DEFAULT_CLOSER_GRACE`, carved from the shutdown budget, bounds only the wait for a swapped-out
+sink's close, which runs detached on a closer thread; the live sink's close runs inline on the
+thread that called `shutdown()`, or on the exit drain's, and is unbounded, so a slow one holds
+`shutdown(timeout=t)` and the exit past `t` (`architecture.md` §13, *`shutdown()`'s timeout
+bounds the drain, not the sink's `close()`*; Andrew's ruling Q13 of 2026-11-30). A sink blocked *inside* a network call holds the thread for that call.
 `GooglePubSubSink.close()` waits up to `overflow_timeout`, not cut short by the stop signal, on
 the publishes its rounds left `UNKNOWN`, so a normal exit against a server that never answers
 pays that one bounded wait (SPEC-094 FR-002, Andrew's "Wait at close (Recommended)",
@@ -327,7 +330,7 @@ pays that one bounded wait (SPEC-094 FR-002, Andrew's "Wait at close (Recommende
 close runs inline, an explicit `shutdown(timeout=t)` over such a server can return up to
 `overflow_timeout` past `t`, the shape of 1.x's close and of `KafkaSink.close()`'s
 `flush(flush_timeout)` (measured: `shutdown(timeout=1.0)` took 6.06 s at `overflow_timeout=6`;
-`architecture.md` §12, the closer-grace item).
+`architecture.md` §13, *`shutdown()`'s timeout bounds the drain, not the sink's `close()`*).
 Since SPEC-114 FR-005 a `NATSSink` the worker reaches through `emit` — under `MultiSink`, or
 built by `configure(sink_factory=)`, whose `_FactorySink` offers no `deliver` — can take two
 `publish_timeout`s per attempt, since its `emit` runs one further round after a first round that
@@ -471,7 +474,7 @@ Pub/Sub waits' bound by `tests/test_kafka_report_wait.py` and `tests/test_pubsub
 on the sink, not on the caller's thread. Otherwise not
 measured as a latency bound by any test — listed so the gap is visible.
 
-## 5. A sink the library wrote to is closed, once, by one owner, and a close in flight is waited for
+## 5. A sink the library wrote to or was handed is closed, once, by one owner, and a close in flight is waited for
 
 Whoever is delivering owns the close: the worker for its sink, the orphan path for a sink it
 reached with no worker, the swap for the sinks the graph it installs no longer holds. A sink that
@@ -491,9 +494,21 @@ once, a second `close()` waits for the first's release, and a close that overlap
 inside waits for it rather than releasing under it — for the one section holding a `SERIAL`
 guard's lock, or for at most `CLOSE_OVERLAP_WAIT` on a `CLOSE_ONLY` guard, after which the release
 runs and the call it overtook is counted (Kafka) or meets the closed client (MongoDB, Redis).
+A sink the library was handed with `sink=` and never wrote to is closed once, at exit, and
+never by `shutdown()` (SPEC-112; Andrew's rulings Q2 and Q16 of 2026-11-30), when it is the
+package's own, all of it: the exit's close stops at shipped sinks (Andrew's ruling of
+2026-11-30), so a caller's own sink class handed and never written stays open, as in 1.3.1; a
+sink the record marks released is refused by `configure(sink=…)` rather than handed back
+(SPEC-112, Q1).
 
-*Observable:* after `shutdown()`, every sink that received an event has `close()` called on it,
-and no sink is closed by a process that did not open it.
+*Observable:* after `shutdown()`, every sink that received an event has `close()` called on it;
+at exit, once, by the exit, so has every sink passed as `sink=` to a `configure()` before the
+exit's closes ran that is still alive, that the library never wrote to, whose whole graph is the
+package's own with no `weakref.proxy`, whose closed guard does not show it closed already, and
+that no other live sink handed to the library or held by it reaches, unless the library has
+closed, in this process, a sink whose `close` is not entirely the package's, or one it has
+written to is alive, when the exit closes none of them; and no sink is closed by a process that
+did not open it.
 *Recorded exceptions:* a swap whose drain cannot be confirmed leaves the old sink open until a
 later `shutdown()` finds the drain thread ended (SPEC-050); an expired `shutdown()` leaves the sink
 open, and only a later call that finds the drain thread ended closes it — so in an `atexit` exit
@@ -536,8 +551,45 @@ it inherited — its heap scan after a tripped marking raised or met a frozen he
 raised — records a sink it is handed with `sink=` that has no record of its own as `_FOREIGN` and
 never closes it, with one `pending` line, while the lazy default, a `sink_factory=` sink and an
 inherited sink the repair reached whose `reacquire_after_fork` returned are still closed — not
-one a walk that raised first never reached (SPEC-081 FR-006).
-*Guarded:* `tests/test_owed_closes.py`, `tests/test_shutdown_lifecycle.py`,
+one a walk that raised first never reached (SPEC-081 FR-006); a sink handed and never written is
+closed only at exit, so a frozen serverless process, which never runs `atexit`, never closes it,
+and one handed after the exit's closes ran is not closed; a caller's own sink class handed and
+never written is never closed at exit, nor is a sink whose graph holds one or a `weakref.proxy`,
+nor a `CallbackSink` whose `on_close` is the caller's code, nor a shipped sink holding a
+client, producer or connection the caller injected, so the caller closes them, as in 1.3.1
+(Andrew's ruling of 2026-11-30); once the library has closed, in this process, a sink whose `close` is not entirely the package's (one of the caller's own class, a `CallbackSink` with `on_close`, a `weakref.proxy`, or a shipped sink holding a client, producer or connection the caller injected),
+alive or collected since, or while one it has written to is alive, the exit closes no handed sink
+and says so on one line, because that sink's `close()` may have reached one, or may yet, where no
+read can see; a
+shipped sink the caller closed itself is skipped where its closed guard shows it (the eleven
+guarded sinks, SPEC-076), and closed again at exit where it has none (a `MemorySink`,
+`StdoutSink`, `NullSink`, `CallbackSink`, `LoggingSink`, `NATSSink`, the HTTP and cloud sinks and every
+wrapper), as is a member of a handed shipped wrapper that the caller closed itself, by that
+wrapper's forward, which for a guarded member releases nothing a second time; a handed sink that another live
+sink handed to the library, or held by it, reaches is that holder's to close, so beneath a
+caller's wrapper that leaves its member alone it is never closed; a caller that closes its own
+sink graph while the exit runs, through a wrapper the library never held, can see a sink that
+graph is about to close closed by the exit too, since a close holds no sink and the exit sees
+only the members already closing; a log from a thread of the caller's that lands while the exit
+closes a handed sink can reach it during that close (a daemon thread's first log, measured once in
+fifteen runs), the emit racing a close that the library accepts rather than prevents for a written
+sink too — SPEC-030's record (`docs/decisions/sink-lifecycle/`, *A `shutdown()` that stopped a worker,
+and a captured sink, are both reported, not prevented*) covers a log after the close, refused at the closed sink,
+and this one, landing during it, is recorded here; a handed sink collected before exit is not closed, which keeps the record bounded, and a member of
+a handed wrapper that was collected is never closed by the exit, which closes only a `sink=` root,
+while a handed sink that cannot be weakly referenced is held for life and is closed at exit; the
+reads of the handed sinks' graphs share one visit budget, and past it, or on a fault reading a
+holder that is not one of them, the exit closes none of them and says so on one line; and a caller's `atexit` handler that runs after the library's exit handler
+finds a handed sink the exit closed already closed, as it finds a written one the drain closed,
+so what it logs there may be refused, counted and announced, and nothing closes that sink again
+(SPEC-112; Andrew's ruling Q15 of 2026-11-30).
+*Guarded:* `tests/test_handed_sink_exit_close.py` that each handed sink nothing wrote to is closed
+once at exit by its owner, row by row of SPEC-112's table, never by `shutdown()`, within the
+exit's one closer grace, and not in a forked child that inherited it (SPEC-112);
+`tests/test_handed_exit_property.py` that over seeded random sink graphs, with edges a read cannot
+see, and states, each sink the exit's handed closes touch is closed once, from a root that is the
+package's own, never in another owner's reach and never
+during an emit (SPEC-112); `tests/test_owed_closes.py`, `tests/test_shutdown_lifecycle.py`,
 `tests/test_sink_ownership.py`; `tests/test_concurrent_configure.py` that two concurrent
 `configure(sink=…)` calls close each sink once; `tests/test_shutdown_mid_swap.py` that a
 `shutdown()` or the exit drain landing mid-swap closes the displaced sink once and the installed
@@ -965,7 +1017,12 @@ no later event. *Approved exception:* SPEC-100's construction refusals on `SQSSi
 is not a `bool` or `None`, `fifo=True` on a URL not ending in `.fifo`, an id argument on a queue
 that is not FIFO, and a `queue_url` that is not a `str` — refuse calls 1.x accepted, so the typed
 consumer's `SQSSink` id call moved to a `.fifo` URL; each refusal is invariant 13's, and the
-compatibility list of `docs/release-notes/v1.3.0.md` names them.
+compatibility list of `docs/release-notes/v1.3.0.md` names them. SPEC-112's refusal, at
+`configure(sink=…)`, of a sink the library has closed or is closing, and of a sink whose graph, as
+the library reads it beneath a sink, reaches one through any object, refuses a call 1.x accepted
+(Andrew's ruling Q1 of 2026-11-30, and his ruling the same day that a sink which keeps accepting
+after `close()` is refused too). It is invariant 13's refusal, the typed consumer makes no such
+call, and the *Changed* section of the pending release notes names it.
 *Guarded:* `tests/test_public_surface.py`, `tests/typed_consumer/` (SPEC-051).
 
 ## 11. A diagnostic names a type, never a value, says what happened, and one module writes them all
@@ -1064,7 +1121,8 @@ that is not a `bool` or `None` with `TypeError`, and with `ValueError` `fifo=Tru
 or topic ARN not ending in `.fifo` and a `message_group_id` or `message_deduplication_id` on a sink
 that is not FIFO, each before any client is built, through one judgement both sinks call,
 `sinks/_fifo.judge`, which also refuses a queue URL or topic ARN that is not a `str` with a
-`TypeError` naming it).
+`TypeError` naming it; SPEC-112 refused a `sink=` that is, or holds, a sink this process's
+ownership record marks released, with a `ValueError`).
 
 *Observable:* no argument a constructor accepted later raises from `emit` or makes `emit` return
 having delivered nothing; no argument is silently ignored because another was given.
@@ -1075,8 +1133,13 @@ injected connection is accepted, because refusing it would break every such call
 the first emit in each process (Andrew's decision of 2026-11-04, SPEC-079 FR-006), so one that
 raises or returns no sink is accepted by `configure()`, and each emit until it builds fails,
 counted and announced, and the next retries. A `sink=` that `configure()` cannot prove unpatchable
-is accepted (SPEC-079 FR-005): only exactly one of a closed list of builtin types is refused, so a
-user class that never gains an `emit` loses its batches counted and announced. A sink graph that
+is accepted (SPEC-079 FR-005): only exactly one of a closed list of builtin types is refused, and,
+since SPEC-112, a sink graph holding a sink this process has closed or is closing, reached through
+any object beneath the sink by the read the library makes of what a sink holds (`_walk_beneath`). A
+sink released outside the record (closed by the caller, by a caller's wrapper's own `close()`, or
+by a forked child's parent) is accepted, and every event it refuses is counted and announced
+(`architecture.md` §12). A user class that never gains an `emit` loses its batches counted and
+announced. A sink graph that
 loops back through a package wrapper is refused where it is formed, but four loops the static walk
 cannot see are accepted and recurse (`architecture.md` §13, the sink-loop item).
 `GooglePubSubSink`'s `max_pending` is accepted, validated and floored and, since SPEC-094, bounds

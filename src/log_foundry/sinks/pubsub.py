@@ -172,6 +172,7 @@ class GooglePubSubSink:
             if max_pending is not None
             else DEFAULT_MAX_PENDING
         )
+        self._owns_client = client is None
         if client is None:
             client = import_extra("google.cloud.pubsub_v1", "gcp-pubsub").PublisherClient()
         self.topic = topic

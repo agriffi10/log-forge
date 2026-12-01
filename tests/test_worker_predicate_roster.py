@@ -1151,6 +1151,138 @@ ROSTER: dict[tuple[str, str, int], tuple[str, str]] = {
             "worker-naming tokens sees this because the call names the worker."
         ),
     ),
+    ("_released_at", "id(sink) in in_flight", 0): (
+        MOMENT,
+        (
+            "FR-001's released check (SPEC-112): a close in flight, or an entry this process "
+            "closed or is closing, refuses a `sink=` hand-back. A question about the record, not "
+            "the worker; filed because it reads the registry's in-flight half, which the "
+            "`in_flight` token matches, and `_accessor_names` derives `_released_at` from it."
+        ),
+    ),
+    ("refuse_released", "_released_at(graph, in_flight, pid)", 0): (
+        MOMENT,
+        (
+            "FR-001's released check (SPEC-112): a close in flight, or an entry this process "
+            "closed or is closing, refuses a `sink=` hand-back. A question about the record, not "
+            "the worker; filed because it reads the registry's in-flight half, which the "
+            "`in_flight` token matches, and `_accessor_names` derives `_released_at` from it."
+        ),
+    ),
+    ("refuse_released", "_state._closes.in_flight_ids()", 0): (
+        MOMENT,
+        (
+            "FR-001's released check (SPEC-112): a close in flight, or an entry this process "
+            "closed or is closing, refuses a `sink=` hand-back. A question about the record, not "
+            "the worker; filed because it reads the registry's in-flight half, which the "
+            "`in_flight` token matches, and `_accessor_names` derives `_released_at` from it."
+        ),
+    ),
+    ("released", "_released_at([sink], in_flight, pid) is not None", 0): (
+        MOMENT,
+        (
+            "FR-001's released check (SPEC-112): a close in flight, or an entry this process "
+            "closed or is closing, refuses a `sink=` hand-back. A question about the record, not "
+            "the worker; filed because it reads the registry's in-flight half, which the "
+            "`in_flight` token matches, and `_accessor_names` derives `_released_at` from it."
+        ),
+    ),
+    ("released", "_state._closes.in_flight_ids()", 0): (
+        MOMENT,
+        (
+            "FR-001's released check (SPEC-112): a close in flight, or an entry this process "
+            "closed or is closing, refuses a `sink=` hand-back. A question about the record, not "
+            "the worker; filed because it reads the registry's in-flight half, which the "
+            "`in_flight` token matches, and `_accessor_names` derives `_released_at` from it."
+        ),
+    ),
+    ("stamp", "_released_at(graph, in_flight, pid)", 0): (
+        MOMENT,
+        (
+            "FR-001's released check (SPEC-112): a close in flight, or an entry this process "
+            "closed or is closing, refuses a `sink=` hand-back. A question about the record, not "
+            "the worker; filed because it reads the registry's in-flight half, which the "
+            "`in_flight` token matches, and `_accessor_names` derives `_released_at` from it."
+        ),
+    ),
+    ("stamp", "_state._closes.in_flight_ids() if handed else set()", 0): (
+        MOMENT,
+        (
+            "FR-001's released check (SPEC-112): a close in flight, or an entry this process "
+            "closed or is closing, refuses a `sink=` hand-back. A question about the record, not "
+            "the worker; filed because it reads the registry's in-flight half, which the "
+            "`in_flight` token matches, and `_accessor_names` derives `_released_at` from it."
+        ),
+    ),
+    ("stamp", "released_at == 0", 0): (
+        MOMENT,
+        (
+            "FR-001's released check (SPEC-112): a close in flight, or an entry this process "
+            "closed or is closing, refuses a `sink=` hand-back. A question about the record, not "
+            "the worker; filed because it reads the registry's in-flight half, which the "
+            "`in_flight` token matches, and `_accessor_names` derives `_released_at` from it."
+        ),
+    ),
+    ("stamp", "released_at is None", 0): (
+        MOMENT,
+        (
+            "FR-001's released check (SPEC-112): a close in flight, or an entry this process "
+            "closed or is closing, refuses a `sink=` hand-back. A question about the record, not "
+            "the worker; filed because it reads the registry's in-flight half, which the "
+            "`in_flight` token matches, and `_accessor_names` derives `_released_at` from it."
+        ),
+    ),
+    ("stamp", "released_at is not None", 0): (
+        MOMENT,
+        (
+            "FR-001's released check (SPEC-112): a close in flight, or an entry this process "
+            "closed or is closing, refuses a `sink=` hand-back. A question about the record, not "
+            "the worker; filed because it reads the registry's in-flight half, which the "
+            "`in_flight` token matches, and `_accessor_names` derives `_released_at` from it."
+        ),
+    ),
+    (
+        "_handed_selection",
+        "_state._closes.in_flight_ids()",
+        0,
+    ): (
+        MOMENT,
+        (
+            "FR-002's exit closes of handed sinks nothing wrote to (SPEC-112): U, what is not "
+            "the exit's to close, read from the record, the owed record, the in-flight half now "
+            "and when the exit drain began, and the graphs of the holders outside the "
+            "candidates. A question about the record and the graph, not about the worker; filed "
+            "because it reads the in-flight half, which the sentinels match."
+        ),
+    ),
+    (
+        "_handed_selection",
+        "[sink for key, sink, _given, closed, closing in snapshot if sink is not None and (closed or closing > 0 or key in in_flight)]",
+        0,
+    ): (
+        MOMENT,
+        (
+            "FR-002's exit closes of handed sinks nothing wrote to (SPEC-112): U, what is not "
+            "the exit's to close, read from the record, the owed record, the in-flight half now "
+            "and when the exit drain began, and the graphs of the holders outside the "
+            "candidates. A question about the record and the graph, not about the worker; filed "
+            "because it reads the in-flight half, which the sentinels match."
+        ),
+    ),
+    (
+        "_handed_selection",
+        "{id(sink): sink for sink in released}",
+        0,
+    ): (
+        MOMENT,
+        (
+            "FR-002's exit closes of handed sinks nothing wrote to (SPEC-112): U, what is not "
+            "the exit's to close, read from the record, the owed record, the in-flight half now "
+            "and when the exit drain began, and the graphs of the holders outside the "
+            "candidates. A question about the record and the graph, not about the worker; filed "
+            "because it reads the in-flight half, which the sentinels match."
+        ),
+    ),
     ("_release_after", "_state._closes.owes(member) or _state._closes.in_flight(member)", 0): (
         MOMENT,
         (

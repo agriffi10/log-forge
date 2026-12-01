@@ -1009,6 +1009,18 @@ INVENTORY: dict[Key, Row] = {
     ),
     _rt("retirements"): Row("Runtime", _INH, "the retirement count"),
     _rt("_atexit_registered"): Row("Runtime", _INH, "the exit handler is registered once"),
+    _rt("_exit_closes_registered"): Row(
+        "Runtime",
+        _INH,
+        "the close-only exit handler is registered once, only while no drain handler is "
+        "(SPEC-112 FR-002); a child inherits the registration with the interpreter",
+    ),
+    _rt("_handed_closes_ran"): Row(
+        "Runtime",
+        ("reset: _lifecycle._clear_after_fork",),
+        "the exit's closes of handed sinks run once per process (SPEC-112 FR-002); a child is a "
+        "process whose exit has not run",
+    ),
     _rt("_shutdown_running"): Row(
         "Runtime",
         ("reset: _lifecycle._clear_after_fork",),
@@ -1038,6 +1050,12 @@ INVENTORY: dict[Key, Row] = {
         ("reset: _lifecycle._clear_after_fork",),
         "the members closed after each caller's wrapper; a child closes no inherited holder, "
         "and an ordered member's entry goes with the in-flight half (SPEC-101 FR-003)",
+    ),
+    _cr("foreign"): Row(
+        "_CloseRegistry",
+        ("reset: _lifecycle._clear_after_fork",),
+        "whether this process began closing a sink not the package's own; a child closes none "
+        "of the parent's (SPEC-112 condition 5)",
     ),
     _rt("_owned"): Row(
         "Runtime",

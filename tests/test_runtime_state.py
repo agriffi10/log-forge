@@ -13,7 +13,9 @@ from __future__ import annotations
 
 import ast
 import itertools
+import os
 import pathlib
+import tempfile
 import threading
 from typing import TYPE_CHECKING, Any
 
@@ -23,6 +25,8 @@ import log_foundry
 from conftest import install_worker
 from log_foundry import _lifecycle
 from log_foundry._lifecycle import State
+from log_foundry.sinks.file import FileSink
+from log_foundry.sinks.memory import MemorySink
 from log_foundry.worker import Worker
 from test_fork_lifecycle import run_in_child
 
@@ -478,6 +482,24 @@ def _setup_configured() -> None:
     log_foundry.configure(service="state", sink=Sink())
 
 
+_HANDED: list[FileSink] = []
+
+
+def _setup_live_worker_and_a_handed_sink() -> None:
+    """A shipped sink handed and never written, then a live worker on another: the exit closes it.
+
+    Both are the package's own (a ``FileSink`` and a ``MemorySink``): the exit closes only those,
+    and a live sink of the caller's class would make it close none (Andrew's ruling of 2026-11-30).
+    """
+    directory = tempfile.mkdtemp()
+    _HANDED[:] = [FileSink(os.path.join(directory, "handed.log"))]
+    log_foundry.configure(service="state", sink=_HANDED[0])
+    log_foundry.configure(service="state", sink=MemorySink())
+    _span()
+    assert _lifecycle._state.live_worker() is not None
+    assert not _lifecycle._state._closes.was_written(_HANDED[0])
+
+
 def _info() -> None:
     log_foundry.info("x")
 
@@ -511,6 +533,12 @@ LOCK_COUNTS: list[tuple[str, Callable[[], None], Callable[[], object], int]] = [
     ),
     ("shutdown-on-the-no-worker-branch-cold", _rule6, lambda: log_foundry.shutdown(timeout=5.0), 3),
     ("exit-drain-on-the-worker-branch", _setup_live_worker, _lifecycle._shutdown_worker, 2),
+    (
+        "exit-with-a-handed-sink-never-written",
+        _setup_live_worker_and_a_handed_sink,
+        lambda: _lifecycle._exit_drain(),
+        2,
+    ),
     ("flush-with-a-worker", _setup_live_worker, lambda: log_foundry.flush(timeout=5.0), 1),
     ("a-first-orphan-info", _setup_configured, _info, 1),
     ("a-second-orphan-info", _two_infos, _info, 0),
@@ -535,6 +563,17 @@ def test_lock_counts_are_pinned(
     """
     setup()
     assert _counted(call) == expected
+
+
+def test_the_exit_closes_a_handed_sink_without_another_state_lock_acquisition() -> None:
+    """SPEC-112 FR-002: the ``exit-with-a-handed-sink-never-written`` row closes that sink.
+
+    The row counts two acquisitions, the drain's own; this holds that the exit's added close of the
+    handed sink, which takes no ``_state._lock``, did run, so the count is not of a no-op.
+    """
+    _setup_live_worker_and_a_handed_sink()
+    assert _counted(lambda: _lifecycle._exit_drain()) == 2
+    assert _HANDED[0]._stream.closed, "the exit did not close the handed FileSink"
 
 
 def test_a_swap_declining_in_draining_takes_the_lock_once(monkeypatch: pytest.MonkeyPatch) -> None:

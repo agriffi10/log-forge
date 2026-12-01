@@ -511,7 +511,11 @@ def test_the_worker_and_orphan_twins_leave_the_same_losses(case: str) -> None:
 
 
 def test_a_swap_between_emit_and_deliver_sinks_takes_effect_per_batch() -> None:
-    """FR-005 AC8: the probe is read per batch, so each configure takes the next batch."""
+    """FR-005 AC8: the probe is read per batch, so each configure takes the next batch.
+
+    The third sink is a second engine sink rather than the first handed back: the swap closed the
+    first, and since SPEC-112 FR-001 ``configure(sink=…)`` refuses a sink the library closed.
+    """
 
     class EmitOnly:
         def __init__(self) -> None:
@@ -527,7 +531,7 @@ def test_a_swap_between_emit_and_deliver_sinks_takes_effect_per_batch() -> None:
     def work() -> None:
         log_foundry.info("in")
 
-    engine, plain = Scripted([A]), EmitOnly()
+    engine, plain, again = Scripted([A]), EmitOnly(), Scripted([A])
     log_foundry.configure(service="paths", sink=engine)
     work()
     assert log_foundry.flush(timeout=10.0)
@@ -536,33 +540,46 @@ def test_a_swap_between_emit_and_deliver_sinks_takes_effect_per_batch() -> None:
     work()
     assert log_foundry.flush(timeout=10.0)
     assert engine.calls == first and plain.events
-    log_foundry.configure(service="paths", sink=engine)
+    log_foundry.configure(service="paths", sink=again)
     work()
     assert log_foundry.flush(timeout=10.0)
-    assert engine.calls > first
+    assert engine.calls == first and again.calls > 0
 
 
-def test_counts_survive_a_shutdown_and_a_new_worker() -> None:
-    """FR-003 AC5: the counters live on the sink, so a new worker adds to the same totals."""
+def test_counts_survive_a_shutdown_and_a_hand_back_is_refused() -> None:
+    """FR-003 AC5: the counters survive the shutdown that closed the sink; its hand-back is refused.
+
+    Before SPEC-112 the sink was handed back after the ``shutdown()`` and a new worker added to
+    the same totals. That hand-back is refused now (FR-001): the shutdown closed the sink, and a
+    sink that released its transport loses every later event. The totals are read after the
+    refusal, which changes nothing.
+    """
     sink = Scripted([J])
     log_foundry.configure(service="paths", sink=sink)
     log_foundry.info("one")
     log_foundry.shutdown(timeout=5.0)
-    log_foundry.configure(service="paths", sink=sink)
-    log_foundry.info("two")
-    assert _counts(sink) == (0, 2)
+    with pytest.raises(ValueError, match="already been closed by the library"):
+        log_foundry.configure(service="paths", sink=sink)
+    assert _counts(sink) == (0, 1)
 
 
 def test_counts_survive_a_swap_and_back() -> None:
-    """FR-003 AC5: ``configure(sink=b)`` then ``configure(sink=a)`` leaves ``a``'s totals."""
+    """FR-003 AC5: ``configure(sink=a)`` after ``configure(sink=b)`` is refused; ``a``'s totals stay.
+
+    Since SPEC-112 FR-001 the hand-back of ``a``, which the swap closed, is refused, and the
+    refusal changes no total.
+    """
     a, b = Scripted([J]), Scripted([D])
     log_foundry.configure(service="paths", sink=a)
     log_foundry.info("a")
     log_foundry.configure(service="paths", sink=b)
     log_foundry.info("b")
-    log_foundry.configure(service="paths", sink=a)
+    with pytest.raises(ValueError, match="already been closed by the library"):
+        log_foundry.configure(service="paths", sink=a)
     assert _counts(a) == (0, 1) and _counts(b) == (1, 0)
-    assert log_foundry.health().sink == SinkLosses(dropped=0, failed=1)
+    assert log_foundry.health().sink == SinkLosses(dropped=1, failed=0), (
+        "health reads b, still configured"
+    )
 
 
 # --- FR-006: the inline adapter ------------------------------------------------------------

@@ -48,8 +48,10 @@ def _log(level: str, message: str, echo: bool, fields: dict[str, object]) -> Non
     written to — so this branch records it (SPEC-031 FR-006). That is what arms the exit-time
     close for a process which only ever logs this way, and keying it on a sink this call is
     about to write to, rather than on a *configured* sink, is deliberate: ``configure()``
-    materializes a ``StdoutSink`` whether or not anything is logged through it, and closing one
-    nothing was ever written to is cost with no benefit.
+    materializes a ``StdoutSink`` whether or not anything is logged through it, and the lazy
+    default is never closed. A sink of the package's own passed as ``sink=`` that nothing wrote
+    to is closed once at exit instead, never by ``shutdown()`` (SPEC-112 FR-002); one of the
+    caller's own class is the caller's to close.
 
     It is armed **before** the emit rather than after it, which matters for the sinks most
     likely to need the close. SPEC-026 FR-001 makes a total failure raise, so an orphan-only

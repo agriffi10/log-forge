@@ -194,12 +194,17 @@ def health() -> Health:
 def shutdown(timeout: float | None = DEFAULT_SHUTDOWN_TIMEOUT) -> None:
     """Flushes buffered events and closes the sink, blocking until drained.
 
-    It retires the background worker it stops — that worker never comes back — and it is
-    idempotent. Do not call it per-invocation in a serverless handler: after the first invocation
-    on a warm container, every span on that container is counted rather than delivered; use
-    :func:`flush` there. It is also registered via ``atexit``, so call it explicitly only when you
-    want to be certain the tail of the queue reached the sink before a fast process exit
-    (SPEC-004 FR-005).
+    It retires the background worker it stops — that worker never comes back. A later call closes
+    what was written since and stops a worker started since. Do not call it per-invocation in a
+    serverless handler: after the first invocation on a warm container, every span on that
+    container is counted rather than delivered; use :func:`flush` there. The exit runs the same
+    drain through ``atexit``, so call it explicitly only when you want to be certain the tail of
+    the queue reached the sink before a fast process exit (SPEC-004 FR-005).
+
+    **It does not close a sink handed to** :func:`configure` **that nothing was written to**
+    (SPEC-112 FR-002, Andrew's rulings Q2 and Q16): a ``shutdown()`` that found no worker is not
+    terminal, so a later log can still reach that sink. The exit closes it, once, when it is the
+    package's own; a sink of your own class you close yourself.
 
     **Logging afterwards takes one of two shapes**, depending on whether this call stopped a
     worker (SPEC-078 FR-004). After a ``shutdown()`` that **stopped a background worker**, a span

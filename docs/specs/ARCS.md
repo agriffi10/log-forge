@@ -31,6 +31,7 @@ reasoning as it stood, not a second authority. New narrative states neither (`do
 - [1.2.0 stability redesign](#120-stability-redesign) — arc `stability-redesign`
 - [The 2026-11-14 post-1.2.0 audit](#the-2026-11-14-post-120-audit) — arc `audit-2026-11-14`
 - [One home per repeated shape](#one-home-per-repeated-shape) — arc `one-home-per-shape`
+- [The 2026-11-30 section 12 triage](#the-2026-11-30-section-12-triage) — arc `section-12-triage`
 
 ## Core logging pipeline
 
@@ -560,7 +561,9 @@ reasoning as it stood, not a second authority. New narrative states neither (`do
 
   Every other open item in `docs/architecture.md` §12 waits for work Andrew chooses afterwards. The
   rule, with why SPEC-099 and SPEC-105 wait on SPEC-097, is *An arc closes at the specs it names,
-  and only its orchestrator adds work* (`docs/decisions/working-rules/`).
+  and only its orchestrator adds work* (`docs/decisions/working-rules/`). That choice is the
+  2026-11-30 triage of §12, and the work it chose is the arc *The 2026-11-30 section 12 triage*
+  below.
 
 ## One home per repeated shape
 
@@ -609,3 +612,39 @@ reasoning as it stood, not a second authority. New narrative states neither (`do
   - the copies in the `_otel` leaf, which imports nothing from the package and is pinned to
     `sanitize` by tests;
   - a split of `_lifecycle.py`, whose names the tests patch in place.
+
+## The 2026-11-30 section 12 triage
+
+- **The 2026-11-30 section 12 triage:** recorded in
+  [`docs/audits/2026-11-30-section-12-triage.md`](../audits/2026-11-30-section-12-triage.md)
+  (PR #438), which sorted every open item in `docs/architecture.md` §12 into work to build and work
+  only to record, and records Andrew's seventeen rulings of that day. The audit freeze of
+  2026-11-18 (*The 2026-11-14 post-1.2.0 audit*, above) left every other §12 item waiting for work
+  Andrew would choose once its specs had landed. They have, and the triage page is that choice, so
+  the waiting is over. Each spec in this arc still starts with Andrew's yes, given to the
+  orchestrating session. On Andrew's instruction of 2026-11-30, specs that touch disjoint code are
+  drafted and built in parallel, each in its own session; the dependencies below, from the triage
+  page's §3, still order the rest.
+
+  The triage page groups the work into ten specs, which it calls A to I and R: A, what
+  `configure()` and `shutdown()` promise about closes; B, the orphan path's inside-emit mark; C,
+  the swap's residual and cede cost; D, shutdown accounting; E, the exit drain waits out an
+  instant refusal; F, ownership and argument doors; G, sink-side delivery fixes; H, `NATSSink`
+  under a stall and on retry; I, CI and gate hygiene; and R, recording what §12 will not build.
+  Each spec's `arc_order` is set in its own frontmatter when it is drafted, and must respect the
+  dependencies the triage page's §3 names:
+
+  - Spec A and Spec E both rewrite invariant 3, so they are ordered rather than drafted from the
+    same text.
+  - Spec A rewrites invariant 5's observable, which several of the exceptions Spec R adds quote,
+    so Spec A lands before Spec R.
+  - Spec B and Spec C both touch the take and the swap.
+  - Spec D and Spec E both touch the exit drain.
+  - Spec R's fallback for #38 and #61, recording them in §13 if Spec C's design does not reach
+    them, needs Spec C to have landed first.
+
+  **Independent specs may still build in parallel** (`docs/process/several-agents.md`). The
+  dependencies above say which spec waits for which where they share a file or a sentence, not
+  that each must wait for every one before it. Two specs build at once only where neither needs
+  the other's result and they touch different source files and different invariant sentences,
+  decided for that pair when each is ready.

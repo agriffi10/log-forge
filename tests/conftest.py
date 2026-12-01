@@ -684,6 +684,7 @@ def _reset_worker() -> None:
     _lifecycle._state._offering_here = threading.local()
     _lifecycle._state._calls_here = _lifecycle._CallsHere()
     _lifecycle._state._deferred_taker = None
+    _lifecycle._state._handed_closes_ran = False
     from log_foundry import config as config_module
 
     config_module._sink_holder = None
@@ -692,6 +693,10 @@ def _reset_worker() -> None:
         _lifecycle._state._closes._in_flight.clear()
         _lifecycle._state._closes._written.clear()
         _lifecycle._state._closes._after.clear()
+        # SPEC-112's latch: once any test arms a sink of its own class, the exit's closes of
+        # handed sinks fail closed for the rest of the process; a test that runs them in-process
+        # after such a test would otherwise read another test's sinks.
+        _lifecycle._state._closes.foreign = False
     with _lifecycle._state._owned_lock:
         dropped = dict(_lifecycle._state._owned)
         _lifecycle._state._owned.clear()

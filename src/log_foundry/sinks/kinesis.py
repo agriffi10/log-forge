@@ -143,6 +143,7 @@ class KinesisSink:
                     f"KinesisSink max_record_bytes must be from {_LIMIT_FLOOR} to "
                     f"{_SERVICE_MAX_BYTES} bytes, got {_int_text(max_record_bytes)}"
                 )
+        self._owns_client = client is None
         if client is None:
             client = import_extra("boto3", "aws").client("kinesis")
         self.stream_name = stream_name

@@ -52,7 +52,7 @@ shutdown counts do not move.
 **Re-recorded at SPEC-081.** Six sites enter, none leave, and none nests inside another library
 lock. ``_repin_record`` takes ``_state._owned_lock`` three times — to read the epoch, to prune,
 promote and pick what to demote, and to write the captured sinks and demote — with its walks and
-its capture between them, holding nothing; ``_close_clock`` takes it just before a performed
+its capture between them, holding nothing; ``_begin_close`` takes it just before a performed
 ``close()`` and ``_settle_close`` just after, once the entry is discharged and any deferred hand
 paid; and ``_CloseRegistry.in_flight_ids`` takes the registry's leaf with nothing held, for the
 re-pin's snapshot. The record lock is an ``RLock`` since SPEC-081 FR-003, which changes no site.
@@ -76,6 +76,16 @@ mark it, each with no other library lock held, since no caller holds one across 
 ``reinstall_signals``, under only ``config._sink_lock``; and ``_set_every_signal``, inside a stop's
 entry section under ``_state._lock``, which is ``_lock`` then ``_owned_lock``, the order the process
 already uses. None calls sink code. The orphan log on an armed, handed sink takes no lock at all.
+
+**Re-recorded at SPEC-112.** ``_close_clock`` becomes ``_begin_close``, the same one section,
+which now also marks the release under way. Two sites enter, each taking ``_state._owned_lock``
+with no other library lock held: ``released`` and ``refuse_released``, FR-001's checks, which read
+the registry's in-flight half first, in its own leaf section, and never under the record lock.
+``stamp``'s check runs in its existing section. No ``LOCK_COUNTS`` row moves: nothing new takes
+``_state._lock``. FR-002 adds two more ``_state._owned_lock`` sites: ``_register_exit_handler``
+takes it, under ``_state._lock``, once per process, to register the drain handler beside the flag
+``stamp``'s section reads before registering the close-only handler, and ``_close_handed`` takes it
+once at exit to set its latch and snapshot the record. Neither nests the registry's leaf.
 """
 
 from __future__ import annotations
@@ -132,6 +142,7 @@ LOCK_SITES_AT_BASE: dict[str, collections.Counter[tuple[str, str]]] = {
             ("end_command_swap", "_state._deferred_lock"): 1,
             ("open_command_swap", "_state._deferred_lock"): 1,
             ("_CloseRegistry._enter", "self._lock"): 1,
+            ("_CloseRegistry.note_release", "self._lock"): 1,
             ("_CloseRegistry.finish", "self._lock"): 1,
             ("_clear_after_fork", "_state._closes._lock"): 1,
             ("_clear_after_fork", "_state._lock"): 1,
@@ -155,7 +166,11 @@ LOCK_SITES_AT_BASE: dict[str, collections.Counter[tuple[str, str]]] = {
             ("_flush_live_sink", "_state._lock"): 1,
             ("rearm_if_released", "_state._lock"): 1,
             ("_repin_record", "_state._owned_lock"): 3,
-            ("_close_clock", "_state._owned_lock"): 1,
+            ("_begin_close", "_state._owned_lock"): 1,
+            ("_register_exit_handler", "_state._owned_lock"): 1,
+            ("_close_handed", "_state._owned_lock"): 1,
+            ("released", "_state._owned_lock"): 1,
+            ("refuse_released", "_state._owned_lock"): 1,
             ("_settle_close", "_state._owned_lock"): 1,
             ("_CloseRegistry.in_flight_ids", "self._lock"): 1,
             ("_stable_signal", "_state._owned_lock"): 1,

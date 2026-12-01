@@ -167,7 +167,8 @@ stop-signal setter the retarget runs) or on a `log-foundry-` thread (a sink's `e
 retarget's flush waits on, a closer), while that change's frame is still on its thread's stack, is
 deferred to it, and that change runs one stop for every call deferred to it once it has released
 its lock, before `configure()` returns, with every close detached and
-its waits inside the change's swap budget. Until SPEC-097 such a call drained and returned: a
+its waits inside the change's swap budget. A change with no frame, because an audit hook refused
+the read, is never the taker, so such a call runs at once (SPEC-112 FR-004). Until SPEC-097 such a call drained and returned: a
 drain-thread stop took and closed the sink the change installs, which the change then armed again
 (the two `installed-closed-twice` cells), and one nested in a sink's `close()` waited out the
 closer grace on the close it was inside. The snapshot still skips its own thread's token and takes
@@ -248,6 +249,11 @@ drains under the change and none waits on the close it is inside.
 ## History
 
 ### 2026-11-30
+
+- **Extended by SPEC-112 FR-004**: a sink change whose frame read an audit hook refused is still
+  published before its config write, because publication needs no frame, so a `shutdown()`
+  landing between that write and the swap still waits for it to decide. Only its registration as
+  the taker of deferred stops is skipped.
 
 - **Reworded by SPEC-111**: the not-decided `pending` line is now one of two. A swap given up on
   that a take withheld after seeing the worker retired, and whose installed sink the record no

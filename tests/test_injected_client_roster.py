@@ -895,3 +895,97 @@ def test_every_name_dropped_from_every_mapping_is_reported() -> None:
     assert planted == 21, (
         "2 ClickHouse, 2 Azure, 2 Kafka, 3 Mongo, 5 NATS, 2 Postgres, 4 RabbitMQ, 1 Redis"
     )
+
+
+def _flags_set(sources: dict[str, str]) -> dict[str, bool]:
+    """Whether each injected-client class records its ownership before rebinding the parameter.
+
+    A class sets ``self._owns_<P> = <P> is None`` in its own ``__init__``, or a same-module base
+    sets it, where ``P`` is the injected parameter, on a line before any statement rebinds ``P``
+    (a build that rebinds it first would record every client as injected-or-not wrongly).
+    """
+    found: dict[str, bool] = {}
+    for file in sorted(sources):
+        tree = ast.parse(sources[file])
+        classes = {n.name: n for n in tree.body if isinstance(n, ast.ClassDef)}
+
+        def init_of(cls: ast.ClassDef) -> ast.FunctionDef | None:
+            return next(
+                (m for m in cls.body if isinstance(m, ast.FunctionDef) and m.name == "__init__"),
+                None,
+            )
+
+        def sets_flag(cls: ast.ClassDef, injected: str) -> bool:
+            func = init_of(cls)
+            if func is None:
+                return False
+            rebinds = [
+                node.lineno
+                for node in ast.walk(func)
+                if isinstance(node, ast.Assign | ast.AnnAssign | ast.AugAssign)
+                and any(
+                    isinstance(t, ast.Name) and t.id == injected
+                    for t in (node.targets if isinstance(node, ast.Assign) else [node.target])
+                )
+            ]
+            first_rebind = min(rebinds, default=None)
+            for node in ast.walk(func):
+                if (
+                    isinstance(node, ast.Assign)
+                    and len(node.targets) == 1
+                    and isinstance(node.targets[0], ast.Attribute)
+                    and isinstance(node.targets[0].value, ast.Name)
+                    and node.targets[0].value.id == "self"
+                    and node.targets[0].attr == f"_owns_{injected}"
+                    and isinstance(node.value, ast.Compare)
+                    and isinstance(node.value.left, ast.Name)
+                    and node.value.left.id == injected
+                    and len(node.value.ops) == 1
+                    and isinstance(node.value.ops[0], ast.Is)
+                    and isinstance(node.value.comparators[0], ast.Constant)
+                    and node.value.comparators[0].value is None
+                    and (first_rebind is None or node.lineno < first_rebind)
+                ):
+                    return True
+            return False
+
+        for cls in classes.values():
+            func = init_of(cls)
+            if func is None or cls.name.startswith("_"):
+                continue
+            injected = next((p for p in _INJECTED if p in _params(func)), None)
+            if injected is None:
+                continue
+            bases = [
+                classes[b.id] for b in cls.bases if isinstance(b, ast.Name) and b.id in classes
+            ]
+            found[cls.name] = sets_flag(cls, injected) or any(
+                sets_flag(base, injected) for base in bases
+            )
+    return found
+
+
+def test_every_injected_client_sink_records_whether_it_owns_its_client() -> None:
+    """SPEC-112: each of the sixteen sets ``_owns_<P> = <P> is None``, which the exit reads.
+
+    ``_lifecycle._the_packages_own`` treats a shipped sink holding an injected client as the
+    caller's own, since its ``close`` or ``flush`` runs the caller's object (Andrew's ruling of
+    2026-11-30). It reads the flags ``_fork._OWNERSHIP_FLAGS`` names, so a sink that took an
+    injected client and set no flag would be read as the package's own.
+    """
+    from log_foundry import _fork
+
+    found = _flags_set(_tree())
+    assert set(found) == EXPECTED_CLASSES, set(found) ^ EXPECTED_CLASSES
+    assert [name for name, ok in sorted(found.items()) if not ok] == []
+    assert tuple(f"_owns_{p}" for p in _INJECTED) == _fork._OWNERSHIP_FLAGS
+
+
+def test_the_ownership_flag_check_reports_a_missing_or_late_flag() -> None:
+    """The check above reddens for no flag, and for one recorded after the build rebinds ``P``."""
+    head = "class S:\n    def __init__(self, client=None):\n"
+    build = "        if client is None:\n            client = make()\n"
+    flag = "        self._owns_client = client is None\n"
+    assert _flags_set({"s.py": head + build}) == {"S": False}
+    assert _flags_set({"s.py": head + build + flag}) == {"S": False}
+    assert _flags_set({"s.py": head + flag + build}) == {"S": True}

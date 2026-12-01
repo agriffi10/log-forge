@@ -332,8 +332,10 @@ do_some_more_work()                  # these go to SQS; the earlier ones were dr
 The drain is bounded at 5 s. If it cannot be confirmed in that time the swap still takes effect —
 you asked for that sink — but the previous sink is left **open** rather than closed, because the
 drain thread may still be inside its `emit`, and `health().incomplete_swaps` records it. Passing
-the sink that is already live is a no-op: no drain, no close. The previous sink **is** closed, so
-do not hand it back to a later call — except a sink the new one still holds, which stays open.
+the sink that is already live is a no-op: no drain, no close. The previous sink **is** closed,
+and handing it back to a later call raises `ValueError`: build a new sink, or pass
+`sink_factory=` to build one in each process. A sink the new one still holds is not closed, and
+can be handed back.
 Adding a destination beside a sink, `configure(sink=MultiSink(file, other))` after
 `configure(sink=file)`, closes nothing, and dropping it again with `configure(sink=file)` closes
 `other` only; `file` is closed once, at `shutdown()`, at exit, or by a later call whose sink no
@@ -351,13 +353,14 @@ reading: `health().closing_sinks` is how many swapped-out sinks are inside `clos
 you ask. Non-zero once is a swap in progress; non-zero every time you look is a destination that
 is not coming back, still holding its resources.
 
-**What happens to that background close when the process exits.** `shutdown()` (which `atexit`
-runs for you) drains the live sink and, unless its timeout expires first, closes it (one that
-never received an event may be left unclosed, and a forked child does not close a sink it
-inherited, as the end of this section says), then gives any still-running swapped-out close
-a short grace — 2 s, per `shutdown()` call, carved from that call's own timeout — to finish. A
-close that was merely slow completes. One that is genuinely stuck is abandoned there, and **its
-own buffered data is lost**: for a sink whose `close()` still pushes a client buffer, like
+**What happens to that background close when the process exits.** The exit is not just one call
+to `shutdown()`. It runs the same drain, which drains the live sink and, unless its timeout
+expires first, closes it (a forked child does not close a sink it inherited, as the end of this
+section says), and then closes, once, each sink you passed to `configure(sink=…)` that never
+received an event; `shutdown()` alone never closes those. It then gives any still-running
+swapped-out close a short grace — 2 s, per call, carved from that call's own timeout — to
+finish. A close that was merely slow completes. One that is genuinely stuck is abandoned there,
+and **its own buffered data is lost**: for a sink whose `close()` still pushes a client buffer, like
 `KafkaSink.close()` flushing the producer, that is whatever the producer still held, messages a
 batch already counted as may-have-landed when its wait for their reports ran out.
 `health().closing_sinks` is the only warning you get, which is why it is worth watching.
@@ -370,22 +373,38 @@ either. The grace is what recovers the slow-close case that the daemon flag alon
 `configure()` is still a startup call. Two threads passing `sink=` (or `sink_factory=`) at once
 are safe: the calls run one after the other, whichever runs second wins both `get_config()` and
 delivery, and the wait for the first comes out of the second's own swap budget. A span finishing
-on another thread mid-swap may still land on either sink. Every sink you pass here that receives
-events is closed, by the `configure()` that replaces it, by `shutdown()` or at exit, however many
-swaps are outstanding and whatever races the call (SPEC-045), with three exceptions described
+on another thread mid-swap may still land on either sink. The library closes every sink you
+pass here once: one that receives events by the `configure()` that replaces it, by `shutdown()`
+or at exit, and one of the library's own that never does only at exit, never by `shutdown()`,
+however many swaps are outstanding and whatever races the call (SPEC-045, SPEC-112). **A sink of
+your own class that never receives an event is not closed at exit: close it yourself.** Neither
+is a sink of the library's that holds one of yours, or holds a sink through a `weakref.proxy`,
+nor a `CallbackSink` whose `on_close` you supplied, nor a library sink over a client, producer or
+connection you passed it, since its close calls into yours. And once the library has closed, in
+this process, a sink whose close is not entirely the library's (any of those), or while one it
+delivers to is alive, the exit closes none of these, since that sink's `close()` may have reached
+one of them where the library cannot see. If you close one of the
+library's sinks yourself and never log to it, the exit skips it where the sink can show it is
+closed (`FileSink`, `SQLiteSink` and the other sinks that release a transport), and otherwise
+closes it again (a `MemorySink`, `StdoutSink`, `NATSSink`, the HTTP and cloud sinks, a wrapper),
+which for a `StdoutSink` over a stream you closed writes one absorbed-failure line. There are three further exceptions, described
 elsewhere: a `shutdown()` or exit drain that runs out of time while the drain thread is still inside
 the sink leaves it open (*When the worker flushes*), and it is closed only if a later `shutdown()`,
 sink change or the exit finds that thread ended; a forked child does not close a sink it inherited
 (*Forking*, under *Sinks*); and a sink held by a wrapper of your own whose `close()` leaves it alone
 is left unclosed where the library first delivers to it after a `configure()` installing that
 wrapper has read what it holds (*Leave the member's close out of your wrapper's `close()`*, under
-*Sinks*). A fourth is described nowhere else: a sink passed here and logged to from an `atexit`
-handler that runs after the library's own exit drain is not closed. A sink can be closed more than
-once: after it takes events again following a close, as when it is logged to after `shutdown()`;
-after it is passed to `configure()` again, whether or not it takes another event; and, in a narrow
-race between `shutdown()` and `configure(sink=…)`, a second time with nothing written between. The
-protocol's idempotent `close()` absorbs each of these. A sink that never receives an event may be
-left unclosed, so if you built one that holds something open, close it yourself. The guarantee is
+*Sinks*). A fourth is described nowhere else: an `atexit` handler of yours that runs after the
+library's own exit handler finds every sink the library closed at exit already closed — one that
+took events, and one you passed here and never logged to — so what it logs there may be refused,
+counted and announced, and the sink is not closed again. A sink can be closed more than once:
+after it takes events again following a close, as when it is logged to after `shutdown()`; and, in
+a narrow race between `shutdown()` and `configure(sink=…)`, a second time with nothing written
+between. The protocol's idempotent `close()` absorbs each of these. A shipped sink that never
+receives an event, such as an unused `FileSink`, is closed at exit; close it yourself where the
+process is frozen rather than exited, which never runs the exit, where it sits beneath a wrapper
+of your own whose `close()` leaves it alone, or where a sink of your own class is in use, as
+above. The guarantee is
 about closes, not about buffers — an event still in flight when a `configure()` lands can arrive at
 a sink whose close has already run, and nothing owes that sink another.
 
@@ -1707,8 +1726,9 @@ lf.flush()      # drain to the sink and keep going; truthy when the drain finish
                 # process lost during the call (its window) is counted in .lost, the sum of the
                 # five fields under FlushResult below; process-wide, so it can over-count, and
                 # a zero covers only the terms the ledger counts
-lf.shutdown()   # drain, close the sink, and stop for good; blocks until drained (30s cap on
-                # the drain — the sink's own close() is not bounded by it, see below)
+lf.shutdown()   # drain, close the sink, and stop the worker if one started; blocks until
+                # drained (30s cap on the drain — the sink's own close() is not bounded by it,
+                # see below)
 ```
 
 Both take a deadline, because both can be called somewhere with one. `flush(timeout=5.0)`
@@ -1748,14 +1768,16 @@ docstring states its own worst case.
 | | `flush()` | `shutdown()` |
 |---|---|---|
 | Drains buffered events | yes | yes |
-| Closes the sink | no | yes, unless its timeout expires first; one that never received an event may be left unclosed, and a forked child does not close a sink it inherited |
-| Worker survives | yes | **no** — it never comes back |
-| Repeatable | yes | idempotent, but only the first call does anything |
+| Closes the sink | no | yes, unless its timeout expires first, and a forked child does not close a sink it inherited; a sink you passed to `configure()` that never received an event is closed by the exit, not by `shutdown()` |
+| Worker survives | yes | **no**, once it has stopped one; after a `shutdown()` that found no worker, a later traced call starts one |
+| Repeatable | yes | yes: a later call closes what was written since, and stops a worker started since |
 | Use it | before returning from a handler, or at a checkpoint | once, as the process exits |
 
-`shutdown()` is also registered via `atexit`, so a normal exit flushes automatically — call it
+The exit runs the same drain through `atexit`, so a normal exit flushes automatically, and then
+closes each sink you passed to `configure()` that never received an event — call `shutdown()`
 explicitly when you need to be certain the tail reached the sink before a fast exit, e.g. at the
-end of a short script. It is idempotent.
+end of a short script. Calling it again is safe: a later call closes only what was written
+since the last one, and stops only a worker started since.
 
 **A call made from inside the library never waits on the call it is inside.** A sink's own code,
 and a signal handler or finalizer that interrupts the library, can call `flush()`, `shutdown()` or
@@ -1772,7 +1794,9 @@ and a signal handler or finalizer that interrupts the library, can call `flush()
   shutdown starts and that outlives the budget goes on in the background, counted in
   `health().closing_sinks`, and the next `shutdown()`, or the exit, waits for it for a short
   grace carved from its own timeout. So a sink that calls `shutdown()` there and then waits for
-  its own backoff to be cut short waits until the change is over. A `configure()` that gave up
+  its own backoff to be cut short waits until the change is over. Under an audit hook that refuses
+  `sys._getframe`, the library cannot tell which call is the change, so such a `shutdown()` runs at
+  once instead. A `configure()` that gave up
   waiting for another sink change and runs alongside it, as its `pending` line says, takes no
   shutdown: one from its stop-signal setter runs there and then, and one from the drain thread
   runs when the other change finishes. If a `KeyboardInterrupt` or `SystemExit` cuts that
@@ -1794,7 +1818,8 @@ shutdown runs. Have the handler raise `SystemExit` instead, as `sys.exit()` does
 call unwinds, running the held shutdown as it goes, and the exit drain runs after it. That holds
 in a process's very first log or traced call too, before the library has set up its exit drain:
 the held shutdown still runs as the call unwinds, and since nothing has been written to the sink
-yet, nothing is owed a close. A held call that fails while the call unwinds is reported on
+yet, nothing is owed a close; a shipped sink you passed to `configure()` and never wrote to is
+still closed at exit. A held call that fails while the call unwinds is reported on
 stderr and never replaces the `SystemExit`.
 
 `flush(timeout=5.0)` returns a **`FlushResult`**, truthy when **the drain that carried your
@@ -1867,7 +1892,8 @@ getting them wrong is silent:
   your handler returns, so the worker's interval-based flush stops mid-interval and whatever is
   still queued is lost when the container is eventually reaped. `atexit` does not save you —
   a frozen environment is killed without running exit handlers, so `flush()` is the *only*
-  guaranteed drain there.
+  guaranteed drain there, and a sink you configured and never logged to is not closed there
+  either.
 - **Put it in a `finally`.** A flush written as the last line of the handler body is precisely
   the line that does not run when the handler raises, and the invocation whose logs are most
   worth having is the one that failed.
@@ -1878,9 +1904,11 @@ getting them wrong is silent:
   batch the sink has not yet accepted, and no counter survives to show it. The worker takes from
   open spans between sends, so a kill that lands while it is sending a batch, or waiting to retry
   one, loses everything logged on open spans since it last took from them.
-- **Never call `shutdown()` per invocation.** It is terminal: the worker does not come back, so
-  the first invocation on a warm container would log and every later one would silently log
-  nothing. That failure reads as "works locally, broken in production".
+- **Never call `shutdown()` per invocation.** Once it has stopped a worker it is terminal: that
+  worker does not come back, so the first invocation on a warm container would log and every later
+  one would silently log nothing. That failure reads as "works locally, broken in production". In
+  a handler that only logs outside spans, `shutdown()` closes the sink on every call, so a sink
+  that refuses after `close()` loses every later event.
 
   It is no longer silent. Logging after `shutdown()` is accepted and undeliverable, and
   `health()` says so: **`retired` is `True` and `submitted_after_shutdown` is non-zero** — that
@@ -1909,8 +1937,8 @@ def handler(event, context):
         return _handler(event, context)
     finally:
         # In `finally`: the failed invocation is the one worth logging. NEVER shutdown() here —
-        # the worker does not come back, and every later invocation on this warm container
-        # would log nothing.
+        # the worker it stops does not come back, and every later invocation on this warm
+        # container would log nothing.
         drained = lf.flush()
         h = lf.health()
         if (not drained or drained.lost or h.failed_batches or h.dropped or h.stopped_reason

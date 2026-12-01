@@ -53,6 +53,7 @@ CHANGE_FUNCTIONS = {
         (_lifecycle, "_merged_or_deferred"),
         (_lifecycle, "_live_taker"),
         (_lifecycle, "run_deferred_stops"),
+        (_lifecycle, "caller_frame"),
     ]
     if hasattr(module, name)
 }
