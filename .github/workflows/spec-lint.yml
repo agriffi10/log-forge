@@ -33,6 +33,9 @@ permissions:
 jobs:
   spec-lint:
     runs-on: ubuntu-latest
+    # Bounds a hang far below GitHub's six-hour default. The slowest successful run of this job
+    # read for SPEC-115 took 23 s (run 46281029403), so 10 minutes is over 26 times that.
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

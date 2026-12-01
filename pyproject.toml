@@ -188,7 +188,8 @@ testpaths = ["tests"]
 pythonpath = ["src"]             # src layout: make `import log_foundry` work without an install
 asyncio_mode = "auto"            # async test functions run without an explicit marker
 # `-n 12 --dist worksteal` lives HERE rather than in the CI workflow, so the gate a developer runs
-# before pushing is the same command CI runs, at the same speed: ~133 s -> ~35 s locally
+# before pushing is the command CI runs, which adds only coverage flags to it (`ci.yml` gives the
+# exact reproduction and why coverage is not here), at the same parallelism: ~133 s -> ~35 s locally
 # (`76db0f17`), and the pre-push gate is where that difference is actually paid for by a human
 # waiting. It also removes a divergence — with the flags only in CI, an order-dependent failure
 # could appear there and be unreproducible with a bare `poetry run pytest`.
@@ -264,6 +265,18 @@ markers = ["ledger_exempt(reason): this test cannot balance the event ledger, an
 # CPython's "use of fork() may lead to deadlocks" DeprecationWarning; nothing here asserts on it.
 faulthandler_timeout = 600
 faulthandler_exit_on_timeout = true
+
+# Read only when `--cov` is passed, which CI's test step does and `addopts` above does not (the
+# step's comment in `.github/workflows/ci.yml` says why, and gives the command that reproduces it).
+# STATEMENTS ONLY, through coverage.py's `sys.monitoring` core, named here rather than through the
+# `COVERAGE_CORE` environment variable so the CI step and a local reproduction pick the same core;
+# a `COVERAGE_CORE` that is set still overrides this key. There is no `branch` key, and adding one
+# is not free: on 3.12 and 3.13 the `sys.monitoring` core cannot measure branches, so coverage
+# falls back to its C tracer, which cost about 1.7 times the suite's CPU (SPEC-115 FR-001). No
+# `fail_under` either: the total is measured, not gated.
+[tool.coverage.run]
+source = ["log_foundry"]
+core = "sysmon"
 
 [tool.ruff]
 src = ["src", "tests"]

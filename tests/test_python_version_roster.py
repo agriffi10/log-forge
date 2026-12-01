@@ -168,10 +168,11 @@ _JOB_NAME_TEMPLATE = re.compile(
 )
 
 # The job in `release.yml` that calls this workflow -- the PREFIX half of that check name. Comment
-# lines between the job key and its `uses:` are skipped; `release.yml` has one today.
+# lines between the job key and its `uses:` are skipped; `release.yml` has one today. Only the
+# self-repository form `$/` matches: the workspace-relative `./` is what zizmor flags (SPEC-115).
 _CI_CALLER_JOB = re.compile(
     r"^[ \t]{2}(?P<job>[A-Za-z0-9_-]+):[ \t]*\n(?:[ \t]*#[^\n]*\n)*[ \t]+uses:[ \t]*"
-    r"\./\.github/workflows/ci\.yml",
+    r"\$/\.github/workflows/ci\.yml",
     re.MULTILINE,
 )
 
@@ -829,7 +830,7 @@ def check_name_prefix(sources: Sources, matrix: list[str]) -> list[str]:
     if not callers:
         return [
             (
-                "release.yml has no job that `uses: ./.github/workflows/ci.yml`. That call is what "
+                "release.yml has no job that `uses: $/.github/workflows/ci.yml`. That call is what "
                 "runs the gate on `main` and what gives the check runs their `<job> / ` prefix; "
                 "re-anchor `_CI_CALLER_JOB` rather than dropping this."
             )
@@ -1047,7 +1048,7 @@ _FIXTURE = Sources(
             "jobs:\n"
             "  # Gate: reuse the existing CI so a publish can never run on a red build.\n"
             "  test:\n"
-            "    uses: ./.github/workflows/ci.yml\n"
+            "    uses: $/.github/workflows/ci.yml\n"
             "\n"
             "  build:\n"
             "    steps:\n"
@@ -1176,8 +1177,19 @@ _MUTANTS: tuple[tuple[str, str | None, Sources, str], ...] = (
     (
         "release.yml stops calling ci.yml at all",
         "name_prefix",
-        _mutate(workflows=("    uses: ./.github/workflows/ci.yml\n", "")),
-        "no job that `uses: ./.github/workflows/ci.yml`",
+        _mutate(workflows=("    uses: $/.github/workflows/ci.yml\n", "")),
+        "no job that `uses: $/.github/workflows/ci.yml`",
+    ),
+    (
+        "release.yml calls ci.yml in the workspace-relative form zizmor flags",
+        "name_prefix",
+        _mutate(
+            workflows=(
+                "    uses: $/.github/workflows/ci.yml\n",
+                "    uses: ./.github/workflows/ci.yml\n",
+            )
+        ),
+        "no job that `uses: $/.github/workflows/ci.yml`",
     ),
     (
         "classifiers absent, leaving poetry-core to derive them",

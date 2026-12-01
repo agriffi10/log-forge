@@ -1,7 +1,7 @@
 name: CI
 
 # Deliberately NOT `push: branches: [main]`. `release.yml` runs on that same push and its first
-# job is `uses: ./.github/workflows/ci.yml` — this identical gate, on the identical tree — so a
+# job is `uses: $/.github/workflows/ci.yml` — this identical gate, on the identical tree — so a
 # push trigger here ran the whole matrix a second time for no extra answer: `e565e221`'s message
 # counts 21 merges over its measurement window, each firing a redundant 2-job matrix.
 #
@@ -75,14 +75,18 @@ jobs:
     # only bound on a hang that guard cannot see: one outside every test, such as in collection
     # or in an exit-time drain after the last test, or a forked child that outlives its test
     # (pyproject.toml says why that one never reports). Without it such a hang held a runner for
-    # GitHub's six-hour default. The slowest of the 30 green runs of this job before the guard
-    # took 227 s (run 43739925007, py3.12), so 20 minutes is over five times that. It must also
+    # GitHub's six-hour default. Derived by SPEC-115's rule, since the step now measures coverage:
+    # the slowest successful leg of this job in the last 60 `Release` runs on `main` took 452 s
+    # (run 46435506785, py3.13), the CI step's command ran 1.20 times as long as a plain `pytest`
+    # in a local pair at comparable load, and three times 452 s x 1.20 is about 1,627 s, rounded
+    # up to a whole five minutes: 30. A leg that takes more than a third of this is the signal to
+    # re-derive it by the same rule. It must also
     # stay well above the 600 s per-test limit plus setup and the rest of the suite, so that a
     # single hung test's thread dump and its "worker crashed" failure reach the log before the job
     # is killed. When many tests hang, later waves of dumps can be cut off along with the end of
     # the run summary, but the first wave's dumps are already in the log. Raising one of the two
     # numbers means checking the other.
-    timeout-minutes: 20
+    timeout-minutes: 30
     strategy:
       fail-fast: false   # report both legs; one version failing shouldn't hide the other's result
       matrix:
@@ -129,7 +133,7 @@ jobs:
       # test step is longer (206 s in run 43739925007) and the install a smaller share of the job
       # still, which only strengthens the conclusion.
       - name: Install Poetry
-        uses: ./.github/actions/install-poetry
+        uses: $/.github/actions/install-poetry
 
       - name: Install dependencies
         run: poetry install --with dev
@@ -140,14 +144,37 @@ jobs:
       - name: Type check (mypy)
         run: poetry run mypy
 
-      # Deliberately a BARE `pytest`. The parallel flags (`-n 12 --dist worksteal`) live in
-      # `[tool.pytest.ini_options] addopts` in pyproject.toml, so this is the identical command a
-      # developer runs as the pre-push gate — no drift between what CI proves and what a human can
-      # reproduce, and the reasoning and measurements for the worker count live beside the setting
-      # rather than here. Measured on this runner: the step fell from 141 s (`e565e221`) to ~49 s
-      # (run 33558952018) at the first setting. The suite has grown a great deal since, so do not
-      # expect that figure: run 43739925007 took 206 s for this step.
+      # The pre-push gate's pytest with coverage flags added and nothing else changed: the parallel
+      # flags (`-n 12 --dist worksteal`) still come from `addopts` in pyproject.toml, where the
+      # reasoning and measurements for the worker count live. To reproduce this step exactly, run
+      # the same string locally, unchanged:
       #
-      # To debug serially, `-n 0` overrides it.
+      #   poetry run pytest --cov --cov-report=term --cov-report="markdown-append:${GITHUB_STEP_SUMMARY:-/dev/null}"
+      #
+      # The total is written twice: by the terminal report in this log, and to the job's step
+      # summary. `GITHUB_STEP_SUMMARY` is read by the shell, never through an expression, and is
+      # unset on a developer's machine, where pytest-cov 7.1 would open an empty path and exit 3
+      # with `IsADirectoryError` after every test passed; `/dev/null` is the fallback.
+      #
+      # STATEMENTS ONLY, through coverage.py's `sys.monitoring` core, which `[tool.coverage.run]`
+      # in pyproject.toml names. Branches are not measured: on 3.12 and 3.13 that core cannot
+      # measure them, so coverage falls back to its C tracer, which cost about 1.7 times the
+      # suite's CPU, on both legs of every pull request and the release gate. They become a
+      # candidate once the matrix's floor reaches 3.14. There is no floor on the total either:
+      # it is measured, not gated.
+      #
+      # THE TOTAL IS A LOWER BOUND. Code reached only in a forked child or a subprocess is counted
+      # as unrun, because coverage's `[run] patch` for `fork`, `_exit` and `subprocess` is not set:
+      # its `_exit` patch would have every forked child write coverage's SQLite data file before it
+      # leaves, which is Python I/O and a SQLite connection in a child of a multi-threaded process,
+      # the hazard pyproject.toml's hang-guard comment describes.
+      #
+      # Not in `addopts`, for two reasons. The pre-push gate stays as fast as it was, since a
+      # measurement nobody gates on need not run on every local push. And on a developer's macOS
+      # machine a coverage run leaves SQLite connections unclosed (44 `ResourceWarning: unclosed
+      # database` lines where the plain run printed none, at `b52cd38e`), and an unclosed SQLite
+      # connection finalised in a forked child is the macOS crash `01fd73cd` records.
+      #
+      # To debug serially, `-n 0` overrides the parallelism.
       - name: Test (pytest)
-        run: poetry run pytest
+        run: poetry run pytest --cov --cov-report=term --cov-report="markdown-append:${GITHUB_STEP_SUMMARY:-/dev/null}"

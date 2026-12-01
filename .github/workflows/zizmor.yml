@@ -81,6 +81,9 @@ jobs:
   zizmor:
     name: audit
     runs-on: ubuntu-latest
+    # Bounds a hang far below GitHub's six-hour default. The slowest successful run of this job
+    # read for SPEC-115 took 157 s (run 41521787437), so 10 minutes is about four times that.
+    timeout-minutes: 10
     permissions:
       security-events: write   # upload the SARIF results to code scanning
       contents: read
@@ -93,14 +96,15 @@ jobs:
       # versions (v0.5.7, v0.6.0, v0.6.1). A `@v0` reference does not exist and must not be
       # invented. Dependabot's github-actions ecosystem moves this pin like any other.
       #
-      # DECLINED, recorded rather than silently skipped: the 2026-09-02 pre-1.0 audit (D10)
-      # reports zizmor flagging `self-repository` on `release.yml:14`, the
-      # `uses: ./.github/workflows/ci.yml` reference. This gate reports it nowhere — the SARIF
-      # from the run on `main` at 451edf9 carries `"results": []` and code scanning holds zero
-      # zizmor alerts — because the rule shipped in zizmor 1.30.0 and the action's `latest`
-      # resolves to 1.29.0. Rewriting the PUBLISH workflow's own gate reference to the `$/`
-      # form, on a path no pull request can exercise, to close a finding nothing here reports,
-      # is the wrong trade. When `latest` moves and the alert appears, it is a one-line fix.
+      # `self-repository`, FIXED rather than dismissed. This comment once declined the finding,
+      # because the action's `latest` zizmor (1.29.0) did not ship the rule. It did from 1.30.0,
+      # and code scanning opened one alert per workspace-relative reference to this repository's
+      # own files from 2026-09-08 on, five in all, while this comment still said it held none.
+      # SPEC-115 rewrote all five (the shared Poetry install in four workflows, and `release.yml`'s
+      # call of `ci.yml`) to the `$/` form, which reads the file from the repository at the
+      # running commit rather than from whatever sits at that path in the workspace.
+      # `tests/test_workflow_hygiene.py` refuses a new workspace-relative reference in a workflow
+      # or a composite action, so the finding cannot regrow.
       #
       # `advanced-security` defaults to true, which emits SARIF to code scanning and exits
       # zero rather than failing the job. That is deliberate, and it matches how CodeQL

@@ -26,6 +26,7 @@ from log_foundry.sinks.sentry import SentrySink
 from log_foundry.sinks.verdict import Outcome, Verdict, read_deliver
 from log_foundry.worker import Worker
 from test_public_surface import _http_sink_subclasses
+from test_settlement_shape_roster import counts_unadjudicated, functions
 from test_sinks_http import FakeOpener, FakeResponse
 
 A, R, J, D, U = (
@@ -814,50 +815,56 @@ def test_the_engine_reads_httpsinks_own_max_retries_and_stop_signal() -> None:
 # --- FR-003: the three readers return per-event outcomes ---------------------------------------
 
 
-def _unadjudicated_writers(sources: dict[str, str]) -> list[str]:
-    """Every place in the family's modules that counts or stores ``dropped_unadjudicated``.
+def _stores_or_hands_over(node: ast.AST) -> bool:
+    """Whether ``node`` stores ``dropped_unadjudicated`` or calls ``lose_unadjudicated``.
 
     A call of ``lose_unadjudicated``, the one function that makes the count (SPEC-106 FR-002),
     is read as a count too, bare or as ``_rounds.lose_unadjudicated``.
 
     Args:
+      node: Any node inside a function.
+
+    Returns:
+      True for a store of the counter or a call of the helper.
+
+    Raises:
+      None.
+    """
+    stores = (
+        isinstance(node, ast.Attribute)
+        and node.attr == "dropped_unadjudicated"
+        and isinstance(node.ctx, ast.Store)
+    )
+    hands_over = isinstance(node, ast.Call) and (
+        (isinstance(node.func, ast.Name) and node.func.id == "lose_unadjudicated")
+        or (isinstance(node.func, ast.Attribute) and node.func.attr == "lose_unadjudicated")
+    )
+    return stores or hands_over
+
+
+def _unadjudicated_writers(sources: dict[str, str]) -> list[str]:
+    """Every place in the family's modules that counts or stores ``dropped_unadjudicated``.
+
+    A ``count`` call names the counter by position or by keyword, and both spellings are read,
+    through ``counts_unadjudicated``. The walk is ``functions``: every function at module level or
+    directly in a class body, at any class depth, ``async def`` included, each walked whole, so a
+    nested ``def`` or ``lambda`` is read as part of the function that encloses it. Both come from
+    ``tests/test_settlement_shape_roster.py`` rather than being restated here (SPEC-115 FR-006).
+
+    Args:
       sources: Module text by stem.
 
     Returns:
-      ``module.Class.method`` per writer, ``HTTPSink.__init__``'s zero included.
+      ``module.function`` or ``module.Class.method`` per writer, ``HTTPSink.__init__``'s zero
+      included.
+
+    Raises:
+      SyntaxError: If a source does not parse.
     """
     found: list[str] = []
-    for stem, source in sources.items():
-        for cls in ast.walk(ast.parse(source)):
-            if not isinstance(cls, ast.ClassDef):
-                continue
-            for fn in cls.body:
-                if not isinstance(fn, ast.FunctionDef):
-                    continue
-                for node in ast.walk(fn):
-                    counts = (
-                        isinstance(node, ast.Call)
-                        and isinstance(node.func, ast.Attribute)
-                        and node.func.attr == "count"
-                        and any(
-                            isinstance(arg, ast.Constant) and arg.value == "dropped_unadjudicated"
-                            for arg in node.args
-                        )
-                    )
-                    stores = (
-                        isinstance(node, ast.Attribute)
-                        and node.attr == "dropped_unadjudicated"
-                        and isinstance(node.ctx, ast.Store)
-                    )
-                    hands_over = isinstance(node, ast.Call) and (
-                        (isinstance(node.func, ast.Name) and node.func.id == "lose_unadjudicated")
-                        or (
-                            isinstance(node.func, ast.Attribute)
-                            and node.func.attr == "lose_unadjudicated"
-                        )
-                    )
-                    if counts or stores or hands_over:
-                        found.append(f"{stem}.{cls.name}.{fn.name}")
+    for name, fn in functions(sources):
+        if counts_unadjudicated(fn) or any(_stores_or_hands_over(node) for node in ast.walk(fn)):
+            found.append(name)
     return sorted(set(found))
 
 
@@ -877,8 +884,9 @@ def test_only_unadjudicated_counts_dropped_unadjudicated() -> None:
         "        self.dropped_unadjudicated += 1\n",
         "        lose_unadjudicated(self, 1, lambda: None)\n",
         "        _rounds.lose_unadjudicated(self, 1, lambda: None)\n",
+        '        run_context().count(self, name="dropped_unadjudicated", n=1, when=When.ALWAYS)\n',
     ],
-    ids=["count", "store", "helper", "helper-attribute"],
+    ids=["count", "store", "helper", "helper-attribute", "count-keyword"],
 )
 def test_the_unadjudicated_roster_names_a_planted_writer(planted: str) -> None:
     sources = _family_modules()
@@ -886,6 +894,37 @@ def test_the_unadjudicated_roster_names_a_planted_writer(planted: str) -> None:
     assert sources["honeycomb"].count(anchor) == 1
     sources["honeycomb"] = sources["honeycomb"].replace(anchor, planted + anchor)
     assert "honeycomb.HoneycombSink._outcomes" in _unadjudicated_writers(sources)
+
+
+@pytest.mark.parametrize(
+    ("anchor", "planted", "named"),
+    [
+        (
+            "    def _outcomes(self, payload: bytes, items: list[_Item]) -> tuple[Outcome, ...]:\n",
+            "    async def _planted_lose(self) -> None:\n        self.dropped_unadjudicated += 1\n\n",
+            "honeycomb.HoneycombSink._planted_lose",
+        ),
+        (
+            "\ndef _detail(sent: int, readable: int = 0) -> str:\n",
+            "\ndef _planted_lose(sink: Any) -> None:\n    sink.dropped_unadjudicated += 1\n\n",
+            "honeycomb._planted_lose",
+        ),
+    ],
+    ids=["async-method", "module-function"],
+)
+def test_the_unadjudicated_roster_walks_every_function_async_and_module_level(
+    anchor: str, planted: str, named: str
+) -> None:
+    """An ``async def`` method and a module-level function that store the counter are named.
+
+    Both sit outside the walk the roster had before SPEC-115, which took only the plain ``def``
+    directly in a class body, so each case is a sibling of the keyword spelling: the same
+    "every place in the family's modules" promise, missed by the shape of the walk.
+    """
+    sources = _family_modules()
+    assert sources["honeycomb"].count(anchor) == 1
+    sources["honeycomb"] = sources["honeycomb"].replace(anchor, planted + anchor)
+    assert named in _unadjudicated_writers(sources)
 
 
 def _build(name: str, opener: Any, **kwargs: Any) -> HTTPSink:

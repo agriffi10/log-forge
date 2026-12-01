@@ -2129,25 +2129,7 @@ an item leaves this list when a spec closes it, not because the arc names it.
 - ~~**The model test's lost-line oracle does not read the two lines the exit drain has written since SPEC-090, so a run whose exit drain abandons more than one batch fails a gating assertion**~~ → **closed by #393**; struck and moved under *Resolved*.
 - ~~**No single fault script exists that every sink must pass**~~ → **closed by SPEC-092**; struck and
   moved under *Resolved*.
-- **CI cannot see a hang, a platform difference or an untested line** (2026-11-14 audit, finding 23;
-  no invariant). At `a0f44b5f` the behavioural job runs on `ubuntu-latest` only
-  (`.github/workflows/ci.yml:73`), on Python 3.12 and 3.13 (`:95`), with no `timeout-minutes`, no
-  `faulthandler_timeout` or `pytest-timeout`, no repeated or soak run of the model test, no
-  `ResourceWarning` raised as an error and no coverage measured although `pytest-cov` is installed;
-  and the `main` ruleset requires no status check (`ci.yml:15-17`). **Decided by Andrew on
-  2026-11-14:** a hang timeout with a stack dump and a nightly soak of the model test are taken. A
-  macOS leg is declined, which is settled and recorded as *CI runs on Linux only: a macOS leg was
-  offered and declined* (`docs/decisions/working-rules/`), so the two macOS-only defects in the
-  record (`2ff9de9e`, `01fd73cd`) remain something only a developer's machine shows and that part of
-  this item is not open. **Closed by** those two in the workflows and `pyproject.toml`, for the hang
-  and the soak: the soak half by SPEC-099 (`.github/workflows/model-soak.yml`, every night on
-  `main`) and the hang half by PR #370; the rest of this item stays open until it is decided or
-  built. Coverage measurement,
-  a job timeout, `ResourceWarning` as an error and a property-based sink-graph generator, whose
-  `hypothesis` dependency is noted in `CLAUDE.md` before it is added, are the orchestrating
-  session's plan for the arc's CI track and not his decision: that coverage is unmeasured was stated
-  to him as an observation. A required status check and free-threaded builds were named by the audit
-  and not decided.
+- ~~**CI cannot see a hang, a platform difference or an untested line**~~ → **closed by SPEC-115**; struck and moved under *Resolved*.
 - ~~**Four delivery docs still carry an "Owed until the PR's CI is green" line that nobody struck**~~ → **closed by SPEC-111**; struck and moved under *Resolved*.
 - **SPEC-092's owed conformance run never ran on the PR's head commit** (SPEC-111's build, FR-005;
   no invariant: it concerns the delivery record). `docs/spec-delivery/SPEC-092-sink-conformance-corpus.md`
@@ -2446,25 +2428,7 @@ an item leaves this list when a spec closes it, not because the arc names it.
   leave its filing in place: removing the line puts the night back to blocking while it is inside
   the queue's window of 30 scheduled runs.
 
-- **zizmor's `self-repository` finding is open on five workflows** (no invariant: it concerns the
-  workflows, not the library; recorded by SPEC-099's session on 2026-11-25, when the alert on its
-  new workflow appeared on PR #423). Code scanning holds open alerts 23 to 26, opened on
-  2026-09-08, and alert 29, opened on 2026-11-25 with `model-soak.yml`, one for each
-  `uses: ./.github/actions/install-poetry` or `uses: ./.github/workflows/ci.yml` reference, at
-  `ci.yml:131`, `integration.yml:87`, `pip-audit.yml:61`, `release.yml:14` and
-  `model-soak.yml:75`. The comment above *Audit the workflows* in `.github/workflows/zizmor.yml`
-  declined the finding while the action's `latest` zizmor (1.29.0) did not ship the rule, and
-  called it a one-line fix once the alert appeared; the alerts have been open since 2026-09-08,
-  so that comment's claim that code scanning holds zero zizmor alerts has been false since then.
-  Code scanning rates the finding severity `note`, and the job does not fail on it, because
-  `advanced-security` reports to code scanning and exits zero. **Closed by** a pull request that
-  rewrites each of the five references to the form zizmor accepts (`uses: $/...` in zizmor
-  1.32.0), or dismisses the alerts in code scanning with a written reason, and in either case
-  rewrites that comment in `zizmor.yml` to say which was done. The rewrite turns two
-  default-suite tests red until they accept the new form: `check_pins` in
-  `tests/test_model_soak_workflow.py`, which allows only `./` or a SHA-pinned remote, and
-  `_CI_CALLER_JOB` in `tests/test_python_version_roster.py`, whose pattern requires
-  `./.github/workflows/ci.yml`.
+- ~~**zizmor's `self-repository` finding is open on five workflows**~~ → **closed by SPEC-115**; struck and moved under *Resolved*.
 
 - **No run here has shown what GitHub reports for a night its job timeout kills** (no invariant:
   it concerns the PR queue; found by SPEC-099's follow-up review on 2026-11-26). `soak_verdict` in
@@ -2570,19 +2534,9 @@ an item leaves this list when a spec closes it, not because the arc names it.
   a RabbitMQ probe that opens an AMQP connection, the question the client asks, in place of the
   connect, and a correction to that docstring sentence.
 
-- **`MODULE_FLOORS`' docstring says its numbers are what each module ships, and four are below
-  that** (no invariant: it concerns the integration harness; found during SPEC-107, 2026-11-27;
-  present on `71fb3b9c`). `tests/integration/conftest.py:375` at `71fb3b9c` reads "The numbers are
-  what each module ships today, not a target." Counting `def test_` lines as SPEC-107's merge left the modules, which is
-  a lower bound on what the runner collects from a module: `test_rabbitmq` is floored at 1 and
-  defines four test functions (three before SPEC-107), `test_postgres` at 4 and defines nine,
-  `test_kafka` at 2 and defines four, and `test_mongo` at 1 and defines three. The runner's own
-  count was not taken, since the checkout this was read in lacks the extras those modules import.
-  A floor below what a module ships lets that module lose tests, or have them stop being
-  collected, without the floor firing. **Closed by** raising each floor to what a full run of its
-  module passes, read from the runner, or rewording the sentence to say a floor may sit below it.
+- ~~**`MODULE_FLOORS`' docstring says its numbers are what each module ships, and four are below that**~~ → **closed by SPEC-115**; struck and moved under *Resolved*.
 
-- **Four tests each failed once under a loaded parallel run and were not reproduced, two of them `NATSSink`'s**
+- **Five tests failed under a loaded parallel run and were not reproduced, two of them `NATSSink`'s**
   (no invariant is claimed, since no failure was examined; reported to SPEC-107's
   orchestrating session on 2026-11-27, the first by SPEC-107's plan reviewer and the second by
   the session that landed SPEC-106's Draft, and measured by neither SPEC-107's session nor the
@@ -2606,8 +2560,20 @@ an item leaves this list when a spec closes it, not because the arc names it.
   test worker that ran the OTel mapping tests…*, now under *Resolved*, gave a mechanism for the
   `test_reentrant_flush` sighting and records the margin its closure leaves. The
   `test_the_fast_return…` test behind the `test_lock_reentry` sighting was fixed on 2026-11-27
-  (*Two timing tests fail…*, above). So two of the four are answered, and the two `NATSSink`
-  sightings are what this item is still open for.
+  (*Two timing tests fail…*, above). So two of the first four are answered.
+  **Two more sightings, from SPEC-115's runs of the CI step's coverage command** (`poetry run
+  pytest` with coverage flags, statements through the `sys.monitoring` core). The `NATSSink`
+  stall test above failed again, with its ledger reading 198 of 200 delivered (`sink_lost=2`),
+  once in the build's first coverage run at load averages about 102, 66 and 52, at `e2c5f731`;
+  it passed in the plain run before it and in two more pairs of plain and coverage runs. And
+  `tests/test_socket_ack_check.py::test_both_sinks_wait_at_the_end_check_by_default_and_when_told[true-logstash]`
+  failed with `assert 3 == 4` on `unacked.calls`, once in SPEC-115's first diff review's run of
+  the same command at load averages between 45 and 57; it passed in the plain run after it and in
+  32 of 32 runs alone under coverage. That review noted that `_end_state` in
+  `src/log_foundry/sinks/_socket.py` polls `_unacked` until a deadline of `_RESET_WAIT` (0.25 s),
+  so the number of calls a run makes depends on how fast each poll returns; this records the
+  sighting and claims no cause. So the two `NATSSink` tests and the socket ack test are what this
+  item is still open for.
 
 - **A sink that never receives an event is closed in some orders of calls and left unclosed in
   others** (invariant 5, whose promise is for a sink the library wrote to; found in the first
@@ -2707,20 +2673,7 @@ an item leaves this list when a spec closes it, not because the arc names it.
   described it. **Closed by** a decision on whether anything is owed to a sink written
   after the library's exit drain, and then the code or that paragraph saying so.
 
-- **`tests/test_http_rounds.py`'s `_unadjudicated_writers` recognises a count of
-  `dropped_unadjudicated` only when the counter's name is a positional argument** (no
-  invariant: a structural roster over where code sits; no spec; found while SPEC-106 was
-  completed). Its docstring says it names every place in the HTTP family's modules that counts
-  or stores `dropped_unadjudicated`, but its `count` predicate reads `node.args` alone, so a
-  call spelt `count(self, name="dropped_unadjudicated", ...)` is not named: planting
-  `run_context().count(self, name="dropped_unadjudicated", n=1)` in
-  `HoneycombSink._outcomes` at `0af1a70a`, SPEC-106's last code commit, leaves that function out of
-  the derived list, where the positional spelling planted at the same place is named. The
-  keyword spelling is covered today by `tests/test_settlement_shape_roster.py`, whose
-  `counts_unadjudicated` reads positional arguments and keywords over every module under
-  `sinks/` and refuses a count outside `lose_unadjudicated`. **Closed by** the older predicate
-  reading the keyword spelling too, with a planted case for it in
-  `test_the_unadjudicated_roster_names_a_planted_writer`.
+- ~~**`tests/test_http_rounds.py`'s `_unadjudicated_writers` recognises a count of `dropped_unadjudicated` only when the counter's name is a positional argument**~~ → **closed by SPEC-115**; struck and moved under *Resolved*.
 
 - **`tests/test_numeric_door_roster.py` puts a source line number in its parametrised test
   ids** (no invariant: test naming, with no behaviour behind it; no spec; found while SPEC-106
@@ -2764,6 +2717,53 @@ an item leaves this list when a spec closes it, not because the arc names it.
   rollback line per outage, as `_reconnect_if_broken` already writes one reconnect line per
   outage (`_reconnect_announced`), with a test that counts the lines for a batch on a killed
   borrowed connection.
+
+- **The comment above `_CI_CALLER_JOB` says `release.yml` has a comment between the job key and
+  its `uses:`, and it does not** (no invariant: a comment in a test; found by SPEC-115's build,
+  2026-11-30; filed unfixed under that spec's scope fence). In `tests/test_python_version_roster.py`
+  the comment above `_CI_CALLER_JOB` says comment lines between the job key and its `uses:` are
+  skipped, and that "`release.yml` has one today". It has none: `release.yml`'s one comment there,
+  `# Gate: reuse the existing CI so a publish can never run on a red build.`, sits above the `test:`
+  key, not between it and `uses:`, at `b52cd38e` and at `04e1555a`, and the corpus's `release.yml`
+  text in the same file places it the same way. So the sentence is false, and the pattern's branch
+  that skips such comment lines, `(?:[ \t]*#[^\n]*\n)*`, is not exercised by the live file, nor by
+  any corpus text in that file. **Closed by** correcting the sentence, and by deciding whether that
+  branch needs a corpus case with a comment between the key and its `uses:`.
+
+- **`tests/test_engine_sinks_roster.py`'s `_stores` misses a count spelt with keywords, an
+  `async def` method, an annotated store and a tuple target** (invariant 2, which
+  `docs/invariants.md` names this roster as guarding; found by SPEC-115's second diff review,
+  2026-11-30; filed unfixed under that spec's scope fence). `_stores` names every place in an
+  engine sink, outside the construction and setter functions in `WRITERS`, that stores one of the
+  `COUNTERS` or registers a count against `failed`. It walks only the `ast.FunctionDef` nodes
+  directly in the class body, so an `async def` is not read; it sees a store only through an
+  `Assign` or `AugAssign` whose target is the attribute itself, so an annotated store (`AnnAssign`)
+  and an attribute inside a tuple target are not read; and it reads the counter's name in a
+  `count` call only as `node.args[1]`, so a keyword is not read. It is called per class, so a
+  module-level function that stores a counter on a sink is not read either. Checked at
+  `4e417e53` with a probe class run through `_stores`: of `context.count(self, name="failed",
+  n=1)`, `context.count(self, "failed", 1)`, an `async def` doing `self.dropped_events += 1`,
+  `self.dropped_events: int = 0` and `self.failed, x = 1, 2`, only the positional count was
+  reported. This is the shape SPEC-115 closed for `_unadjudicated_writers`. **Closed by** the
+  predicate reading the counter's name by keyword, `async def` methods, annotated stores, tuple
+  targets and module-level functions, each with a planted case that fails against today's walk,
+  as SPEC-115 FR-006 did.
+
+- **`tests/test_ownership_record.py::test_a_fresh_sink_on_a_dead_entrys_id_is_recorded_and_closed_by_its_owner`
+  survives every library mutant planted against it so far** (invariant 5, which
+  `docs/invariants.md` names this file as guarding: a sink on a reused `id` is closed once by its
+  owner; found by the review of SPEC-115's second fix round, 2026-11-30; the test predates SPEC-115
+  and was not changed by it, beyond the warm-up its fixture gained). That review planted five
+  mutants in `src/log_foundry/_lifecycle.py`: `_entry_for` without its `entry.referent() is not
+  sink` check; the fork heap writer reading the raw `_state._owned.get(id(inherited))`;
+  `_settle_close`'s read made raw; `stamp`'s `_entry_for` read made raw; and that one again with
+  `_repin`'s dead-entry prune removed. Each reddened other tests in the file and left this one
+  green. The first was re-run on Python 3.12 under coverage at `4e417e53` and agreed: five tests
+  failed on their assertions, this one passed. The review suspected that the unconditional record
+  write at about `_lifecycle.py:2778-2780` satisfies the test's assertions whatever the mutated
+  reads return; that is a suspicion, not a measurement. This is an observation, not a finding:
+  nothing here says the test guards nothing. **Closed by** a mutant that this test alone kills, or
+  by recording what it guards that the file's other tests do not.
 
 ### Resolved
 
@@ -2929,6 +2929,107 @@ an item leaves this list when a spec closes it, not because the arc names it.
   call of a twelve-event group, both calls now go out in round one, only the final entries are
   counted, and no `held behind` line is written, on `SQSSink` and `SNSSink` alike, with or
   without a decline. Both FIFO decisions are rewritten.
+
+- ~~**CI cannot see a hang, a platform difference or an untested line**~~ (2026-11-14 audit, finding 23;
+  no invariant). At `a0f44b5f` the behavioural job runs on `ubuntu-latest` only
+  (`.github/workflows/ci.yml:73`), on Python 3.12 and 3.13 (`:95`), with no `timeout-minutes`, no
+  `faulthandler_timeout` or `pytest-timeout`, no repeated or soak run of the model test, no
+  `ResourceWarning` raised as an error and no coverage measured although `pytest-cov` is installed;
+  and the `main` ruleset requires no status check (`ci.yml:15-17`). **Decided by Andrew on
+  2026-11-14:** a hang timeout with a stack dump and a nightly soak of the model test are taken. A
+  macOS leg is declined, which is settled and recorded as *CI runs on Linux only: a macOS leg was
+  offered and declined* (`docs/decisions/working-rules/`), so the two macOS-only defects in the
+  record (`2ff9de9e`, `01fd73cd`) remain something only a developer's machine shows and that part of
+  this item is not open. **Closed by** those two in the workflows and `pyproject.toml`, for the hang
+  and the soak: the soak half by SPEC-099 (`.github/workflows/model-soak.yml`, every night on
+  `main`) and the hang half by PR #370; the rest of this item stays open until it is decided or
+  built. Coverage measurement,
+  a job timeout, `ResourceWarning` as an error and a property-based sink-graph generator, whose
+  `hypothesis` dependency is noted in `CLAUDE.md` before it is added, are the orchestrating
+  session's plan for the arc's CI track and not his decision: that coverage is unmeasured was stated
+  to him as an observation. A required status check and free-threaded builds were named by the audit
+  and not decided.
+  → **closed by SPEC-115** (2026-11-30), on Andrew's ruling Q11 of that day. FR-001 measures
+  statement coverage of `log_foundry` on both legs of `ci.yml`'s `test` job, and so on the release
+  gate, through coverage.py's `sys.monitoring` core, and reports the total in the job log and the
+  step summary with no floor; the `test` job's timeout went from 20 to 30 minutes for the coverage
+  run. FR-002 gives every workflow job that can carry one a job-level `timeout-minutes`, held by
+  `tests/test_workflow_hygiene.py`. A required status check and free-threaded builds were declined
+  by Andrew, and `ResourceWarning` as an error and a property-based sink-graph generator were not
+  taken, all recorded in the working-rules decision *CI measures coverage and bounds every job; a
+  required status check and free-threaded builds were declined*, which also records that a
+  coverage floor awaits his ruling.
+  The CI evidence is in a comment on this spec's PR, which its squash commit on `main` names.
+
+- ~~**zizmor's `self-repository` finding is open on five workflows**~~ (no invariant: it concerns the
+  workflows, not the library; recorded by SPEC-099's session on 2026-11-25, when the alert on its
+  new workflow appeared on PR #423). Code scanning holds open alerts 23 to 26, opened on
+  2026-09-08, and alert 29, opened on 2026-11-25 with `model-soak.yml`, one for each
+  `uses: ./.github/actions/install-poetry` or `uses: ./.github/workflows/ci.yml` reference, at
+  `ci.yml:131`, `integration.yml:87`, `pip-audit.yml:61`, `release.yml:14` and
+  `model-soak.yml:75`. The comment above *Audit the workflows* in `.github/workflows/zizmor.yml`
+  declined the finding while the action's `latest` zizmor (1.29.0) did not ship the rule, and
+  called it a one-line fix once the alert appeared; the alerts have been open since 2026-09-08,
+  so that comment's claim that code scanning holds zero zizmor alerts has been false since then.
+  Code scanning rates the finding severity `note`, and the job does not fail on it, because
+  `advanced-security` reports to code scanning and exits zero. **Closed by** a pull request that
+  rewrites each of the five references to the form zizmor accepts (`uses: $/...` in zizmor
+  1.32.0), or dismisses the alerts in code scanning with a written reason, and in either case
+  rewrites that comment in `zizmor.yml` to say which was done. The rewrite turns two
+  default-suite tests red until they accept the new form: `check_pins` in
+  `tests/test_model_soak_workflow.py`, which allows only `./` or a SHA-pinned remote, and
+  `_CI_CALLER_JOB` in `tests/test_python_version_roster.py`, whose pattern requires
+  `./.github/workflows/ci.yml`.
+  → **closed by SPEC-115** (2026-11-30), by rewriting the references rather than dismissing the
+  alerts. FR-003 rewrote the five to `uses: $/.github/actions/install-poetry` (four) and
+  `uses: $/.github/workflows/ci.yml` (one), and rewrote the comment in `zizmor.yml` to say so.
+  `check_pins` now accepts `$/` and reports `./` as not pinned, `_CI_CALLER_JOB` matches only the
+  `$/` call, and `tests/test_workflow_hygiene.py` refuses a new `./` reference in a workflow or a
+  composite action. A local zizmor 1.32.0 reports `self-repository` five times at `b52cd38e` and
+  none on the branch.
+  The CI evidence is in a comment on this spec's PR, which its squash commit on `main` names.
+
+- ~~**`MODULE_FLOORS`' docstring says its numbers are what each module ships, and four are below
+  that**~~ (no invariant: it concerns the integration harness; found during SPEC-107, 2026-11-27;
+  present on `71fb3b9c`). `tests/integration/conftest.py:375` at `71fb3b9c` reads "The numbers are
+  what each module ships today, not a target." Counting `def test_` lines as SPEC-107's merge left the modules, which is
+  a lower bound on what the runner collects from a module: `test_rabbitmq` is floored at 1 and
+  defines four test functions (three before SPEC-107), `test_postgres` at 4 and defines nine,
+  `test_kafka` at 2 and defines four, and `test_mongo` at 1 and defines three. The runner's own
+  count was not taken, since the checkout this was read in lacks the extras those modules import.
+  A floor below what a module ships lets that module lose tests, or have them stop being
+  collected, without the floor firing. **Closed by** raising each floor to what a full run of its
+  module passes, read from the runner, or rewording the sentence to say a floor may sit below it.
+  → **closed by SPEC-115** (2026-11-30), by raising the floors. FR-005 set each to its module's
+  passed count in integration run 46373485816 on `main` (`ca654edf`), read from the runner's
+  progress lines: `test_postgres` 9, `test_kafka` 4, `test_mongo` 3 and `test_rabbitmq` 5, the
+  other five unchanged. The docstring now says each number is what its module passed in a full
+  run when the floor was last raised, which a new test does not make false, and two default-suite
+  tests in `tests/test_sink_integration_roster.py` show the check firing one test short of each
+  floor and silent at it.
+  The CI evidence is in a comment on this spec's PR, which its squash commit on `main` names.
+
+- ~~**`tests/test_http_rounds.py`'s `_unadjudicated_writers` recognises a count of
+  `dropped_unadjudicated` only when the counter's name is a positional argument**~~ (no
+  invariant: a structural roster over where code sits; no spec; found while SPEC-106 was
+  completed). Its docstring says it names every place in the HTTP family's modules that counts
+  or stores `dropped_unadjudicated`, but its `count` predicate reads `node.args` alone, so a
+  call spelt `count(self, name="dropped_unadjudicated", ...)` is not named: planting
+  `run_context().count(self, name="dropped_unadjudicated", n=1)` in
+  `HoneycombSink._outcomes` at `0af1a70a`, SPEC-106's last code commit, leaves that function out of
+  the derived list, where the positional spelling planted at the same place is named. The
+  keyword spelling is covered today by `tests/test_settlement_shape_roster.py`, whose
+  `counts_unadjudicated` reads positional arguments and keywords over every module under
+  `sinks/` and refuses a count outside `lose_unadjudicated`. **Closed by** the older predicate
+  reading the keyword spelling too, with a planted case for it in
+  `test_the_unadjudicated_roster_names_a_planted_writer`.
+  → **closed by SPEC-115** (2026-11-30): FR-006 made `_unadjudicated_writers` take its predicate
+  and its walk from `tests/test_settlement_shape_roster.py`, `counts_unadjudicated` and
+  `functions`, so it reads the counter's name by position or keyword and walks every function at
+  module level or in a class body, `async def` included. Three planted cases, the keyword
+  spelling, an `async def` method and a module-level function, each failed against the old walk
+  and pass now.
+  The CI evidence is in a comment on this spec's PR, which its squash commit on `main` names.
 
 - ~~**Five sink modules' docstrings still describe a sink's stop signal as the worker's own event**~~
   (SPEC-098's build; invariant 10's text, not its behaviour). `logstash.py`, `filtering.py`,

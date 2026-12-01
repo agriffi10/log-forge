@@ -53,6 +53,9 @@ jobs:
   analysis:
     name: analyze
     runs-on: ubuntu-latest
+    # Bounds a hang far below GitHub's six-hour default. The slowest successful run of this job
+    # read for SPEC-115 took 64 s (run 41693394755), so 10 minutes is over nine times that.
+    timeout-minutes: 10
     permissions:
       security-events: write   # upload the SARIF results to code scanning
       contents: read

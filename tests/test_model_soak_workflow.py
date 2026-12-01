@@ -219,11 +219,18 @@ def check_credentials(text: str) -> list[str]:
 
 
 def check_pins(text: str) -> list[str]:
-    """(10) Every ``uses:`` is local or pinned to a 40-character SHA with its ``# vX.Y.Z``."""
+    """(10) Every ``uses:`` is self-repository (``$/``) or pinned to a SHA with its ``# vX.Y.Z``.
+
+    A workspace-relative ``./`` reference is not pinned and is reported: it loads whatever sits at
+    that path in the runner's workspace, which zizmor's ``self-repository`` audit flags, while
+    ``$/`` reads the repository at the running commit (SPEC-115 FR-003). A value in double or
+    single quotes is the same reference, since YAML reads ``"$/x"`` as ``$/x``.
+    """
     findings = []
     for line in _lines(text, r"\s+(- )?uses: .*"):
         ref = line.split("uses: ", 1)[1]
-        if ref.startswith("./"):
+        unquoted = re.fullmatch(r"""(["'])(.*)\1""", ref.strip())
+        if (unquoted[2] if unquoted else ref).startswith("$/"):
             continue
         if not re.fullmatch(r"[\w.-]+/[\w.-]+@[0-9a-f]{40} # v\d+\.\d+\.\d+", ref):
             findings.append(f"not pinned with its version: {ref!r}")
@@ -415,6 +422,12 @@ _KEY = "test_soak_the_close_count_under_concurrency or test_the_soak_is_wired or
             "without credentials",
         ),
         ("pins", "@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1", "@v7", "not pinned"),
+        (
+            "pins",
+            "uses: $/.github/actions/install-poetry",
+            "uses: ./.github/actions/install-poetry",
+            "not pinned with its version: './.github/actions/install-poetry'",
+        ),
         ("python", 'python-version: "3.12"', 'python-version: "3.13"', "3.12"),
         ("path-filter", '      - "tests/model_sinks.py"\n', "", "tests/model_sinks.py"),
         ("path-filter", '      - "tests/sink_rigs.py"\n', "", "tests/sink_rigs.py"),
@@ -439,6 +452,7 @@ _KEY = "test_soak_the_close_count_under_concurrency or test_the_soak_is_wired or
         "permissions",
         "credentials",
         "pins",
+        "pins-workspace-relative",
         "python",
         "filter-drops-a-direct-import",
         "filter-drops-a-module-reached-only-indirectly",
@@ -459,6 +473,19 @@ def test_each_workflow_check_can_actually_fail(name: str, old: str, new: str, sa
     findings = CHECKS[name](TEXT.replace(old, new))
     assert findings, f"{name} is silent over the planted edit"
     assert any(says in finding for finding in findings), findings
+
+
+@pytest.mark.parametrize("quote", ['"', "'"], ids=["double", "single"])
+def test_check_pins_reads_a_quoted_self_repository_reference_as_itself(quote: str) -> None:
+    """(10) ``uses: "$/..."`` is the reference ``$/...``, so it is accepted like the bare form.
+
+    The case that fails if the quotes are not stripped: a quoted ``$/`` value does not start with
+    ``$/``, so it would fall through to the pin pattern and be reported as not pinned.
+    """
+    old = "uses: $/.github/actions/install-poetry"
+    assert TEXT.count(old) == 1
+    quoted = f"uses: {quote}$/.github/actions/install-poetry{quote}"
+    assert check_pins(TEXT.replace(old, quoted)) == []
 
 
 def test_the_queue_names_check_reads_the_queues_side_too() -> None:
