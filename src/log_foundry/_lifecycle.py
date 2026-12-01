@@ -15,7 +15,7 @@ import threading
 import weakref
 from itertools import islice
 from time import monotonic
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, Protocol, cast
 
 from log_foundry import _diag, _fork, _sink_arg
 
@@ -1256,9 +1256,13 @@ class Runtime:
     acquisition order. Folding the leaf into ``_lock`` would deadlock :meth:`held`, which is
     asked with ``_lock`` held and takes that leaf by design, and closer
     threads discharge it without ``_lock``. The order is ``_lock`` then ``_config_lock`` then
-    ``_owned_lock``, and ``_lock`` then ``Worker._lock`` and the registry's lock as leaves, with
-    nothing acquiring ``_lock`` beneath any of them. ``config._sink_lock`` sits above them all: a
-    ``configure()`` that changes the sink holds it from the config write to the end of
+    ``_owned_lock``, and ``_lock`` then ``Worker._lock``, the registry's lock and the worker
+    queue's mutex as leaves, with nothing acquiring ``_lock`` beneath any of them. The mutex joined
+    at SPEC-117 FR-001: the claim that wins a worker's stop queues the shutdown sentinel inside
+    ``Worker._lock``, and on the ``shutdown()`` route it claims under ``_lock``, so the mutex is
+    taken under both, ``_lock`` then ``Worker._lock`` then the mutex; every holder of the mutex
+    runs only queue internals inside it, and takes neither. ``config._sink_lock`` sits above them
+    all: a ``configure()`` that changes the sink holds it from the config write to the end of
     :func:`_swap_sink`, and nothing holding any of these takes it.
 
     **The record's lock is re-entrant, the only one of the three that is** (SPEC-081 FR-003).
@@ -4741,8 +4745,10 @@ def _set_every_signal() -> None:
 
 
 def _no_stop_running() -> bool:
-    """Whether no stop is running; asked by :func:`reinstall_signals` inside its locked section.
+    """Whether no stop is running; asked inside the locked sections that clear or record signals.
 
+    ~~asked by :func:`reinstall_signals` inside its locked section~~ — widened by SPEC-117 FR-003:
+    :func:`record_factory_install` and :func:`reinstall_built_signals` ask it inside theirs too.
     A function of its own so a test can park the clear between this check and the clear itself,
     which is what tells "the check is inside the lock" apart from "the check is outside it"
     (SPEC-098 FR-002).
@@ -4807,6 +4813,182 @@ def reinstall_signals(sink: object) -> int:
                 continue
             entry[1].clear()
             _state._signals[id(member)] = (entry[0], entry[1], False)
+            cleared += 1
+    return cleared
+
+
+class _FactoryRecord(Protocol):
+    """The two fields of a ``sinks._factory._FactorySink`` the factory's clear reads and writes.
+
+    A structural type rather than an import of that module, which ``_lifecycle`` stays off the
+    import path of (SPEC-117 FR-003): :func:`_factory_record` narrows to it by the exact class.
+
+    Attributes:
+      _installed_at: The retirement count the installing ``configure()`` recorded, or ``None``.
+      _signals_decided: Whether a hand already made the build's clear decision.
+    """
+
+    _installed_at: int | None
+    _signals_decided: bool
+
+
+def _factory_record(wrapper: object) -> _FactoryRecord | None:
+    """Returns ``wrapper`` as a factory wrapper when it is exactly one, else ``None``.
+
+    The class is read from ``sys.modules``, as :func:`_adopt_factory_after_fork` reads it: it is
+    loaded whenever a factory was configured, and nothing here imports it. The test is the exact
+    type, which runs no hook of the object's class.
+
+    Args:
+      wrapper: What the caller holds as the factory wrapper.
+
+    Returns:
+      ``wrapper``, typed as a :class:`_FactoryRecord`, or ``None`` for any other object or when
+      the factory module is not loaded.
+
+    Raises:
+      None.
+    """
+    module = sys.modules.get(f"{_fork._PACKAGE}.sinks._factory")
+    if module is None or not _fork._is_module(module):
+        return None
+    if type(wrapper) is not _fork._MODULE_DICT(module)["_FactorySink"]:
+        return None
+    return cast("_FactoryRecord", wrapper)
+
+
+def retirement_count() -> int:
+    """Returns how many stops have begun in this process, read without a lock.
+
+    ``configure()`` reads it before its :func:`reinstall_signals` call and hands it to
+    :func:`record_factory_install` (SPEC-117 FR-003). One attribute load of an ``int``, so an
+    unlocked read is a whole count, never a torn one.
+
+    Args:
+      None.
+
+    Returns:
+      :attr:`Runtime.retirements`.
+
+    Raises:
+      None.
+    """
+    return _state.retirements
+
+
+def record_factory_install(wrapper: object, seen: int) -> None:
+    """Records on a factory wrapper the retirement count its ``configure()`` installed it at.
+
+    SPEC-117 FR-003. ``configure()`` calls this right after its :func:`reinstall_signals`, only
+    for a wrapper it built itself, passing ``seen``, the count it read **before** that call. In
+    one :attr:`Runtime._owned_lock` section it reads :attr:`Runtime.retirements` **first**, then
+    :func:`_no_stop_running`, and records the count only when it still equals ``seen`` and no stop
+    is running, else ``None``, which never clears. **The order was the guarantee, and is kept.** A
+    stop adds its token to :attr:`Runtime._stops_running` before it moves the count, in one
+    ``_state._lock`` section, and these reads are not inside that lock: with the count read first,
+    a stop entering between the two reads has added its token before the second, so it is seen
+    running and ``None`` is recorded; read second without ``seen``, the count could be the stop's
+    own beside a token-free first read, and the build after that stop would clear a sink the
+    direct twin keeps set. Since ``seen`` is compared, such a stop also moves the count past
+    ``seen`` and is caught either way, so the order is now one of two guards for that window
+    rather than the only one; swapping the reads is an equivalent mutant. **The comparison with
+    ``seen`` covers the window before this section** (SPEC-117's diff review, frame 2): a whole ``shutdown()`` run between ``configure()``'s clear and this record moves the
+    count past ``seen``, and recording that moved count would let the build clear an event the
+    stop set after the clear, where the direct twin keeps it set. So a stop anywhere from just
+    before the clear to this record yields ``None``: a wrong answer can only keep an event set,
+    never clear one. The record is made at the install rather than in the wrapper's constructor,
+    which runs a few statements earlier, for the same reason (``_FactorySink.__init__``).
+
+    Args:
+      wrapper: The ``_FactorySink`` the ``configure()`` built; any other object is left alone.
+      seen: :func:`retirement_count` as ``configure()`` read it before its clear.
+
+    Returns:
+      None.
+
+    Raises:
+      None.
+    """
+    record = _factory_record(wrapper)
+    if record is None:
+        return
+    with _state._owned_lock:
+        count = _state.retirements
+        record._installed_at = count if count == seen and _no_stop_running() else None
+
+
+def reinstall_built_signals(wrapper: object, built: object) -> int:
+    """Clears in place the set events of the sink a factory built, when nothing stopped since.
+
+    SPEC-117 FR-003, called by the wrapper's hand before its offer. A factory configured after a
+    ``shutdown()`` may return a sink that stop set the event of; :func:`reinstall_signals` ran on
+    the wrapper, whose graph could not reach a sink not yet built, and the offer finds it handed
+    and assigns nothing, so its backoffs collapsed (``architecture.md`` §12). This is the clear
+    that ``configure()`` would have made, made at the build.
+
+    The built sink's graph is read outside every lock (:func:`_reachable_sinks`); a raise there is
+    announced, and the built sink itself is still cleared. Then, in one
+    :attr:`Runtime._owned_lock` section, the decision is made once per wrapper and recorded on it:
+    the events are cleared only when the wrapper's ``_installed_at`` is not ``None``,
+    :attr:`Runtime.retirements` still equals ``_installed_at`` **and** no stop is running. A stop
+    entering between the reads is caught by its token or its moved count; one entering after them
+    sets the events only after this section releases the lock. The count is read before the
+    tokens, as :func:`record_factory_install` reads them, so a test parked in
+    :func:`_no_stop_running` has both reads behind it, which is what tells a decision inside the
+    lock from one made before it. The token check is not redundant with the count: a stop's token
+    is added before its count moves, and ``atexit``'s close-only exit adds a token and moves no
+    count at all. The count condition is the stop signal's
+    decision: a wrapper installed before a ``shutdown()``, or while one ran, that first builds
+    after it was not installed by a configure after the stop, and its event stays set.
+
+    **The clear leaves each entry's handed mark as it is**, unlike :func:`reinstall_signals`, which
+    also marks the entry unhanded so the sink's setter runs again. A handed sink's attribute
+    already holds that same event, so clearing it in place is all a rebuilt sink needs, and the
+    mark a forked child's seed set on a sink whose setter the forking thread was inside is kept,
+    so ``offer_once`` never re-runs that setter in the child (SPEC-083 FR-004; the spec's
+    adjudication). The one divergence from the direct twin: a sink that reset its own attribute
+    after its first hand keeps that attribute through a factory rebuild.
+
+    Args:
+      wrapper: The ``_FactorySink`` handing ``built``; any other object clears nothing.
+      built: The sink the factory built.
+
+    Returns:
+      How many entries' events were cleared; 0 when the events were kept, or when this wrapper's
+      decision was already made.
+
+    Raises:
+      None.
+    """
+    record = _factory_record(wrapper)
+    if record is None or record._signals_decided:
+        return 0
+    graph: list[object] = [built]
+    try:
+        graph.extend(_reachable_sinks(built))
+    except Exception as exc:
+        _diag.absorbed(
+            "reading the graph of the sink a sink_factory built",
+            exc,
+            "only that sink's own stop signal is cleared",
+        )
+    cleared = 0
+    seen: set[int] = set()
+    with _state._owned_lock:
+        if record._signals_decided:
+            return 0
+        record._signals_decided = True
+        installed = record._installed_at
+        if installed is None or _state.retirements != installed or not _no_stop_running():
+            return 0
+        for member in graph:
+            if id(member) in seen:
+                continue
+            seen.add(id(member))
+            entry = _state._signals.get(id(member))
+            if entry is None or _referent(entry[0]) is not member:
+                continue
+            entry[1].clear()
             cleared += 1
     return cleared
 
@@ -5566,6 +5748,14 @@ def _adopt_factory_after_fork() -> None:
     wrapper class is read from ``sys.modules``: it is loaded whenever a factory was configured,
     and a child must not import.
 
+    **The adopted wrapper keeps the parent's install record** (SPEC-117 FR-003): it takes the
+    ``_installed_at`` of the ``_FactorySink`` the inherited config names, ``None`` included, and
+    ``None`` when the config names none, since the ``configure()`` that installed it was the
+    parent's. The child inherits the retirement count with it, so its build clears a sink's set
+    event only when the parent installed the factory after its last stop and the child has not
+    stopped since; for a child forked after its parent's ``shutdown()`` the event otherwise stays
+    set until the child configures the sink again.
+
     Args:
       None.
 
@@ -5583,7 +5773,12 @@ def _adopt_factory_after_fork() -> None:
     module = sys.modules.get(f"{_fork._PACKAGE}.sinks._factory")
     if module is None or not _fork._is_module(module):
         return
-    adopted = _fork._MODULE_DICT(module)["_FactorySink"](factory)
+    cls = _fork._MODULE_DICT(module)["_FactorySink"]
+    adopted = cls(factory)
+    inherited = config._live_config().sink
+    adopted._installed_at = (
+        cast("_FactoryRecord", inherited)._installed_at if type(inherited) is cls else None
+    )
     stamp(adopted, built=True)
     config._rebind(sink=adopted)
     worker = _state.worker_exists()
@@ -7972,7 +8167,8 @@ def _sweep_every_registered_span(worker: Worker) -> bool:
     SPEC-091 FR-003. ``decorator._sweep_registered`` runs with ``Worker._offer``, keeping the
     retirement read, so a ``flush()`` after ``shutdown()`` hands to a retired worker and is counted
     as such, and it blocks for the sweep hold as every caller but the drain does. Every late
-    submission and fault it hands back is counted and announced here, once the hold is released.
+    submission and fault it hands back is counted here, once the hold is released, and a fault or
+    a late submission past the final drain's bound is announced (SPEC-117 FR-002).
 
     **A full queue leaves other threads' events on their spans** (diff review, frame 2). An offer
     that finds the queue full, or its lock busy past the sweep's bound, puts nothing, the take goes
@@ -7999,7 +8195,9 @@ def _sweep_every_registered_span(worker: Worker) -> bool:
           events: One open span's take.
 
         Returns:
-          ``None`` when nothing was put, else the late submissions the put leaves to count.
+          What ``Worker._offer`` returned, as ``decorator._HandIn`` states it: ``None`` when the
+          queue's lock was not free within the sweep's bound and ``QUEUE_FULL`` when the queue had
+          no room, each having put nothing; otherwise 0, ``LATE`` or ``LATE_UNTAKEN``.
 
         Raises:
           None.
@@ -8013,8 +8211,8 @@ def _sweep_every_registered_span(worker: Worker) -> bool:
         return False
     if result is None:
         return False
-    _, late, faults = result
-    worker._settle_late(late)
+    _, late, late_untaken, faults = result
+    worker._settle_late(late, late_untaken)
     for fault in faults:
         _diag.absorbed("handing in an open span's events", fault, "the events taken were lost")
     return not faults

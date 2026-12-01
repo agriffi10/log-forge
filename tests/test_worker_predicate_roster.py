@@ -672,6 +672,26 @@ ROSTER: dict[tuple[str, str, int], tuple[str, str]] = {
             "nothing."
         ),
     ),
+    ("_sweep_open_spans", "offered == worker_mod.LATE_UNTAKEN", 0): (
+        LIVENESS,
+        (
+            "the offer's late code compared with the worker module's constant (SPEC-117 FR-002): "
+            "whether the late put landed past the final drain's bound, so that nothing will take "
+            "it, which is the liveness of the drain's read decided under the queue's mutex. "
+            "Matched only because the module is imported as `worker_mod`; filed rather than "
+            "excluded, as the sweep-hold rows are."
+        ),
+    ),
+    ("_sweep_registered", "offered == worker_mod.LATE_UNTAKEN", 0): (
+        LIVENESS,
+        (
+            "the offer's late code compared with the worker module's constant (SPEC-117 FR-002): "
+            "whether the late put landed past the final drain's bound, so that nothing will take "
+            "it, which is the liveness of the drain's read decided under the queue's mutex. "
+            "Matched only because the module is imported as `worker_mod`; filed rather than "
+            "excluded, as the sweep-hold rows are."
+        ),
+    ),
     ("_sweep_open_spans", "worker._offer(buffered, count_retired=True)", 0): (
         LIVENESS,
         (
@@ -790,6 +810,29 @@ ROSTER: dict[tuple[str, str, int], tuple[str, str]] = {
             "is true and nothing is drained. Tested after rule 3 deliberately - the other order "
             "settles a live worker built after a shutdown() as CLOSED, the mutant SPEC-077 "
             "FR-004's sequential driver kills."
+        ),
+    ),
+    ("record_factory_install", "_state.retirements", 0): (
+        LIVENESS,
+        (
+            "the retirement count a factory wrapper's configure() installed it at (SPEC-117 "
+            "FR-003), read before the stop tokens so a stop entering between the reads is seen "
+            "running. Not a worker question: the count is the liveness of the process's stops, "
+            "the question `Runtime._move` reads it for, asked to decide whether a later build "
+            "may clear a stop signal."
+        ),
+    ),
+    (
+        "reinstall_built_signals",
+        "installed is None or _state.retirements != installed or (not _no_stop_running())",
+        0,
+    ): (
+        LIVENESS,
+        (
+            "the factory build's clear decision (SPEC-117 FR-003): no install recorded, a stop "
+            "running, or a stop begun since the install each keep the built sink's set event. "
+            "The count compared is the liveness of the process's stops, as in `Runtime._move`; "
+            "no worker is consulted."
         ),
     ),
     (

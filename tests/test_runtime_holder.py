@@ -186,6 +186,8 @@ LOCK_SITES_AT_BASE: dict[str, collections.Counter[tuple[str, str]]] = {
             ("_release_after", "_state._lock"): 1,
             ("_put_back_rest", "_state._lock"): 1,
             ("_announce_unsettled", "_state._lock"): 1,
+            ("record_factory_install", "_state._owned_lock"): 1,
+            ("reinstall_built_signals", "_state._owned_lock"): 1,
         }
     ),
     "worker.py": collections.Counter(
@@ -209,6 +211,8 @@ LOCK_SITES_AT_BASE: dict[str, collections.Counter[tuple[str, str]]] = {
             ("Worker._emit", "self._lock"): 3,
             ("Worker._decline_exit_batch", "self._lock"): 1,
             ("Worker._write_exit_tallies", "self._lock"): 1,
+            ("_CountingQueue.put_reading_bound", "self.mutex"): 1,
+            ("_CountingQueue.fix_bound", "self.mutex"): 1,
         }
     ),
 }
@@ -263,7 +267,20 @@ so the section re-enters it and takes nothing new. So the lock order does not mo
 it gets (FR-002). It takes that lock alone, with nothing held: ``_shutdown_worker`` calls it after
 its last take, outside every section, and ``_CloseRegistry.owes`` takes no lock of its own. Both
 lines are written after the section ends. It returns before the lock when no swap was given up
-on, so only a stop whose wait gave up on a swap takes it. So the lock order does not move."""
+on, so only a stop whose wait gave up on a swap takes it. So the lock order does not move.
+
+**Four sites added at SPEC-117 (2026-12-01).** In ``worker.py``,
+``_CountingQueue.put_reading_bound`` is the submit path's put, ``queue.Queue.put(block=False)``'s
+body under the queue's mutex with the read of ``past_bound`` beside it, and
+``_CountingQueue.fix_bound`` sets ``past_bound`` and reads the size under it (FR-002). Each runs
+only queue internals inside the mutex, as ``put_nowait`` and ``qsize`` did at the sites they
+replace, so the mutex stays a leaf. In ``_lifecycle.py``, ``record_factory_install`` and
+``reinstall_built_signals`` each take ``_state._owned_lock`` alone, the last lock in the order, and
+call nothing under it but the reads and the clear ``reinstall_signals`` already makes (FR-003). The
+new nestings, ``Worker._lock`` then the queue's mutex and, on the ``shutdown()`` route,
+``_state._lock`` above both, come from ``Worker.claim_stop``'s sentinel put inside its ``_lock``
+section, a call rather than a ``with`` site (FR-001, ``Runtime``'s docstring). The mutex stays a
+leaf under each, so the lock order does not move."""
 
 
 def _tree(name: str) -> ast.Module:

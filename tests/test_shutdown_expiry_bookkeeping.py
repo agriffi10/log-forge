@@ -1286,7 +1286,6 @@ def test_resume_resets_the_stop_gate_and_replaces_a_set_stop_event() -> None:
     worker = Worker(sink, batch_size=1, flush_interval=0.01)  # type: ignore[arg-type]
     worker.stop(2.0)
     worker._join_owed = True
-    worker._join_taken_over = True
     inherited = worker._stop
     assert worker._stopped and inherited.is_set(), "the premise: a directly stopped worker"
 
@@ -1294,7 +1293,6 @@ def test_resume_resets_the_stop_gate_and_replaces_a_set_stop_event() -> None:
     try:
         assert worker._stopped is False
         assert worker._join_owed is False
-        assert worker._join_taken_over is False
         assert worker._exit_deadline is None
         assert worker._stop is not inherited and worker._stop.is_set() is False
         assert worker._stop is _lifecycle._state._stop, "the owner and the worker share it"
@@ -1339,13 +1337,11 @@ def test_retire_leaves_the_stop_gate_and_event_as_inherited() -> None:
     worker = Worker(_SignalSink(), batch_size=1, flush_interval=0.01)  # type: ignore[arg-type]
     worker.stop(2.0)
     worker._join_owed = True
-    worker._join_taken_over = True
     inherited, deadline = worker._stop, worker._exit_deadline
 
     worker._reinit_after_fork(resume=False)
 
     assert worker._stopped is True
     assert worker._join_owed is True
-    assert worker._join_taken_over is True
     assert worker._stop is inherited and inherited.is_set()
     assert worker._exit_deadline == deadline

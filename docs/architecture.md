@@ -1224,14 +1224,7 @@ itself stays here until a spec resolves it or a change moves it to §13.
   once*); the value still never delivers, so the item stays open. It is a `float` door of SPEC-049's, not an `int` door, so SPEC-066 did not change it.
   **Closed by** an upper bound in `require_timeout` at what the socket accepts, refused rather
   than floored if no value above it delivers — once the bound and its message are settled.
-- **The after-shutdown submission line announces a loss the final drain can still deliver**
-  (SPEC-068; invariant 2). `Worker._count_undeliverable` writes `lost N submission(s)` ("nothing
-  will drain these") for a submission made after the retirement count moved, but one made before
-  ~~`_final_drain`'s last read~~ the bound `_final_drain` fixes when it starts (the entries queued
-  then, since SPEC-090 FR-002) is still taken by that drain and delivered, or announced again by
-  `_emit` if it fails. `Worker.submit`'s docstring already calls the line over-strong.
-  **Closed by** writing that `lost` line only once the final drain has taken the last entry its
-  bound admits, or the drain thread is dead.
+- ~~**The after-shutdown submission line announces a loss the final drain can still deliver**~~ → **closed by SPEC-117**; struck and moved under *Resolved*.
 - ~~**`flush()` called on the drain thread waits on itself**~~ → **closed by SPEC-097**; struck and moved under *Resolved*.
 - **A `flush()` made inside the event ledger's registration lock waits on a drain that waits on
   that lock, when the sink logs through the library** (SPEC-089's execution-frame review;
@@ -1250,21 +1243,7 @@ itself stays here until a spec resolves it or a change moves it to §13.
   taking it without blocking, with what a credit does when the lock is held decided by the spec
   that closes this, or by a cell registered for the drain thread when its drain starts, before it
   can reach a sink.
-- **A shutdown sentinel can still strand behind the final drain on the ordinary path** (SPEC-068
-  diff review; invariant 2). The first caller queues `_SHUTDOWN` and then sets the stop event, but
-  a drain thread that wakes on the stop event first — at the end of an emit, or from a backoff —
-  can run `_final_drain` and make its last read before the put lands, so the sentinel is never
-  consumed and `health().queued` reads 1 for good with `submitted_after_shutdown` at 0. Measured
-  by SPEC-068's second diff review in roughly 1 to 8 of 300 races against the worker as it stood
-  before SPEC-068; it predates that spec, which closed the same shape
-  for the caller that takes over a drain-thread join (that one no longer queues a second sentinel).
-  Since SPEC-090 FR-002 `_final_drain` takes at most the entries the queue held when it began, so
-  the window now closes when the exit drain starts rather than where its one pull loop used to
-  end: it is wider by that loop's duration, sub-millisecond to a few milliseconds, argued from the
-  code and not measured. **Closed by** putting the sentinel before the stop event can wake the
-  drain~~, or by `_final_drain` re-reading the queue after the stop until it has taken a
-  sentinel~~ — struck by SPEC-090, whose FR-002 bounds the exit drain to what was queued when it
-  began, so that a caller logging after `shutdown()` cannot keep it running.
+- ~~**A shutdown sentinel can still strand behind the final drain on the ordinary path**~~ → **closed by SPEC-117**; struck and moved under *Resolved*.
 - **A `shutdown()` called inside an orphan-path sink's `emit` closes that sink from inside its own
   emit** (SPEC-068 diff review; invariant 5). With no span active, `log_foundry.info()` emits on the
   caller's own thread (`api.py`), and `Runtime.held` asks only about the worker's thread, so the
@@ -1574,18 +1553,7 @@ an item leaves this list when a spec closes it, not because the arc names it.
   marking every table entry whose sink is being offered on any thread at the fork, which needs a
   process-wide record of offers in flight, or by the resume not offering a sink at all; for the
   second window, by the resume treating an entry unhanded by a reinstall as handed in the child.
-- **A sink a `sink_factory` returns again, configured after a `shutdown()`, keeps the set event**
-  (SPEC-098's second diff review, MINOR-4; invariant 3; a change from `c67931cd`, measured). A
-  `configure(sink_factory=f)` installs a new `_FactorySink`, and `reinstall_signals` runs on that
-  wrapper before the factory has built anything, so its graph does not reach the sink `f` will
-  return. When `f` returns a sink it built before, one a `shutdown()` set the event of, the
-  wrapper's `_hand` finds that sink already handed and assigns nothing, so it keeps the set event:
-  its backoffs collapse though a `configure()` installed it again. The reviewer's
-  `p_factory_singleton.py factory` reads `set=True waited=[0.0]` on SPEC-098's branch, against
-  `set=False waited=[1.01]` at `c67931cd`; the `direct` and `multi` routes, where the sink itself or a
-  `MultiSink` holding it is configured, read as at `c67931cd`. **Closed by** the factory's build
-  clearing the event of the sink it built when no stop is running, as `reinstall_signals` does for
-  a sink `configure()` names.
+- ~~**A sink a `sink_factory` returns again, configured after a `shutdown()`, keeps the set event**~~ → **closed by SPEC-117**; struck and moved under *Resolved*.
 - **Two comprehensions in `_swap_sink` iterate the live owed record** (SPEC-098's first diff
   review, m-7; invariant 5; read from the code, not reproduced). `_lifecycle.py:5945` (the first
   section's `_Keep` remaining list) and `:6007` (the second `_Keep`'s, on the fenced branch) read
@@ -2600,9 +2568,121 @@ an item leaves this list when a spec closes it, not because the arc names it.
   reads return; that is a suspicion, not a measurement. This is an observation, not a finding:
   nothing here says the test guards nothing. **Closed by** a mutant that this test alone kills, or
   by recording what it guards that the file's other tests do not.
+- **A late put inside the bound, made after an expired join's line, is announced by nothing if
+  the process exits first** (SPEC-117, Out of Scope; invariant 2). FR-002 writes the after-shutdown
+  line only for a put past the final drain's bound. When `shutdown()`'s join expires while the drain
+  is wedged before it fixed that bound, the expiry line's "still queued" clause counts what is
+  queued then; a late put that lands after that line and before the wedged drain fixes its bound is
+  inside the bound, writes no line, and is counted only by the ledger's `stranded` if the process
+  exits before the drain returns. Read from the code, not reproduced. **Closed by** an expiry that
+  fixes the bound itself, or a line written for such a put at exit.
+- **The terminal and expiry lines' queued figures recount a late put the after-shutdown line
+  already announced** (SPEC-117, Out of Scope; invariant 2). The terminal-failure line's
+  "N queued item(s) undelivered" and the expiry line's "N submission(s) still queued" count every
+  entry in the queue. A drain that dies inside `_final_drain`, after fixing its bound, has already
+  set `past_bound` there, so late puts past it wrote their own line and are in the terminal figure
+  too; an expiry's figure likewise counts late puts past an already fixed bound. SPEC-117 FR-002
+  narrows the overlap, which before it covered every late put, and does not remove it. **Closed by**
+  each figure leaving out the entries past the bound, or the late line leaving out what a later
+  figure will count.
+- **A wrapper configured after a `shutdown()` over an unbuilt factory wrapper leaves its rebuilt
+  sink with a set event** (SPEC-117, Out of Scope; invariant 3). A
+  `configure(sink=MultiSink(get_config().sink))` after a `shutdown()` wraps a factory wrapper
+  configured before that stop which has not built yet. The factory wrapper's install record is from
+  before the stop, so its first build keeps the set event, although a configure after the stop
+  installed the graph that holds it. Read from the code, not reproduced. **Closed by** the install
+  record moving with any configure that installs a graph holding the wrapper.
+- **`configure(sink_factory=f)` with the factory already configured clears nothing** (SPEC-117, Out
+  of Scope; invariant 3). `configure()` treats the same factory as no change, so it builds no
+  wrapper, records no install, and a sink that factory built and a `shutdown()` set keeps the set
+  event, where `configure(sink=S)` with the same `S` clears it. Read from the code, not reproduced.
+  **Closed by** a re-configured identical factory counting as an install, or by recording on the
+  wrapper already installed.
+- **A finalizer that logs while its thread holds the worker queue's mutex can deadlock a
+  `shutdown()`** (SPEC-117 FR-001's new nesting; invariant 3; read from the code, not reproduced).
+  The claim that wins a stop now queues the sentinel inside `Worker._lock`, and on the `shutdown()`
+  route under `_state._lock` too, so the queue's mutex is taken under both nestings, `_state._lock`
+  then the mutex and `Worker._lock` then the mutex. Thread B can hold either lock and wait on the
+  queue's mutex while thread A holds that mutex and a finalizer run there by an allocation logs
+  outside a span, reaching `_lifecycle._note_orphan_emit`, which takes `_state._lock` on a sink not
+  yet armed, or a stop that takes `Worker._lock`.
+  `in_section()` holds a lifecycle call made there, not an orphan log. It belongs to the §13
+  interrupt family, which a later spec records; SPEC-117's census covers the code that holds the
+  mutex and does not enumerate what a finalizer or signal handler could run there. **Closed by**
+  an orphan log made inside the queue's section being held as a lifecycle call is, or the claim's
+  put moving outside both locks by some other means of keeping a losing claim from returning before
+  it lands.
 
 ### Resolved
 
+- ~~**A shutdown sentinel can still strand behind the final drain on the ordinary path**~~ (SPEC-068
+  diff review; invariant 2). The first caller queues `_SHUTDOWN` and then sets the stop event, but
+  a drain thread that wakes on the stop event first — at the end of an emit, or from a backoff —
+  can run `_final_drain` and make its last read before the put lands, so the sentinel is never
+  consumed and `health().queued` reads 1 for good with `submitted_after_shutdown` at 0. Measured
+  by SPEC-068's second diff review in roughly 1 to 8 of 300 races against the worker as it stood
+  before SPEC-068; it predates that spec, which closed the same shape
+  for the caller that takes over a drain-thread join (that one no longer queues a second sentinel).
+  Since SPEC-090 FR-002 `_final_drain` takes at most the entries the queue held when it began, so
+  the window now closes when the exit drain starts rather than where its one pull loop used to
+  end: it is wider by that loop's duration, sub-millisecond to a few milliseconds, argued from the
+  code and not measured. **Closed by** putting the sentinel before the stop event can wake the
+  drain~~, or by `_final_drain` re-reading the queue after the stop until it has taken a
+  sentinel~~ — struck by SPEC-090, whose FR-002 bounds the exit drain to what was queued when it
+  began, so that a caller logging after `shutdown()` cannot keep it running.
+  → **closed by SPEC-117 FR-001** (2026-12-01), by the first closer. `Worker.claim_stop` queues
+  `_SHUTDOWN` when it wins the gate fresh, inside its `_lock` section, so no losing claim can return
+  and set a stop event before the put lands (diff review, frame 2), unless the drain has finished,
+  and swallows `queue.Full`; `stop()` no longer queues it, and
+  `_join_taken_over`, whose only reader was that put, is deleted. Every route that sets a stop event
+  a worker holds claims first, and no final drain begins before some claim has won, so the sentinel
+  is inside every final bound. Forced from the end of an emit and from a retry backoff, `shutdown()`
+  now leaves `health().queued` at 0, where `a92095fc` read 1, and so does a direct `stop()` racing
+  a losing `shutdown()`. The claim now takes the queue's mutex under `Worker._lock`, and under
+  `_state._lock` too on the `shutdown()` route; the mutex is a leaf under both (`Runtime`'s lock
+  order), and a finalizer that logs while its thread holds it is recorded under *Open*.
+- ~~**The after-shutdown submission line announces a loss the final drain can still deliver**~~
+  (SPEC-068; invariant 2). `Worker._count_undeliverable` writes `lost N submission(s)` ("nothing
+  will drain these") for a submission made after the retirement count moved, but one made before
+  ~~`_final_drain`'s last read~~ the bound `_final_drain` fixes when it starts (the entries queued
+  then, since SPEC-090 FR-002) is still taken by that drain and delivered, or announced again by
+  `_emit` if it fails. `Worker.submit`'s docstring already calls the line over-strong.
+  **Closed by** writing that `lost` line only once the final drain has taken the last entry its
+  bound admits, or the drain thread is dead.
+  → **closed by SPEC-117 FR-002** (2026-12-01). The worker's queue records, in the critical
+  section where `_final_drain` fixes its bound (`_CountingQueue.fix_bound`), that no later put will
+  be taken, `past_bound`; the terminal-failure line's queued figure and the drain thread's end set it
+  the same way, and so do a forked child's retired branch and a failed start. Each submit and sweep
+  put reads it in its own put's critical section (`put_reading_bound`, `_offer`), and only a late
+  put past it moves `Worker._late_untaken` and writes the line, at once and from the submitting
+  thread, with that running total on the same throttle. So the line is written for exactly the
+  population the closer named, decided at the put rather than delayed to the drain's end, and its
+  wording, kept word for word, is true of every submission it counts. `submitted_after_shutdown`
+  keeps its generous count, every late submission. What it leaves announced elsewhere, and what it
+  leaves announced by nothing, is in the two SPEC-117 items under *Open*.
+- ~~**A sink a `sink_factory` returns again, configured after a `shutdown()`, keeps the set event**~~
+  (SPEC-098's second diff review, MINOR-4; invariant 3; a change from `c67931cd`, measured). A
+  `configure(sink_factory=f)` installs a new `_FactorySink`, and `reinstall_signals` runs on that
+  wrapper before the factory has built anything, so its graph does not reach the sink `f` will
+  return. When `f` returns a sink it built before, one a `shutdown()` set the event of, the
+  wrapper's `_hand` finds that sink already handed and assigns nothing, so it keeps the set event:
+  its backoffs collapse though a `configure()` installed it again. The reviewer's
+  `p_factory_singleton.py factory` reads `set=True waited=[0.0]` on SPEC-098's branch, against
+  `set=False waited=[1.01]` at `c67931cd`; the `direct` and `multi` routes, where the sink itself or a
+  `MultiSink` holding it is configured, read as at `c67931cd`. **Closed by** the factory's build
+  clearing the event of the sink it built when no stop is running, as `reinstall_signals` does for
+  a sink `configure()` names.
+  → **closed by SPEC-117 FR-003** (2026-12-01). `configure()` records on a factory wrapper it
+  builds the retirement count it installed it at, or `None` while a stop runs or when one began
+  since the count `configure()` read before its own clear (`_lifecycle.record_factory_install`,
+  the count read before the stop tokens and compared with that earlier read), and the wrapper's
+  first hand calls `_lifecycle.reinstall_built_signals` before its offer: when the record is not
+  `None`, the count has not moved and no stop is running, it clears in place the events of the
+  built sink and of its graph, and leaves each handed mark as it is (the spec's adjudication beside
+  SPEC-083 FR-004). The decision is made once per wrapper, inside `_owned_lock`. A forked child's
+  adopted wrapper takes the parent's record. The reviewer's `p_factory_singleton.py factory` shape
+  now reads the event clear and a 1 s wait running out. Two neighbouring routes that keep a set
+  event are recorded under *Open*.
 - ~~**A sink the library has released loses every later event when it is handed back, and two
   documents disagree about whether handing it back is allowed**~~ (invariants 2, 5 and 13, each as
   below; no spec yet; found while SPEC-087 was authored, which leaves it Out of Scope). `configure(F)`, an event,
@@ -4573,7 +4653,7 @@ close made while its thread holds the worker queue's mutex does not return eithe
   `dropped=1994` sat inside `submitted_after_shutdown=11994`, and each of the 1,994 was announced on
   both lines. This is not the item *The after-shutdown submission line announces a loss the final
   drain can still deliver*, which is the 11 submissions the final drain delivered in the frame's run
-  of the same probe at 400. **Closed by** counting a retired submission only once its put has
+  of the same probe at 400. (That item is under *Resolved* now, closed by SPEC-117 FR-002.) **Closed by** counting a retired submission only once its put has
   succeeded, or by the event ledger debiting each event to one term.
   → **closed by SPEC-088 FR-002 item 1.** `Worker.submit` reads the retirement count once, after a
   put that succeeded, so an overflowed submission is in `dropped` alone, and every late submission

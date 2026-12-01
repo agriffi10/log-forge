@@ -113,8 +113,23 @@ a module constant, not a ``Worker`` argument, because capacity is not a setting 
 QUEUE_FULL = -1
 """What :meth:`Worker._offer` returns when the queue had no room and nothing was put."""
 
+LATE = 1
+"""What :meth:`Worker._offer` returns for a late put the final drain will still take (SPEC-117).
+
+Late means ``shutdown()`` had begun when the put's retirement read ran, and the caller asked for
+that read; inside the bound means the queue's ``past_bound`` was clear in the put's own critical
+section. The caller counts it in ``submitted_after_shutdown`` and announces nothing.
+"""
+
+LATE_UNTAKEN = 2
+"""What :meth:`Worker._offer` returns for a late put past the final drain's bound (SPEC-117).
+
+Nothing will take it, so the caller counts it in ``submitted_after_shutdown`` and in
+``_late_untaken``, and announces that running total once the sweep hold is released.
+"""
+
 type _Totals = tuple[int, int]
-"""The ``dropped`` and ``submitted_after_shutdown`` totals one enqueue moved, each 0 if unmoved."""
+"""The ``dropped`` and ``_late_untaken`` totals one enqueue moved, each 0 if unmoved."""
 
 _SWEEP_WAIT: float = 0.05
 """Seconds the drain thread waits for the sweep hold before it skips a sweep (SPEC-091 FR-002).
@@ -278,16 +293,27 @@ class EventLedger:
 class _CountingQueue(queue.Queue[object]):
     """The worker's queue, counting the events of each submission it takes in (SPEC-088 FR-001).
 
-    ``_put`` runs under the mutex ``put`` and ``put_nowait`` already hold, so the count is exact
-    and :meth:`Worker.submit` writes no counter of its own on the accept path. Flush markers and
-    the shutdown sentinel are not submissions and count nothing.
+    ``_put`` runs under the mutex ``put``, ``put_nowait`` and :meth:`put_reading_bound` already
+    hold, so the count is exact and :meth:`Worker.submit` writes no counter of its own on the
+    accept path. Flush markers and the shutdown sentinel are not submissions and count nothing.
+
+    **It records when nothing will take a later put** (SPEC-117 FR-002). ``past_bound`` is set,
+    under the mutex, in the same critical section that reads how many entries are queued, by
+    :meth:`fix_bound`, which the final drain's bound and the terminal-failure line's queued figure
+    read through. The drain thread is the queue's only consumer and the final drain takes at most
+    the entries queued when it fixes its bound, so a put that reads the flag set in its own
+    critical section is never taken, and one that reads it clear is in that bound or in that
+    figure. It is only ever set, never cleared: a forked child that resumes gets a new queue.
 
     Attributes:
       entered: Events of the submissions this queue has taken in.
+      past_bound: Whether no put from now on will be taken; written only under the mutex.
     """
 
     def __init__(self, maxsize: int = 0) -> None:
-        """Builds the queue with nothing taken in, its mutex an ``RLock`` (SPEC-097 FR-004).
+        """Builds the queue with nothing taken in and no bound fixed, its mutex an ``RLock``.
+
+        SPEC-097 FR-004 made the mutex re-entrant; ``past_bound`` starts clear (SPEC-117 FR-002).
 
         ``queue.Queue`` builds a plain ``Lock`` as its mutex and three ``Condition``s on it. The
         mutex is replaced by an ``RLock`` and the conditions rebuilt on it, before any thread can
@@ -306,6 +332,7 @@ class _CountingQueue(queue.Queue[object]):
           None.
         """
         self.entered = 0
+        self.past_bound = False
         super().__init__(maxsize)
         self.mutex = threading.RLock()  # type: ignore[assignment]
         self.not_empty = threading.Condition(self.mutex)
@@ -346,6 +373,58 @@ class _CountingQueue(queue.Queue[object]):
             self.entered += len(item)  # type: ignore[arg-type]
         self.queue.append(item)
 
+    def put_reading_bound(self, item: object) -> bool:
+        """Puts a submission without blocking and reports whether it landed past the final bound.
+
+        The submit path's put (SPEC-117 FR-002). Its body is 3.12's ``Queue.put(block=False)``
+        under the mutex — refuse a full bounded queue, :meth:`_put`, raise ``unfinished_tasks``,
+        notify ``not_empty`` — and it reads ``past_bound`` in that same critical section, so the
+        answer is exact for this put: a put that reads it clear is inside the bound the final drain
+        fixes, or in the terminal line's figure, and one that reads it set is taken by nothing.
+        It omits the ``is_shutdown`` check 3.13's ``put`` adds, because ``ShutDown`` cannot arise:
+        the library never calls ``Queue.shutdown()``, and a 3.12 queue has no such method. It
+        takes the ``RLock`` directly rather than through ``not_full``, as :meth:`Worker._offer`
+        does, and calls :meth:`_put`, so the taken-in count moves exactly as it does for
+        ``put_nowait``.
+
+        Args:
+          item: The submission.
+
+        Returns:
+          ``past_bound`` as read in the put's critical section.
+
+        Raises:
+          queue.Full: When the queue is bounded and full; nothing was put.
+        """
+        with self.mutex:
+            if 0 < self.maxsize <= self._qsize():
+                raise queue.Full
+            self._put(item)
+            self.unfinished_tasks += 1
+            self.not_empty.notify()
+            return self.past_bound
+
+    def fix_bound(self) -> int:
+        """Records that no later put will be taken, and returns the entries queued now.
+
+        One critical section under the mutex (SPEC-117 FR-002), so every put is ordered wholly
+        before it, and counted in the number returned, or wholly after it, and reads the flag set.
+        Called for the final drain's bound, for the terminal-failure line's queued figure, at the
+        drain thread's end, and where a forked child's queue will never be read.
+
+        Args:
+          None.
+
+        Returns:
+          The entries queued, as ``qsize()`` counts them: submissions, markers and any sentinel.
+
+        Raises:
+          None.
+        """
+        with self.mutex:
+            self.past_bound = True
+            return self._qsize()
+
 
 @dataclass(frozen=True, kw_only=True)
 class Health:
@@ -364,9 +443,11 @@ class Health:
         stopping the world, and counts the internal flush/shutdown markers alongside real
         submissions — normally only in passing, but a ``flush()`` marker stranded by racing
         ``shutdown()`` is answered and then counted for the life of the process, since
-        ``Queue`` offers no way to remove one specific item. A ``_SHUTDOWN`` sentinel put after
+        ``Queue`` offers no way to remove one specific item. ~~A ``_SHUTDOWN`` sentinel put after
         the final drain fixed the bound on what it takes, when it began (SPEC-090 FR-002), is
-        counted the same way, a recorded exception (``architecture.md`` §12).
+        counted the same way, a recorded exception (``architecture.md`` §12).~~ — superseded by
+        SPEC-117 FR-001: the claim that wins a stop queues the sentinel before any stop event the
+        worker holds is set, so it is inside every final drain's bound and taken.
       dropped: Submissions discarded because the queue was full (backpressure).
       failed_batches: Batches abandoned after the retry budget was spent, or whose retry the
         exit drain declined because it was predicted to end after the ``shutdown()``
@@ -408,6 +489,9 @@ class Health:
         reporting is the right direction for a signal whose whole purpose is visibility. A
         submission counts only once its put has succeeded (SPEC-088 FR-002): one that met a full
         queue is in ``dropped`` alone, so this reads 0 when every late submission overflowed.
+        The stderr line is narrower than this count (SPEC-117 FR-002): it counts only the late
+        submissions whose put landed past the final drain's bound, which nothing will take, so a
+        late submission that drain carried is counted here and announced by no line.
       incomplete_swaps: Late ``configure(sink=...)`` calls whose drain of the previous sink
         did not complete (SPEC-030 FR-003). The swap still took effect, so the caller has the
         sink it asked for, but two things could not be guaranteed: events submitted before the
@@ -818,9 +902,13 @@ class Worker:
         drain thread owed replaces the drain-thread caller's deadline with its own (SPEC-068
         FR-006). ``_join_owed`` records that debt — ``True`` only between a stop claimed **on**
         the drain thread, which cannot join itself, and the next caller off it, which takes the
-        gate over. ``_join_taken_over`` records that the debt was paid, so the caller that took
-        it over queues no second sentinel. Both are written under ``_lock`` by :meth:`claim_stop`
-        and reset with ``_stopped`` where :meth:`_reinit_after_fork` starts a drain thread.
+        gate over. It is written under ``_lock`` by :meth:`claim_stop` and reset with
+        ``_stopped`` where :meth:`_reinit_after_fork` starts a drain thread. ~~``_join_taken_over``
+        records that the debt was paid~~ — deleted by SPEC-117 FR-001: the sentinel is queued by
+        the claim that wins the gate fresh, which a takeover never does, so nothing records it.
+        ``_late_untaken`` counts the late submissions that landed past the final drain's bound,
+        under ``_lock``: only its running total is written on the after-shutdown line (SPEC-117
+        FR-002), while ``submitted_after_shutdown`` keeps counting every late submission.
         ~~``_in_flight`` is the
         size of the batch :meth:`_emit` is holding, from before its first attempt until it returns~~
         — superseded by SPEC-088: ``_in_flight`` counts every event the drain thread has taken
@@ -933,7 +1021,7 @@ class Worker:
         self._stopped = False
         self._exit_deadline: float | None = None
         self._join_owed = False
-        self._join_taken_over = False
+        self._late_untaken = 0
         self._in_flight = 0
         self._taken = 0
         self._delivered = 0
@@ -1037,7 +1125,8 @@ class Worker:
         the child's drain thread had ended before its first submission, which was never
         delivered and never counted. Resetting ``_stopped`` alone was measured too and is not
         enough: the deadline is then recorded, but the drain thread is still dead. So the branch
-        clears ``_stopped``, ``_join_owed`` and ``_join_taken_over`` and takes its event from
+        clears ``_stopped`` and ``_join_owed`` (~~and ``_join_taken_over``~~, deleted by SPEC-117
+        FR-001) and takes its event from
         :meth:`~log_foundry._lifecycle.Runtime.refresh_stop_signal`, the call ``__init__``
         makes: the owner's current event when that is unset, so a worker never stopped keeps the
         event it had and the identity with the owner is unchanged, and a fresh one shared with the
@@ -1095,6 +1184,13 @@ class Worker:
         exactly SPEC-019's vocabulary for "nothing is delivering". Setting the drain events is
         what keeps :meth:`shutdown` from queueing a sentinel into a queue no thread will read.
 
+        **The new queue says whether anything will read it** (SPEC-117 FR-002). A resumed child
+        starts with ``past_bound`` clear by construction, so its submissions are taken as any
+        live worker's are; the retired branch and a failed start set it through
+        :meth:`_CountingQueue.fix_bound`, because no drain will read that child's queue, so a late
+        submission there is announced at its put. ``_late_untaken`` is zeroed with
+        ``submitted_after_shutdown`` on both branches, for the reason the ledger restarts.
+
         The success path assigns ``self._thread`` *after* the start, so for an instant a live
         drain thread coexists with the inherited dead one in that attribute. ~~That is safe only
         because the drain thread never reads it~~ — struck (SPEC-068 FR-006): :meth:`claim_stop`
@@ -1123,6 +1219,7 @@ class Worker:
         self.dropped = 0
         self.failed_batches = 0
         self.submitted_after_shutdown = 0
+        self._late_untaken = 0
         self.incomplete_swaps = 0
         self.stopped_reason = None
         self._in_flight = 0
@@ -1148,6 +1245,7 @@ class Worker:
         self._declined_tally = (0, 0)
         self._exit_fold.reopen()
         if not resume:
+            self._queue.fix_bound()
             self._drain_finished.set()
             self._drain_settled.set()
             self._drain_accounted.set()
@@ -1155,7 +1253,6 @@ class Worker:
         self._exit_deadline = None
         self._stopped = False
         self._join_owed = False
-        self._join_taken_over = False
         self._stop = _lifecycle._state.refresh_stop_signal()
         self._drain_finished.clear()
         self._drain_settled.clear()
@@ -1166,6 +1263,7 @@ class Worker:
             thread.start()
         except Exception as exc:
             self.stopped_reason = _diag.type_name(exc)
+            self._queue.fix_bound()
             self._drain_finished.set()
             self._drain_settled.set()
             self._drain_accounted.set()
@@ -1186,7 +1284,8 @@ class Worker:
         because a line written under the hold stalls every span close in the process behind a
         wedged console, where this method's own lines were only ever kept outside ``_lock``.
 
-        This enqueues via ``put_nowait`` and returns immediately without touching the sink.
+        This enqueues via :meth:`_CountingQueue.put_reading_bound` (~~``put_nowait``~~, until
+        SPEC-117 FR-002) and returns immediately without touching the sink.
         When the queue is full it drops this submission and counts it in ``dropped`` rather
         than blocking the caller (FR-001, FR-004), warning on a throttle since overflow is a
         high-rate condition and a line per drop would be its own outage (SPEC-017 FR-005).
@@ -1210,9 +1309,12 @@ class Worker:
         ``Health.submitted_after_shutdown`` documents the count as deliberately generous, starting
         when ``shutdown()`` begins rather than when the drain ends, so a submission the final drain
         in fact carried is counted anyway; this read widens that population in the direction that
-        field calls correct, and the stderr line's "nothing will drain these" is over-strong for
-        exactly the same reason and for exactly as long as it has been. A caller preempted between
-        the first read and the ``put_nowait``
+        field calls correct. ~~the stderr line's "nothing will drain these" is over-strong for
+        exactly the same reason~~ — fixed by SPEC-117 FR-002: the put reads, in its own critical
+        section, whether it landed past the bound the final drain fixes, and only a late put past
+        it moves ``_late_untaken`` and writes the line, which is then true of every submission it
+        counts; a late put inside the bound is taken by that drain, delivered or announced by
+        :meth:`_emit`. A caller preempted between the first read and the put
         queues its item after the final drain has already run, where nothing will read it — and
         the counter built for exactly that case stayed at zero, so the documented
         ``retired`` + ``submitted_after_shutdown`` pair could not fire. It **closes** the window
@@ -1266,14 +1368,15 @@ class Worker:
             (:meth:`_hand_in`).
 
         Returns:
-          The ``dropped`` total this call moved, or 0, and the ``submitted_after_shutdown`` total
-          it moved, or 0, for :meth:`_announce`.
+          The ``dropped`` total this call moved, or 0, and the ``_late_untaken`` total it moved,
+          or 0, for :meth:`_announce`. A late put inside the final drain's bound moves
+          ``submitted_after_shutdown`` alone and returns 0 there (SPEC-117 FR-002).
 
         Raises:
           None.
         """
         try:
-            self._queue.put_nowait(events)
+            past = self._queue.put_reading_bound(events)
         except queue.Full:
             with self._lock:
                 self.dropped += 1
@@ -1281,7 +1384,7 @@ class Worker:
                 total = self.dropped
             return total, 0
         if count_retired and _lifecycle_state.retirements > self._epoch:
-            return 0, self._count_undeliverable()
+            return 0, self._count_undeliverable(untaken=past)
         return 0, 0
 
     def _announce(self, totals: _Totals) -> None:
@@ -1293,11 +1396,14 @@ class Worker:
         every ``WARN_EVERY`` after, since a caller making either mistake makes it on every call.
         Each carries a running total, so each passes ``running_total=True`` and is written at once
         even inside an exit fold window, where a sink that logs from its ``emit`` would otherwise
-        have its totals summed (SPEC-103 FR-001).
+        have its totals summed (SPEC-103 FR-001). The after-shutdown line carries the
+        ``_late_untaken`` total, the late submissions past the final drain's bound, so it is
+        written only for submissions nothing will drain, and its wording is true of each
+        (SPEC-117 FR-002); ``submitted_after_shutdown`` keeps its generous count.
 
         Args:
-          totals: The ``dropped`` and ``submitted_after_shutdown`` totals one enqueue moved, each
-            0 when it moved nothing.
+          totals: The ``dropped`` and ``_late_untaken`` totals one enqueue moved, each 0 when it
+            moved nothing.
 
         Returns:
           None.
@@ -1333,9 +1439,12 @@ class Worker:
         ``queue.Queue.put(block=False)``'s own body, taken apart so that the queue's mutex is
         acquired with a wait of at most ``wait`` seconds: under the mutex it refuses a full queue,
         puts through :meth:`_CountingQueue._put`, so the taken-in count still moves, raises
-        ``unfinished_tasks`` and notifies ``not_empty``, exactly as ``put`` does. The mutex is a
-        plain ``Lock``, so it cannot be taken first and ``put_nowait`` called inside it. Two
-        things make it differ from :meth:`_enqueue`, and each closes a defect frame 2 measured:
+        ``unfinished_tasks`` and notifies ``not_empty``, exactly as ``put`` does, and reads the
+        queue's ``past_bound`` in that same section (SPEC-117 FR-002). ~~The mutex is a plain
+        ``Lock``, so it cannot be taken first and ``put_nowait`` called inside it~~ — stale since
+        SPEC-097 FR-004 made the mutex an ``RLock``: the body is taken apart for the bounded
+        acquire, which ``put_nowait`` does not offer. Two things make it differ from
+        :meth:`_enqueue`, and each closes a defect frame 2 measured:
 
         - **It never drops.** A full queue returns :data:`QUEUE_FULL` with nothing put, and the
           drain's and a ``flush()``'s registry sweep put the take back on its span, where the close
@@ -1345,9 +1454,11 @@ class Worker:
           thread inside the queue's section that then takes the hold, as ``_abandon`` or
           ``continue_trace()`` would from a collector callback there, waited on a sweep that waited
           on it; the bound lets the sweep give up and release the hold, and keeps the drain from
-          waiting for ever. It does not rescue a span **closed** inside the queue's section: that
-          close's own submit then waits on the mutex its thread holds, a plain ``Lock``, as it did
-          before SPEC-091 (``r_mutex_cycle.py``, ``architecture.md`` §13). The worker's ``_lock``
+          waiting for ever. ~~It does not rescue a span **closed** inside the queue's section:
+          that close's own submit then waits on the mutex its thread holds, a plain ``Lock``~~ —
+          stale since SPEC-097 FR-004: the mutex is an ``RLock``, so such a close's submit
+          re-enters it on its own thread rather than waiting (``r_mutex_cycle.py``,
+          ``architecture.md`` §13). The worker's ``_lock``
           is not taken at all: there is no overflow to count, and the retirement read's count is
           returned for the caller to make through :meth:`_settle_late` once the hold is released.
 
@@ -1367,8 +1478,9 @@ class Worker:
 
         Returns:
           ``None`` when the mutex was not free within ``wait`` and :data:`QUEUE_FULL` when the
-          queue had no room, each having put nothing; otherwise 1 when the put is late and
-          ``count_retired`` is set, for the caller to count after the hold, and 0 otherwise.
+          queue had no room, each having put nothing; otherwise, when the put is late and
+          ``count_retired`` is set, :data:`LATE_UNTAKEN` if it landed past the final drain's bound
+          and :data:`LATE` if not, for the caller to count after the hold, and 0 otherwise.
 
         Raises:
           None.
@@ -1382,9 +1494,12 @@ class Worker:
             q._put(events)
             q.unfinished_tasks += 1
             q.not_empty.notify()
+            past = q.past_bound
         finally:
             q.mutex.release()
-        return 1 if count_retired and _lifecycle_state.retirements > self._epoch else 0
+        if not count_retired or _lifecycle_state.retirements <= self._epoch:
+            return 0
+        return LATE_UNTAKEN if past else LATE
 
     def _count_overflow(self, events: int) -> None:
         """Counts one submission the caller's own ``flush()`` sweep could not queue, after the hold.
@@ -1408,11 +1523,20 @@ class Worker:
             total = self.dropped
         self._announce((total, 0))
 
-    def _settle_late(self, late: int) -> None:
+    def _settle_late(self, late: int, late_untaken: int) -> None:
         """Counts and announces the late submissions a sweep's offers left, with no hold held.
 
+        Every late put is counted in ``submitted_after_shutdown``; only those past the final
+        drain's bound move ``_late_untaken`` and are announced, each with that running total, on
+        the throttle :meth:`_announce` keeps (SPEC-117 FR-002). A late put inside the bound is
+        taken by the final drain, delivered or announced by :meth:`_emit`, so a line for it would
+        announce a loss that did not happen.
+
         Args:
-          late: How many of the sweep's puts landed after ``shutdown()`` began.
+          late: How many of the sweep's puts landed after ``shutdown()`` began, those past the
+            bound included.
+          late_untaken: How many of those ``late`` puts landed past the final drain's bound;
+            never more than ``late``.
 
         Returns:
           None.
@@ -1420,8 +1544,10 @@ class Worker:
         Raises:
           None.
         """
-        for _ in range(late):
-            self._announce((0, self._count_undeliverable()))
+        for _ in range(late - late_untaken):
+            self._count_undeliverable(untaken=False)
+        for _ in range(late_untaken):
+            self._announce((0, self._count_undeliverable(untaken=True)))
 
     def _hand_in(self, events: list[dict[str, object]]) -> int | None:
         """Offers a submission the drain thread's own sweep took, with no retirement read.
@@ -1429,9 +1555,12 @@ class Worker:
         The drain thread that hands this submission in is the thread whose exit drain takes it,
         so a ``shutdown()`` never strands it (SPEC-091 FR-002): the exit drain sweeps before it
         fixes its bound. A drain that dies, or an exit that expires first, leaves it in SPEC-088's
-        ``stranded`` or ``in_flight``, as any queued submission. Counting it in
-        ``submitted_after_shutdown`` would print "nothing will drain these" over events the exit
-        drain then delivers.
+        ``stranded`` or ``in_flight``, as any queued submission. It is not a submission made after
+        ``shutdown()`` by anyone, so it is not counted in ``submitted_after_shutdown``. ~~Counting
+        it would print "nothing will drain these" over events the exit drain then delivers~~ —
+        refined by SPEC-117 FR-002: the line is now written only for a put past the final drain's
+        bound, which this hand-in never is, since the exit drain sweeps before it fixes its
+        bound.
 
         Args:
           events: One open span's take.
@@ -1471,8 +1600,10 @@ class Worker:
         thread that holds the hold and then waits on the drain (a collector callback inside a hold
         calling ``flush()``, ``shutdown()`` or a sink swap) would otherwise wait on a drain that
         waits on it. Every late submission and fault the sweep hands back is counted and announced
-        here, after the hold is released, never under it. An ``Exception`` from the sweep itself is
-        absorbed and announced by type; the events it had not yet taken stay on their spans.
+        here, after the hold is released, never under it; this sweep keeps no retirement read, so
+        it hands back none of the first (SPEC-117 FR-002 carries both late counts anyway). An
+        ``Exception`` from the sweep itself is absorbed and announced by type; the events it had
+        not yet taken stay on their spans.
 
         Args:
           at_exit: Whether this is the exit drain's sweep, which hands in past the queue's
@@ -1497,32 +1628,38 @@ class Worker:
             return 0
         if result is None:
             return None
-        handed, late, faults = result
-        self._settle_late(late)
+        handed, late, late_untaken, faults = result
+        self._settle_late(late, late_untaken)
         for fault in faults:
             _diag.absorbed("handing in an open span's events", fault, "the events taken were lost")
         return handed
 
-    def _count_undeliverable(self) -> int:
+    def _count_undeliverable(self, *, untaken: bool) -> int:
         """Counts a post-shutdown submission under the lock, writing nothing.
 
         The count's line is :meth:`_announce`'s now (SPEC-091 FR-001): it moved out so that a
         hand-in made inside the sweep hold writes nothing there. It keeps the throttle it had,
         and the counter still moves before the line is attempted, per ``_diag``'s record-first
-        rule.
+        rule. ``submitted_after_shutdown`` keeps its generous count, every late submission;
+        ``_late_untaken`` counts only those past the final drain's bound, and its total is the one
+        the line carries (SPEC-117 FR-002).
 
         Args:
-          None.
+          untaken: Whether the put landed past the final drain's bound, so nothing will take it.
 
         Returns:
-          The new ``submitted_after_shutdown`` total.
+          The new ``_late_untaken`` total when ``untaken``, for :meth:`_announce`; else 0, which
+          announces nothing.
 
         Raises:
           None.
         """
         with self._lock:
             self.submitted_after_shutdown += 1
-            return self.submitted_after_shutdown
+            if not untaken:
+                return 0
+            self._late_untaken += 1
+            return self._late_untaken
 
     @property
     def draining(self) -> bool:
@@ -2135,25 +2272,49 @@ class Worker:
 
         **The verdict stays a** ``bool``, because both callers — :meth:`stop` and
         :func:`_lifecycle._shutdown_worker`, which passes it on as ``claimed`` — only need "do
-        the first caller's work". The one difference in that work is recorded beside it instead:
-        the takeover sets ``_join_taken_over`` in the same critical section, and :meth:`stop`
-        reads it to skip the sentinel, which the drain-thread winner already queued. A second one
-        is not harmless. Taken over while :meth:`_final_drain`'s emit is running, it lands after
-        the bound that drain fixed when it began (SPEC-090 FR-002), is never consumed, and
-        ``health().queued`` reads 1 for the life of the process with ``submitted_after_shutdown``
-        at 0 — measured in 33 of 300 unforced runs. The drain needs no wake-up from it either:
-        the drain-thread winner has set the stop event, and the drain loop tests that as soon as
-        the emit it is inside returns.
+        the first caller's work". ~~The takeover sets ``_join_taken_over`` and :meth:`stop` reads
+        it to skip the sentinel~~ — superseded by SPEC-117 FR-001: the sentinel is queued here,
+        by the claim that wins the gate **fresh**, so a takeover, which wins no fresh gate, queues
+        none, and no flag is needed to say so. A second sentinel is not harmless. Taken over
+        while :meth:`_final_drain`'s emit is running, it lands after the bound that drain fixed
+        when it began (SPEC-090 FR-002), is never consumed, and ``health().queued`` reads 1 for
+        the life of the process with ``submitted_after_shutdown`` at 0 — measured in 33 of 300
+        unforced runs. The drain needs no wake-up from it either: the drain-thread winner has set
+        the stop event, and the drain loop tests that as soon as the emit it is inside returns.
+
+        **The fresh win queues the sentinel before it returns** (SPEC-117 FR-001), inside the
+        ``_lock`` section and before any caller sets a stop event this worker holds, unless the
+        drain has already finished, and a full queue's ``queue.Full`` is swallowed, since the
+        drain then leaves on the stop event. Queued by :meth:`stop` instead, the sentinel landed
+        after :func:`_lifecycle._shutdown_worker` had set the worker's event in its first
+        section and waited for swaps in flight, and a drain woken by that event, at the end of an
+        emit or from a backoff, fixed its final bound first, so the sentinel was never taken and
+        ``health().queued`` read 1 for good (``architecture.md`` §12, closed by SPEC-117). Every
+        route that sets a stop event a worker holds claims first, and no final drain begins
+        before some claim has won, because :meth:`_drain` leaves only on the sentinel or the stop
+        event; so the sentinel is inside every final bound. A drain-thread winner is the one
+        claim made from inside an emit, and it is made in :meth:`_drain`'s emit, never in
+        :meth:`_final_drain`'s, which runs only once a claim has already won.
+
+        **The put is inside ``_lock``, not after it** (SPEC-117's diff review, frame 2). A losing
+        claim waits on ``_lock`` and returns only once the winner's section ends, so no loser can
+        return, and go on to set a stop event, before the sentinel is queued. Put after the
+        section, a direct :meth:`stop` that won could still be inside its put when a losing
+        :func:`_lifecycle._shutdown_worker` returned from its claim and set the worker's event; the
+        drain left on that event and fixed its final bound without the sentinel, and
+        ``health().queued`` read 1.
 
         Whether this caller is the drain thread is read **before** the lock, so the lock is still
         held across no call. In a forked child, ``self._thread`` names the inherited dead thread
         for an instant after the new one starts; :meth:`_reinit_after_fork` says why no caller
         can be on the new thread inside that instant.
 
-        It takes only ``_lock`` and calls nothing while holding it, so it is a leaf in the lock
-        order: :func:`_lifecycle._shutdown_worker` calls it under ``_state._lock`` and the
-        nesting ``_state._lock`` then ``Worker._lock`` is the order ``Runtime``'s docstring
-        states, with this lock and the close registry's leaf lock both leaves.
+        ~~It takes only ``_lock`` and calls nothing while holding it, so it is a leaf~~ —
+        refined by SPEC-117 FR-001: the one call it makes under ``_lock`` is the sentinel's
+        ``put_nowait``, which takes the queue's mutex and never blocks, so the nesting is
+        ``Worker._lock`` then the queue's mutex. :func:`_lifecycle._shutdown_worker` calls it under
+        ``_state._lock``, so the order there is ``_state._lock``, then ``Worker._lock``, then the
+        mutex, as ``Runtime``'s docstring states: nothing that holds the mutex takes either lock.
 
         Args:
           deadline: The caller's deadline as a ``time.monotonic()`` instant, or ``None`` for
@@ -2173,12 +2334,16 @@ class Worker:
                 if not self._join_owed or on_drain_thread:
                     return False
                 self._join_owed = False
-                self._join_taken_over = True
                 self._exit_deadline = deadline
                 return True
             self._stopped = True
             self._exit_deadline = deadline
             self._join_owed = on_drain_thread
+            if not self._drain_finished.is_set():
+                try:
+                    self._queue.put_nowait(_SHUTDOWN)
+                except queue.Full:
+                    pass
             return True
 
     def stop(
@@ -2187,10 +2352,12 @@ class Worker:
         """Ends this worker's drain thread, and nothing else (SPEC-054 FR-003).
 
         What remains of ``shutdown()`` once the closes moved to the lifecycle owner: set the event
-        it holds, queue the sentinel, join, and on expiry record ``ShutdownTimeout`` and release
-        whoever was waiting on a flush marker. Whether the process is **retired** is not this
-        worker's to say and never was on both paths at once — the owner moved the count before it
-        called this (FR-001).
+        it holds, join, and on expiry record ``ShutdownTimeout`` and release whoever was waiting
+        on a flush marker. ~~queue the sentinel~~ — moved by SPEC-117 FR-001: the claim that wins
+        queues it (:meth:`claim_stop`), so it is queued before any stop event this worker holds is
+        set, on the ``shutdown()`` route as on a direct call. Whether the process is **retired** is
+        not this worker's to say and never was on both paths at once — the owner moved the count
+        before it called this (FR-001).
 
         **It sets the event it holds, which is not always the owner's current one.** A worker built
         during a ``shutdown()`` refreshed the signal at its build, for the reason a sink adopted
@@ -2216,11 +2383,12 @@ class Worker:
         refusal where the argument is written. A sink's ``emit`` that calls ``shutdown()`` makes the
         drain thread the caller, and at ``fda134a`` a first caller there raised ``RuntimeError`` out
         of ``Thread.join`` while a losing one waited on ``_drain_settled``, which only this same
-        thread's exit or another caller's expiry can set. As the first caller it queues the sentinel
-        unless the drain has finished, sets the stop event and returns: :meth:`claim_stop` has
-        recorded that a join is owed, and the next caller off this thread takes it over — doing the
-        first caller's work except the sentinel, which is already queued and a second copy of which
-        can strand behind the final drain (``_join_taken_over``, :meth:`claim_stop`). It writes no
+        thread's exit or another caller's expiry can set. As the first caller it sets the stop event
+        and returns, its claim having queued the sentinel unless the drain had finished:
+        :meth:`claim_stop` has recorded that a join is owed, and the next caller off this thread
+        takes it over — doing the first caller's work, and queueing no second sentinel, which
+        would land past the final drain's bound, because a takeover wins no fresh gate
+        (:meth:`claim_stop`; ~~``_join_taken_over``~~, deleted by SPEC-117 FR-001). It writes no
         expiry line and sets no ``stopped_reason``, because nothing has timed out, and it calls no
         :meth:`_release_waiters`, because this thread's own exit sweeps the markers in
         :meth:`_run`'s ``finally``. As a losing caller it returns without waiting on
@@ -2307,12 +2475,6 @@ class Worker:
                     None if deadline is None else max(0.0, deadline - time.monotonic())
                 )
             return
-        took_over = self._join_taken_over and not on_drain_thread
-        if not self._drain_finished.is_set() and not took_over:
-            try:
-                self._queue.put_nowait(_SHUTDOWN)
-            except queue.Full:
-                pass
         self._stop.set()
         if on_drain_thread:
             return
@@ -2413,6 +2575,14 @@ class Worker:
         ``flush()`` waiting on it waits behind a stderr write (SPEC-089 FR-003): on a clean exit
         nothing set it earlier, and a terminal one has already set it in :meth:`_terminal_failure`.
 
+        **The outer** ``finally`` **first records that nothing will read the queue** (SPEC-117
+        FR-002), through :meth:`_CountingQueue.fix_bound`, for any exit that reached neither the
+        final drain's bound nor the terminal figure, both of which already set it. It is set here,
+        after :meth:`_terminal_failure`, never beside ``_drain_finished``: set earlier, a put
+        landing between the two would be both in the terminal line's figure and announced at its
+        put. A failure of the set is absorbed, as :meth:`_release_waiters` absorbs its own, so
+        nothing escapes the drain thread, and the sweep after it runs in a ``finally`` either way.
+
         Args:
           None.
 
@@ -2433,10 +2603,16 @@ class Worker:
             self._terminal_failure(exc, len(pending))
         finally:
             try:
-                self._release_waiters()
+                try:
+                    self._queue.fix_bound()
+                except Exception:
+                    pass
             finally:
-                self._drain_accounted.set()
-            self._write_exit_tallies()
+                try:
+                    self._release_waiters()
+                finally:
+                    self._drain_accounted.set()
+                self._write_exit_tallies()
 
     def _take_marker(self, marker: _FlushMarker) -> None:
         """Records a marker the drain thread has taken out of the queue (SPEC-050 FR-001).
@@ -2620,7 +2796,12 @@ class Worker:
         propagate. The count reports what was in hand and what was queued behind it (SPEC-021
         FR-002), because held alone under-reads the loss: nothing will drain the queue either.
         The queued figure is items rather than event-lists and says so, making it a floor on
-        what was lost, which is the useful direction.
+        what was lost, which is the useful direction. It is read through
+        :meth:`_CountingQueue.fix_bound`, which records in the same critical section that nothing
+        will take a later put (SPEC-117 FR-002): for a drain that dies in :meth:`_drain`, a late
+        submission is then either in this figure or announced at its put, never both. A drain that
+        dies inside :meth:`_final_drain` fixed its bound first, so this figure also counts late
+        submissions already announced (``architecture.md`` §12).
 
         **The events the thread held are debited to** ``drain_lost`` (SPEC-088 FR-002 item 3),
         before the line, for the record-first reason above. They were in no counter at all: the
@@ -2647,7 +2828,7 @@ class Worker:
         self._settle(held, drain_lost=held)
         self._drain_accounted.set()
         try:
-            queued: object = self._queue.qsize()
+            queued: object = self._queue.fix_bound()
         except Exception:
             queued = "?"
         _diag.absorbed(
@@ -2703,7 +2884,8 @@ class Worker:
         queue was full or its lock busy has run, and waits an interval like any other.
 
         The shutdown sentinel **breaks** rather than falling through to the loop condition.
-        :meth:`shutdown` queues it before setting ``_stop``, so a thread that takes it may find
+        The claim that wins a stop queues it before any caller sets ``_stop`` (SPEC-117 FR-001;
+        :meth:`claim_stop`), so a thread that takes it may find
         ``_stop`` still clear; continuing would re-enter ``get`` and block for another
         ``flush_interval``, which is a slow shutdown rather than a prompt one. Leaving
         immediately is safe because the only thing after the loop is :meth:`_final_drain`, which
@@ -3367,10 +3549,14 @@ class Worker:
         **It takes at most the entries the queue held when it began**, read ~~in its first
         statement~~ right after that sweep, so a caller that keeps logging after ``shutdown()``
         cannot keep it running: what arrives later stays queued, in ``stranded`` and
-        ``submitted_after_shutdown``. A sentinel put after that read is never taken, so the window
-        a late sentinel strands in now opens when this drain begins rather than where its one pull
-        loop used to end, which widens it by that loop's duration, sub-millisecond to a few
-        milliseconds (``architecture.md`` §12).
+        ``submitted_after_shutdown``. The read is :meth:`_CountingQueue.fix_bound`, which sets the
+        queue's ``past_bound`` in the same critical section (SPEC-117 FR-002), so a later put
+        reads, in its own section, that nothing will take it, and only such a put writes the
+        after-shutdown line. ~~A sentinel put after that read is never taken, so the window a late
+        sentinel strands in now opens when this drain begins~~ — closed by SPEC-117 FR-001: the
+        claim that wins the stop queues the sentinel before any stop event this worker holds is
+        set, and this drain begins only after some claim has won, so the sentinel is inside the
+        bound.
 
         **A marker is answered where it is met**, through :meth:`_answer_marker`, after the
         batch ahead of it is emitted, so a ``flush()`` that raced ``shutdown()`` is answered by
@@ -3394,7 +3580,7 @@ class Worker:
         """
         if self._sweep is not None:
             self._run_sweep(at_exit=True)
-        budget = self._queue.qsize()
+        budget = self._queue.fix_bound()
         try:
             while budget > 0:
                 budget -= 1

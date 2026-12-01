@@ -11,6 +11,7 @@ from time import monotonic
 from typing import TYPE_CHECKING, Any, TypeVar, cast, overload
 
 from log_foundry import _diag, _ledger, _lifecycle, context
+from log_foundry import worker as worker_mod
 from log_foundry.ids import (
     is_valid_span_id,
     is_valid_trace_id,
@@ -69,13 +70,19 @@ is what keeps the readers exact. A free-threaded build is not argued for (``arch
 type _HandIn = Callable[[list[dict[str, object]]], int | None]
 """Offers one span's take to the queue, never dropping and never waiting unboundedly.
 
-It returns ``None`` when the queue had no room or its lock was not free within the sweep's bound,
-having put nothing, and otherwise how many late submissions the put leaves for its caller to count
-once the hold is released (``Worker._offer``): 1 for a put after ``shutdown()`` began when the
-caller keeps the retirement read, else 0. It writes nothing to stderr.
+It returns ``None`` when its lock was not free within the sweep's bound, or a negative
+``QUEUE_FULL`` when the queue had no room, having put nothing in either case; otherwise what the
+put leaves for its caller to count once the hold is released (``Worker._offer``): 0 for a put that
+is not late, ``LATE`` (1) for a put after ``shutdown()`` began that the final drain will still
+take, and ``LATE_UNTAKEN`` (2) for one past that drain's bound (SPEC-117 FR-002), the last two
+only when the caller keeps the retirement read. It writes nothing to stderr.
 """
-type _SweepResult = tuple[int, int, list[Exception]]
-"""The events a sweep handed in, the late submissions it left to count, and each hand-in fault."""
+type _SweepResult = tuple[int, int, int, list[Exception]]
+"""The events a sweep handed in, its late puts, those of them past the bound, and each fault.
+
+SPEC-117 FR-002 added the third count: every late put is counted in ``submitted_after_shutdown``,
+and only one past the final drain's bound is announced, so the caller needs both.
+"""
 
 
 class _NotHeldError(Exception):
@@ -369,9 +376,10 @@ def _sweep_registered(hand_in: _HandIn, *, wait: float | None = None) -> _SweepR
         ``worker._SWEEP_WAIT``; every other caller blocks.
 
     Returns:
-      The events handed in, the late submissions the offers left to count, and each hand-in's
-      fault; or ``None``, taking nothing, when this thread already holds the hold, which a
-      collector callback inside one does, or when the wait expired.
+      The events handed in, the late submissions the offers left to count, how many of those
+      landed past the final drain's bound (SPEC-117 FR-002), and each hand-in's fault; or
+      ``None``, taking nothing, when this thread already holds the hold, which a collector
+      callback inside one does, or when the wait expired.
 
     Raises:
       BaseException: Whatever ``hand_in`` raises that is not an ``Exception``, after its take is
@@ -380,7 +388,7 @@ def _sweep_registered(hand_in: _HandIn, *, wait: float | None = None) -> _SweepR
     if _sweep_held_here():
         return None
     cell = _ledger.cell()
-    handed = late = lost = 0
+    handed = late = late_untaken = lost = 0
     faults: list[Exception] = []
     try:
         with _sweep_hold.within(wait):
@@ -409,13 +417,16 @@ def _sweep_registered(hand_in: _HandIn, *, wait: float | None = None) -> _SweepR
                 span.swept = True
                 cell.handed += len(take)
                 handed += len(take)
-                late += offered
+                if offered:
+                    late += 1
+                    if offered == worker_mod.LATE_UNTAKEN:
+                        late_untaken += 1
     except _NotHeldError:
         return None
     finally:
         if lost:
             _note_in_span_loss(lost)
-    return handed, late, faults
+    return handed, late, late_untaken, faults
 
 
 _loss_lock = threading.RLock()
@@ -868,7 +879,8 @@ def _sweep_open_spans() -> bool:
     **Nothing is written to stderr inside the hold** (SPEC-091 FR-001), and no lock is waited on
     unboundedly there (diff review, frame 2). Each buffer is offered through ``Worker._offer``,
     which never drops and gives up when the queue's lock is not free within the sweep's bound;
-    the late submissions it leaves are counted and announced once the hold is released. An offer
+    the late submissions it leaves are counted once the hold is released, and those past the final
+    drain's bound announced (SPEC-117 FR-002). An offer
     that could not take the queue's lock in time puts nothing: the buffer goes back at the front
     of the span's list, before anything appended meanwhile, the pass stops, and it returns
     ``False``, so the ``flush()`` reports ``"abandoned"`` and the events ship at the span's close.
@@ -905,7 +917,7 @@ def _sweep_open_spans() -> bool:
         return False
     cell = _ledger.cell()
     worker: Worker | None = None
-    late = 0
+    late = late_untaken = 0
     overflowed: list[int] = []
     stopped = False
     while True:
@@ -931,7 +943,10 @@ def _sweep_open_spans() -> bool:
                     overflowed.append(len(buffered))
                     continue
                 cell.handed += len(buffered)
-                late += offered
+                if offered:
+                    late += 1
+                    if offered == worker_mod.LATE_UNTAKEN:
+                        late_untaken += 1
         if not needs_worker:
             break
         worker = _lifecycle._get_worker()
@@ -939,7 +954,7 @@ def _sweep_open_spans() -> bool:
         for count in overflowed:
             worker._count_overflow(count)
             cell.handed += count
-        worker._settle_late(late)
+        worker._settle_late(late, late_untaken)
     return not stopped
 
 
@@ -1033,10 +1048,10 @@ def _flush(span: Span) -> None:
     It takes ``_sweep_lock`` for the detach, because :func:`_sweep_open_spans` performs the same
     detach on the same attribute and a span can be swept and closed concurrently — measured, the
     whole batch delivered twice with two ``span.end`` events among them. The hold covers one
-    statement and not the submit; ``Worker.submit`` is a ``put_nowait`` that never blocks, and the
-    cost of the lock on the traced path measured within noise (+0.4% single-threaded, +0.9% across
-    eight threads, 20,000 spans each). The **append** window this does not close is a different
-    one, needs a per-span lock, and is declined in ``architecture.md`` §13.
+    statement and not the submit; ``Worker.submit`` never blocks (a ``put_nowait`` until SPEC-117),
+    and the cost of the lock on the traced path measured within noise (+0.4% single-threaded, +0.9%
+    across eight threads, 20,000 spans each). The **append** window this does not close is a
+    different one, needs a per-span lock, and is declined in ``architecture.md`` §13.
 
     **The worker is resolved before the buffer is detached** (SPEC-050 FR-003), which is what
     lets :func:`_end` count what was lost. Resolving second, the events were already in a local

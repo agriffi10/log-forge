@@ -146,6 +146,11 @@ files were added, that method finds 111, and the 21 the list does not name are
   Each runs with `PYTHONPATH=<tree>/src` and exits 2 when a premise fails (checked first), 3 when
   its watched sink is written after its last close or never closed, 1 when its installed sink is
   closed twice at one count, and 0 otherwise.
+- `core-pipeline/spec117_submit_cost.py`, written while building SPEC-117 against `a92095fc`: what
+  the submit path costs per submission, `Worker.submit` and a `get_nowait` to keep the queue from
+  growing, timed on the thread's CPU clock with the drain parked so it consumes nothing. Its
+  `compare` mode runs each sample in a fresh interpreter, alternating `PYTHONPATH=<base>/src` and
+  `<head>/src`, and prints both medians and the interpreter.
 
 **They are evidence, not tests.** An audit wrote them quickly to answer one question each; they
 assert nothing, they print what they measured, and a reader compares that with the output recorded

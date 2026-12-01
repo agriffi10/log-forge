@@ -1300,13 +1300,18 @@ def test_the_line_reports_both_what_was_held_and_what_was_queued(capsys) -> None
 
 
 def test_the_line_is_written_even_when_the_queue_size_is_unavailable(capsys) -> None:
-    """`qsize()` is not guaranteed on every platform's queue; the diagnosis must not ride on it."""
+    """`qsize()` is not guaranteed on every platform's queue; the diagnosis must not ride on it.
+
+    The figure is read through `fix_bound` since SPEC-117 FR-002, so that is what is made to
+    fail; `_run`'s own `fix_bound` at the thread's end absorbs the same failure, so nothing
+    escapes the drain thread.
+    """
     w = Worker(TerminalSink(SystemExit(1)), batch_size=1)
 
     def _unavailable() -> int:
         raise NotImplementedError("qsize is not supported here")
 
-    w._queue.qsize = _unavailable  # type: ignore[method-assign]
+    w._queue.fix_bound = _unavailable  # type: ignore[method-assign]
     w.submit(_span("a"))
 
     assert _wait_until(lambda: not w._thread.is_alive())
@@ -3483,21 +3488,22 @@ def test_a_submission_racing_the_final_drain_is_counted(capsys) -> None:
     sink = RecordingSink()
     worker = Worker(sink, batch_size=1, flush_interval=0.01)
     at_put, release = threading.Event(), threading.Event()
-    real_put = worker._queue.put_nowait
+    real_put = worker._queue.put_reading_bound
 
-    def parked_put(item: object) -> None:
+    def parked_put(item: object) -> bool:
         """Parks exactly where `submit` sits after its unlocked flag read.
 
-        It un-patches itself first, so only the submitter is parked: `shutdown` puts its own
-        sentinel through this same object, and leaving the patch in place deadlocked the two.
+        It un-patches itself first, so only the submitter is parked. `shutdown` puts its sentinel
+        through `put_nowait` since SPEC-117 FR-002 moved the submit path to `put_reading_bound`;
+        the un-patch is kept so that no second put through this name can park.
         """
-        worker._queue.put_nowait = real_put  # type: ignore[method-assign]
+        worker._queue.put_reading_bound = real_put  # type: ignore[method-assign]
         at_put.set()
         release.wait(10)
-        real_put(item)
+        return real_put(item)
 
     submitter = threading.Thread(target=lambda: worker.submit(_span("late")))
-    worker._queue.put_nowait = parked_put  # type: ignore[method-assign]
+    worker._queue.put_reading_bound = parked_put  # type: ignore[method-assign]
     submitter.start()
     assert at_put.wait(5.0), "the premise: the submitter is parked at its put"
 
@@ -3549,6 +3555,10 @@ def test_a_submission_dropped_while_racing_shutdown_is_not_counted_as_stranded(c
 
     The queue has to stay full across the shutdown for the put to fail at all, which is why the
     drain thread is wedged and the shutdown is left to expire.
+
+    ~~`worker.stop(timeout=0.3)`~~ — replaced by SPEC-117's plan review: a direct `stop()` moves
+    no retirement count, so the post-put read could never count the refused put and the test
+    passed against the missing `return` too. It retires through `_retire`, which moves the count.
     """
     sink = BlockingSink()
     worker = Worker(sink, batch_size=1, flush_interval=60.0, max_queue=1)
@@ -3557,22 +3567,23 @@ def test_a_submission_dropped_while_racing_shutdown_is_not_counted_as_stranded(c
     worker.submit(_span("b"))  # fills the queue, and nothing will drain it
 
     at_put, release = threading.Event(), threading.Event()
-    real_put = worker._queue.put_nowait
+    real_put = worker._queue.put_reading_bound
 
-    def parked_put(item: object) -> None:
+    def parked_put(item: object) -> bool:
         """Parks where `submit` sits after its unlocked read, then un-patches itself."""
-        worker._queue.put_nowait = real_put  # type: ignore[method-assign]
+        worker._queue.put_reading_bound = real_put  # type: ignore[method-assign]
         at_put.set()
         release.wait(10)
-        real_put(item)
+        return real_put(item)
 
     submitter = threading.Thread(target=lambda: worker.submit(_span("c")))
-    worker._queue.put_nowait = parked_put  # type: ignore[method-assign]
+    worker._queue.put_reading_bound = parked_put  # type: ignore[method-assign]
     submitter.start()
     assert at_put.wait(5.0), "the premise: the submitter is parked with the flag still clear"
 
-    worker.stop(timeout=0.3)
+    _retire(worker, timeout=0.3)
     assert worker._thread.is_alive(), "the premise: the join expired, so the queue is still full"
+    assert _lifecycle._state.retirements > worker._epoch, "the premise: the process retired"
     release.set()
     submitter.join(timeout=5)
     capsys.readouterr()

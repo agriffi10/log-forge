@@ -1426,7 +1426,7 @@ def test_a_hand_in_fault_moves_only_in_span_lost() -> None:
 
     result = decorator._sweep_registered(raising)
     after = lf.health().events
-    assert result is not None and len(result[2]) == 1
+    assert result is not None and len(result[3]) == 1, "the faults, at index 3 since SPEC-117"
     moved = {
         name: getattr(after, name) - getattr(before, name)
         for name in vars(before)
@@ -1463,9 +1463,9 @@ def test_a_close_with_nothing_buffered_submits_nothing(monkeypatch) -> None:
     """FR-004 AC-8: an empty detach is not submitted, so it is never counted as queued."""
     worker = _quiet(Recorder())
     puts: list[object] = []
-    real_put = worker._queue.put_nowait
+    real_put = worker._queue.put_reading_bound
     monkeypatch.setattr(
-        worker._queue, "put_nowait", lambda item: (puts.append(item), real_put(item))
+        worker._queue, "put_reading_bound", lambda item: (puts.append(item), real_put(item))[1]
     )
     span = Span(trace_id="1" * 32, span_id="2" * 16, parent_span_id=None, name="n", start_ts=0.0)
     decorator._flush(span)
@@ -1923,13 +1923,13 @@ def test_a_deferred_close_is_submitted_with_no_hold_held(monkeypatch) -> None:
     sink = Recorder()
     worker = _quiet(sink)
     held_at_put: list[bool] = []
-    real_put = worker._queue.put_nowait
+    real_put = worker._queue.put_reading_bound
 
-    def put_nowait(item: object) -> None:
+    def put_reading_bound(item: object) -> bool:
         held_at_put.append(decorator._sweep_held_here())
-        real_put(item)
+        return real_put(item)
 
-    monkeypatch.setattr(worker._queue, "put_nowait", put_nowait)
+    monkeypatch.setattr(worker._queue, "put_reading_bound", put_reading_bound)
 
     @lf.trace(name="nested")
     def nested() -> None:

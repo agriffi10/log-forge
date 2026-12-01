@@ -1374,11 +1374,11 @@ sink an event of its own the first time it delivers to it; leave it out and you 
 offered one. The event is set when a shutdown starts. It stays set for a delivery after it, so a
 sink the library reaches after `shutdown()` with no `configure()` between backs off not at all,
 though every attempt is still made; it is cleared when `configure()` installs it again, and the sink
-is then assigned it again. A `sink_factory` that returns a sink it built before is the exception in
-1.3.0 and 1.3.1: the `configure()` that installs the factory cannot reach a sink not yet built, so
-such a sink keeps an event a `shutdown()` set. A forked child keeps the same object, and its own
-`shutdown()` sets the child's copy. **Honour it in your retry backoff** — pass it to
-`Event.wait(timeout)` instead of calling `time.sleep`:
+is then assigned it again. A `sink_factory` that returns a sink it built before was the exception
+in 1.3.0 and 1.3.1, keeping an event a `shutdown()` set; after 1.3.1 the factory's build clears it
+when the factory was configured after that `shutdown()`, as configuring the sink itself does. A
+forked child keeps the same object, and its own `shutdown()` sets the child's copy. **Honour it
+in your retry backoff** — pass it to `Event.wait(timeout)` instead of calling `time.sleep`:
 
 ```python
         if self.log_foundry_stop_signal is not None:
@@ -1912,8 +1912,10 @@ getting them wrong is silent:
 
   It is no longer silent. Logging after `shutdown()` is accepted and undeliverable, and
   `health()` says so: **`retired` is `True` and `submitted_after_shutdown` is non-zero** — that
-  pair, and only that pair, is this mistake. The first such submission also writes one stderr
-  line naming `flush()` as the remedy, throttled to the first and every thousandth after it.
+  pair, and only that pair, is this mistake. The first such submission that nothing will drain
+  also writes one stderr line naming `flush()` as the remedy, throttled to the first and every
+  thousandth after it; one made while `shutdown()` is still draining, which that drain then
+  delivers, is counted and writes no line.
   `stopped_reason` stays `None` throughout, because nothing failed; someone used the terminal
   drain where the repeatable one belonged.
 

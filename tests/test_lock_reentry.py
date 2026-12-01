@@ -126,7 +126,7 @@ _SIGNAL_ROWS = {
     "flush-section/flush": set(),
     "flush-section/configure": set(),
     "orphan-arm/info": {"_lifecycle.py:_note_orphan_emit"},
-    "submit/span": {"worker.py:_enqueue"},
+    "submit/span": {"worker.py:put_reading_bound"},
     "flush-section/info": set(),
     "rebind/shutdown": set(),
     "swap/shutdown": set(),
@@ -156,7 +156,9 @@ def test_a_handlers_level_or_traced_call_re_enters_only_where_designed(
     thread holds, which is FR-005's admitted re-entry. Two rows make one each: the orphan log
     re-enters ``_state._lock`` in ``_note_orphan_emit`` (``_arm_and_hand`` until SPEC-098), and
     the traced call's submit re-enters the
-    queue's mutex in ``Worker._enqueue``, where its ``put`` runs. Every other row records none.
+    queue's mutex in ``_CountingQueue.put_reading_bound``, where the submit's put runs since
+    SPEC-117 FR-002 (``Worker._enqueue`` before, through ``put_nowait``). Every other row records
+    none.
     """
     record = tmp_path / "reentry.txt"
     probe = _ROOT / "docs/audits/2026-11-14-probes/core-pipeline/spec097_signal_in_section.py"
