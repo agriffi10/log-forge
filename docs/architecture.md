@@ -2157,6 +2157,12 @@ an item leaves this list when a spec closes it, not because the arc names it.
   17 to 23, 0.26 s against 0.34 s; at load up to 49, 0.40 s against 0.35 s. No run went over 1.0 s
   and none came from a closer grace (seed 15 runs no shutdown during the mix, and the 2.0 s grace
   predates both commits). So neither SPEC-116 nor SPEC-117 raised it; it was a starved run.
+  **CI runs these at four workers.** The two `test` legs, and the integration job's run
+  of the unit suite, now run at `-n 4`, one worker per CPU, where they ran at twelve, so their
+  gating items usually see a load near the runner's CPU count rather than two to three times it,
+  though a peak can still pass twice it (pyproject.toml's `addopts` comment carries the
+  measurement). That should make a failure rarer, but it neither keeps a real stall visible nor
+  records a decision, so the gating half stays open.
   **Closed by** a remedy for those items that keeps a real stall visible, or a decision recorded
   as a Known Constraint that the gating job may flake under load. Either way, the change that
   closes it files the soak half as an item of its own under `### Open` and moves the

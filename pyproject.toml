@@ -130,8 +130,9 @@ version = "0.0.0"
 pytest = "^9.0"
 pytest-asyncio = "^1.4.0"        # for testing async @trace (guide Phase 8)
 pytest-cov = "^7.1.0"
-# The suite is sleep-bound, not CPU-bound: it spends most of its wall clock at single-digit
-# CPU, because the bounds this library promises (a 30 s shutdown budget, a backoff, a
+# The suite was sleep-bound, not CPU-bound, when measured at `76db0f17` on a developer's
+# machine (on a 4-CPU runner it no longer is: `addopts` below says why CI runs it at `-n 4`): it
+# spent most of its wall clock at single-digit CPU, because the bounds this library promises (a 30 s shutdown budget, a backoff, a
 # wedged drain) are proved by waiting for them. Two tests block 30 s each. Distributing
 # across processes therefore buys almost the whole wall clock back — measured at `76db0f17`
 # as 133.4 s -> 34.8 s at `-n 12 --dist worksteal`, where caching the dependency install
@@ -188,17 +189,46 @@ testpaths = ["tests"]
 pythonpath = ["src"]             # src layout: make `import log_foundry` work without an install
 asyncio_mode = "auto"            # async test functions run without an explicit marker
 # `-n 12 --dist worksteal` lives HERE rather than in the CI workflow, so the gate a developer runs
-# before pushing is the command CI runs, which adds only coverage flags to it (`ci.yml` gives the
-# exact reproduction and why coverage is not here), at the same parallelism: ~133 s -> ~35 s locally
-# (`76db0f17`), and the pre-push gate is where that difference is actually paid for by a human
-# waiting. It also removes a divergence — with the flags only in CI, an order-dependent failure
-# could appear there and be unreproducible with a bare `poetry run pytest`.
+# before pushing is the command CI runs, with two changes CI makes: coverage flags, and `-n 4` in
+# place of the 12 (below says why; `ci.yml` gives the exact reproduction and why coverage is not
+# here). The 12 buys ~133 s -> ~35 s locally (`76db0f17`), and the pre-push gate is where that
+# difference is actually paid for by a human waiting. `--dist worksteal` stays here for both, and
+# an order-dependent failure CI finds is reproduced by running its command string, which works
+# unchanged on a developer's machine.
 #
 # The suite is sleep-bound, not CPU-bound (~133 s of wall clock at `76db0f17`, at well under 10%
 # CPU), because this library's promises ARE bounds and a bound is proved by waiting for it; two
 # tests in test_orphan_sink_handoff.py block 30 s each. That is why the count is a fixed 12
 # rather than `auto`: workers here are overwhelmingly blocked rather than computing, so `auto` —
 # the CPU count, which is 4 on a GitHub runner — leaves most of the win on the table.
+#
+# CI'S TEST STEPS NO LONGER USE THIS COUNT: the unit-suite steps in `ci.yml` and
+# `integration.yml` pass `-n 4`, which overrides the 12 here, one worker per CPU on a GitHub
+# runner. (A nested bare pytest a test starts, such as `test_model_oracles.py`'s distributed
+# case, still reads 12.) That premise stopped
+# holding there as the suite grew, to more than seven times the tests measured at `76db0f17`. It
+# was timing-bound tests that kept failing py3.13 at 12 workers: the model's invariant 3 bound,
+# which prints the runner's load and read a one-minute load near 10 on 4 CPUs each time, the
+# stamp-walk bound and the fork tests. Measured on runners against `11508cdd`, both legs of each
+# `workflow_dispatch`; the times are pytest's own, over passing legs, and the peak is of the
+# one-minute load sampled every 20 s:
+#
+#     -n 4    16 runs, 1 failed    382 to 536 s    peak load 3.2 to 9.0
+#     -n 6     4 runs, 0 failed    318 to 420 s    peak load 7.3 to 10.9
+#     -n 8     4 runs, 0 failed    288 to 388 s    peak load 10.8 to 14.5
+#     -n 12   18 runs, 4 failed    293 to 436 s    (the count CI used; SPEC-118's runs, nine
+#                                                  of `11508cdd` and nine of SPEC-118's commit
+#                                                  on top of it, which failed 1 and 3)
+#
+# Three failures at 12 missed a time bound; the fourth was a forked child with no output inside
+# its 5 s deadline. The one at 4 was neither:
+# `test_a_tripped_childs_heap_write_replaces_a_dead_entry` found no object landing on a dead
+# sink's id in its setup, an allocator-placement miss that none of the 100 `ci.yml` runs up to
+# 46748698646 had shown before it. Four costs nearer two minutes a leg and is the only count
+# that keeps the load near the CPU count most of the time, which is what those bounds assume. A
+# developer's machine keeps 12: the pre-push gate is where the speed is paid for by a human
+# waiting, and a laptop's CPU count is not a runner's. So does the nightly soak
+# (`model-soak.yml`), a bare pytest whose items took three times as long at 4.
 #
 # `--dist worksteal`, NOT `--dist load`, and this was learned the expensive way. `load` hands each
 # worker a fixed slice up front, so the allocation is a deterministic function of the test list —

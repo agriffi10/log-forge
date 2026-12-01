@@ -80,12 +80,17 @@ jobs:
     # (run 46435506785, py3.13), the CI step's command ran 1.20 times as long as a plain `pytest`
     # in a local pair at comparable load, and three times 452 s x 1.20 is about 1,627 s, rounded
     # up to a whole five minutes: 30. A leg that takes more than a third of this is the signal to
-    # re-derive it by the same rule. It must also
+    # re-derive it by the same rule. Moving the step to `-n 4` kept 30. No `Release` run at that
+    # count existed yet, so the slowest leg came from the 16 `workflow_dispatch` runs measured
+    # against `11508cdd`, which already ran coverage: 567 s of job time (run 46746570808,
+    # py3.12), three times which is about 1,701 s. That leg sits 33 s under the third, so the
+    # next growth of the suite is the re-derive signal. It must also
     # stay well above the 600 s per-test limit plus setup and the rest of the suite, so that a
     # single hung test's thread dump and its "worker crashed" failure reach the log before the job
     # is killed. When many tests hang, later waves of dumps can be cut off along with the end of
-    # the run summary, but the first wave's dumps are already in the log. Raising one of the two
-    # numbers means checking the other.
+    # the run summary, but the first wave's dumps are already in the log. A wave is up to one hung
+    # test per worker, so the step's `-n` is a third number in this: raising any of the three
+    # means checking the others.
     timeout-minutes: 30
     strategy:
       fail-fast: false   # report both legs; one version failing shouldn't hide the other's result
@@ -144,12 +149,12 @@ jobs:
       - name: Type check (mypy)
         run: poetry run mypy
 
-      # The pre-push gate's pytest with coverage flags added and nothing else changed: the parallel
-      # flags (`-n 12 --dist worksteal`) still come from `addopts` in pyproject.toml, where the
-      # reasoning and measurements for the worker count live. To reproduce this step exactly, run
-      # the same string locally, unchanged:
+      # The pre-push gate's pytest with two changes: coverage flags, and `-n 4`, one worker per
+      # CPU on this runner, which overrides the `-n 12` in `addopts`. `--dist worksteal` still
+      # comes from `addopts` in pyproject.toml, where the reasoning and measurements for both
+      # worker counts live. To reproduce this step exactly, run the same string locally, unchanged:
       #
-      #   poetry run pytest --cov --cov-report=term --cov-report="markdown-append:${GITHUB_STEP_SUMMARY:-/dev/null}"
+      #   poetry run pytest -n 4 --cov --cov-report=term --cov-report="markdown-append:${GITHUB_STEP_SUMMARY:-/dev/null}"
       #
       # The total is written twice: by the terminal report in this log, and to the job's step
       # summary. `GITHUB_STEP_SUMMARY` is read by the shell, never through an expression, and is
@@ -177,4 +182,4 @@ jobs:
       #
       # To debug serially, `-n 0` overrides the parallelism.
       - name: Test (pytest)
-        run: poetry run pytest --cov --cov-report=term --cov-report="markdown-append:${GITHUB_STEP_SUMMARY:-/dev/null}"
+        run: poetry run pytest -n 4 --cov --cov-report=term --cov-report="markdown-append:${GITHUB_STEP_SUMMARY:-/dev/null}"
