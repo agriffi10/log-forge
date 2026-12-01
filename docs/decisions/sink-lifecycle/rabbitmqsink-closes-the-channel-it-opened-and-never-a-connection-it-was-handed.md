@@ -1,7 +1,7 @@
 ---
 type: Decision
 title: "`RabbitMQSink` closes the channel it opened, and never a connection it was handed"
-description: "`RabbitMQSink`'s release closes and drops the channel in both modes, and closes and drops the connection only when the sink opened it; a connection passed as `connection=` is left open and its reference kept, so the sink never opens a connection of its own in its place. The ownership test is written once, in `_reset`, which `_release` calls. This speaks for `RabbitMQSink` alone. (SPEC-107)"
+description: "`RabbitMQSink`'s release closes and drops the channel in both modes, and closes and drops the connection only when the sink opened it; a connection passed as `connection=` is left open and its reference kept, so the sink never opens a connection of its own in its place. The ownership test is written once, in `_reset`, which `_release` calls. A process closes only a connection it opened: in any other, a forked child, `close()` returns before the guard, `_reset` drops its references unclosed, and a borrowed sink opens no channel, refusing each later publish. (SPEC-107, SPEC-118)"
 ---
 
 **Andrew's choice, 2026-11-27: "Fix the behaviour".** The README's *Ownership* rule says an
@@ -68,7 +68,45 @@ After `shutdown()` the library still holds the closed sink, and the sink still h
 reference, so the caller's connection object stays reachable through the library until a later
 `configure()` replaces the sink; at `71fb3b9c` the reference was dropped at close.
 
-**What this does not settle.** It speaks for `RabbitMQSink` alone and rules on no other sink.
+**A process closes only a connection it opened itself** (SPEC-118 FR-003, the coordinator's ruling
+in its plan review of 2026-12-01). The sink records `_conn_pid`, the process that opened the
+connection it holds: the constructing process, and again whichever process `_active_channel` opens
+a connection in through `_connect()`. A borrowed connection is never replaced, so for a borrowed
+sink it stays the constructing process. `close()` returns at once, before the guard, in any other
+process, touching neither the guard, the channel nor the connection, owned or borrowed, though
+it marks the sink closed in that process (`_closed_in`, no lock) so every later round there is
+refused before any I/O with a final refusal, "a forked child closed it", as
+`NATSSink.close` and `SQLiteSink.close` compare their pid first, because a lock a parent thread held
+at the fork may still be held in the child. `_reset` closes the channel, and an owned connection,
+only in that process; anywhere else it drops the channel's reference and an owned connection's
+without closing either, and keeps a borrowed connection's reference, as in every process. Measured
+on Linux with pika 1.4.4 against a real broker (M4 in `spec-118-measurements.md`): a child's
+`close()` of the inherited channel ended the parent's channel on the broker, so on a borrowed
+connection with `confirm` off the parent's next `emit` returned with `losses()` at zero and its
+event never reached the queue, the broker having closed the caller's connection; with `confirm` on
+that event was counted `failed`; and on an owned connection the parent's next `emit` hung. macOS
+showed none of it in the same runs. The same release ran in a child that never called `close()`,
+after a failed `_active_channel()`, a `basic_publish` that raised anything but a broker refusal, or
+a failed confirm probe, so `_reset` compares the pid too. A child's next publish after a failed one
+therefore reconnects when the sink owns its connection, and from then on that child closes and
+resets what it opened through the guard as the parent does. ~~On a borrowed connection it opens a
+new channel over the parent's socket, and never closes either.~~ **Superseded by Andrew's ruling of
+2026-12-01, refuse after a failure:** on a borrowed connection the child opens nothing; that publish
+and every later one in the child is refused through `_refusal.final_refusal`, `REJECTED`, counted in
+`failed` with the sink's usual loss line and never resent. Each process's copy of a pika connection
+numbers its channels on its own, so a channel the child opened took the number the parent's copy
+would open next, and the caller's own next `channel()` on that connection made the broker close it,
+`504 CHANNEL_ERROR - second 'channel.open' seen`, losing the caller's publish and the sink's next
+event (measured by SPEC-118's second diff review on Linux with pika 1.4.4). A channel is therefore
+only ever opened on the process's own connection, so `_active_channel`'s close of a channel whose
+`confirm_delivery` raised is always that process's to send. Until its first failed publish a child
+publishes over the inherited channel, unchanged; a borrowed child that inherited no channel refuses
+from its first publish, since its first `channel()` would collide with the parent's first. The store of `None` over the connection stays
+inside the ownership test's body, so `_reset` is still the one place that test is written.
+`tests/test_sinks_rabbitmq_fork.py` holds it under a real `os.fork`, and
+`tests/integration/test_rabbitmq.py` against a real broker, which reddens only on Linux.
+
+~~**What this does not settle.**~~ It speaks for `RabbitMQSink` alone and rules on no other sink.
 `AzureEventHubsSink` and `NATSSink` each close an injected client at close today~~, against the same
 README sentence, and whether those sinks or that sentence's universal wording move has not been
 decided~~. The sentence moved on 2026-11-29 and now names the two as its exceptions
@@ -76,7 +114,10 @@ decided~~. The sentence moved on 2026-11-29 and now names the two as its excepti
 "`AzureEventHubsSink` and `NATSSink` each close a client the caller passed in…"). Nor does it
 touch a forked child: `RabbitMQSink` compares no pid, so a caller's own `close()` in a child runs
 the same release as in the parent (§12, "`RabbitMQSink.close()` in a forked child closes the
-channel and the owned connection it inherited").
+channel and the owned connection it inherited"). **Retired by SPEC-118: this paragraph is kept as
+it read, and neither half holds now.** The first half was answered by Andrew's ruling Q10 of 2026-11-30, under which every
+sink leaves an injected client open: *A sink's own `close()` leaves an injected client open, and a roster derived from the constructors holds every sink to it* (`docs/decisions/sink-lifecycle/`). The fork half was answered by FR-003, the
+paragraph above.
 
 **Rejected:**
 
@@ -84,14 +125,36 @@ channel and the owned connection it inherited").
 - **A second ownership test in `_release`.** Two statements of one rule drifted apart once; one
   statement and a guard over the module cannot.
 - **An argument that restores the old close.** A caller who wants the connection closed closes it.
-- **A roster over every sink that takes an injected client.** None exists, and building one would
-  rule on sinks this decision does not change.
+- ~~**A roster over every sink that takes an injected client.** None exists, and building one would
+  rule on sinks this decision does not change.~~ Built by SPEC-118 FR-002, once ruling Q10 had
+  ruled on every sink: *A sink's own `close()` leaves an injected client open, and a roster derived from the constructors holds every sink to it* (`docs/decisions/sink-lifecycle/`).
 
 **Do NOT** close a borrowed connection in any release; do NOT store `None` over a borrowed
-connection's reference; do NOT write the ownership test a second time; do NOT read this as the
-rule for another sink.
+connection's reference; do NOT write the ownership test a second time; do NOT close a channel or
+connection in a process other than the one that opened the connection; do NOT read this as the
+rule for another sink, whose rule is *A sink's own `close()` leaves an injected client open, and a roster derived from the constructors holds every sink to it* (`docs/decisions/sink-lifecycle/`).
 
 ## History
+
+### 2026-12-01
+
+- **Refined again** by SPEC-118, on Andrew's ruling of 2026-12-01 after its second diff review:
+  refuse after a failure. A borrowed sink's forked child opens no channel on the inherited
+  connection; after its first failed publish every publish in that child is refused, counted and
+  not retried, while an owned sink's child still reconnects with a connection of its own. It
+  replaces the borrowed child's reopening of a channel over the parent's socket, which closed the
+  caller's connection on a channel-number collision. The fence gains the refusal.
+- **Refined** by SPEC-118. FR-003, on the coordinator's ruling in the plan review: a process sends
+  close frames only on a connection it opened itself, keyed on `_conn_pid`, compared in `close()`
+  before the guard and in `_reset`, which in any other process drops its references without
+  closing; a child that reconnected closes its own normally. The *The ownership test is written
+  once* paragraph stays true, since `_reset` is still that one place. FR-001 and FR-002, under
+  Andrew's ruling Q10 of 2026-11-30: `AzureEventHubsSink` and `NATSSink` leave an injected client
+  open too, and a roster derived from the constructors holds every sink to it, so *What this does
+  not settle* is retired, the rejected roster bullet is struck with a pointer, and the "do NOT
+  read this as the rule for another sink" line points to the new decision. The fence gains the
+  fork clause and loses "This speaks for `RabbitMQSink` alone", which the new decision now says
+  for every sink.
 
 ### 2026-11-29
 

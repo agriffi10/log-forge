@@ -505,6 +505,14 @@ def test_an_emit_override_counts_a_lost_batch_once_per_emit_call_as_1x(
 def test_a_forked_child_completes_an_emit_while_the_parent_holds_the_counter_lock(
     name: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
+    """A child's ``emit`` completes though a parent thread held the counters' lock at the fork.
+
+    Two sinks complete it by refusing: ``NATSSink``'s child acquired no loop, and the rig's
+    ``RabbitMQSink`` is borrowed and opened no channel before the fork, so its child, which opens
+    no channel on a connection it did not open (SPEC-118 FR-003, Andrew's ruling of 2026-12-01),
+    refuses the publish and counts it. The refusal still takes the counters' lock, so the repair
+    is exercised either way.
+    """
     sink = _build(name, monkeypatch, tmp_path)
     owner = sink if name != "SocketTransport" else None
     if owner is not None:
@@ -539,5 +547,6 @@ def test_a_forked_child_completes_an_emit_while_the_parent_holds_the_counter_loc
         holder.join(5.0)
         sink.close()
     assert child.finished, f"the child {child.ending}, having written {child.output!r}"
-    expected = "raised SinkDeliveryError 0" if name == "NATSSink" else "returned 1"
+    refusing = ("NATSSink", "RabbitMQSink")
+    expected = "raised SinkDeliveryError 0" if name in refusing else "returned 1"
     assert child.output == expected, child.output

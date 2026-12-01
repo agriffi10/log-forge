@@ -8,7 +8,9 @@ declaration would pass while delivering nothing.
 
 from __future__ import annotations
 
+import contextlib
 import json
+import threading
 import uuid
 from typing import TYPE_CHECKING
 
@@ -17,6 +19,7 @@ import pytest
 
 from log_foundry.sinks.base import SinkDeliveryError
 from log_foundry.sinks.rabbitmq import RabbitMQSink
+from test_fork_lifecycle import run_in_child
 
 if TYPE_CHECKING:
     from integration.conftest import Endpoint
@@ -134,3 +137,142 @@ def test_an_unroutable_confirmed_publish_is_rejected_and_counted(
     assert sink.losses().failed == 1
     lines = [line for line in capfd.readouterr().err.splitlines() if "lost" in line]
     assert any("RabbitMQSink, 1 attempt(s), UnroutableError" in line for line in lines), lines
+
+
+@pytest.mark.parametrize("mode", ["owned", "borrowed"])
+def test_a_forked_childs_close_leaves_the_parents_channel_publishing(
+    services_are_up: dict[str, Endpoint], mode: str
+) -> None:
+    """SPEC-118 FR-003: a child's ``close()`` of an inherited sink sends nothing to the broker.
+
+    One ``emit`` in the parent, then a fork; the child calls ``close()`` twice and leaves through
+    ``os._exit`` under ``run_in_child``'s bound. On Linux at ``a92095fc`` the child's close ended
+    the parent's channel on the broker: with a borrowed connection the parent's next unconfirmed
+    publish was lost uncounted and the broker closed the caller's connection, and with an owned
+    one the parent's next ``emit`` hung (M4). macOS showed no harm in the same runs, so this test
+    reddens only on Linux.
+
+    The parent's next ``emit`` runs on a daemon thread joined under 10 s, so the old code fails
+    the test rather than hanging the job. A join that expires fails at once without closing the
+    sink: the stuck thread holds the sink's guard lock, so a ``close()`` would hang too.
+    """
+    url = f"amqp://guest:guest@{services_are_up['rabbitmq'].url_host}/"
+    queue = f"lf-{uuid.uuid4().hex[:8]}"
+    setup = pika.BlockingConnection(pika.URLParameters(url))
+    setup.channel().queue_declare(queue=queue, durable=True)
+    setup.close()
+
+    borrowed = pika.BlockingConnection(pika.URLParameters(url)) if mode == "borrowed" else None
+    sink = (
+        RabbitMQSink(exchange="", routing_key=queue, url=url)
+        if borrowed is None
+        else RabbitMQSink(exchange="", routing_key=queue, connection=borrowed)
+    )
+    sink.emit([{"n": 1}])
+
+    def work() -> str:
+        sink.close()
+        sink.close()
+        return "closed"
+
+    child = run_in_child(work, timeout=10)
+    assert child.status == 0 and child.output == "closed", child.output
+
+    after = threading.Thread(target=sink.emit, args=([{"n": 2}],), daemon=True)
+    after.start()
+    after.join(10)
+    if after.is_alive():
+        pytest.fail("the parent's emit after the child's close was still blocked after 10 s")
+    losses = sink.losses()
+    sink.close()
+    if borrowed is not None:
+        assert borrowed.is_open, "the broker closed the caller's connection"
+        borrowed.close()
+
+    reader = pika.BlockingConnection(pika.URLParameters(url))
+    channel = reader.channel()
+    bodies = []
+    for _ in range(3):
+        _, _, body = channel.basic_get(queue=queue, auto_ack=True)
+        if body is not None:
+            bodies.append(json.loads(body))
+    channel.queue_delete(queue=queue)
+    reader.close()
+
+    assert [message["n"] for message in bodies] == [1, 2], "the parent's event reached the queue"
+    assert losses.failed == 0
+
+
+def test_the_caller_opens_a_channel_after_a_borrowed_childs_failed_publish(
+    services_are_up: dict[str, Endpoint],
+) -> None:
+    """SPEC-118 FR-003, Andrew's ruling of 2026-12-01: the caller's connection survives the child.
+
+    A borrowed sink publishes once, then a forked child's publish fails and it emits again. At
+    ``46252042`` that second ``emit`` opened channel 2 over the parent's socket; the parent's pika
+    still believed 2 free, so the caller's own next ``channel()`` sent a second ``channel.open``
+    for it and the broker closed the caller's connection (``504 CHANNEL_ERROR``), losing the
+    caller's publish and the sink's next event. Now the child refuses instead of opening a
+    channel, the caller's channel opens, and the queue holds the parent's first event, the
+    caller's message and the sink's next event. The sink's next ``emit`` runs on a daemon thread
+    under a 10 s join, as in the test above.
+    """
+    url = f"amqp://guest:guest@{services_are_up['rabbitmq'].url_host}/"
+    queue = f"lf-{uuid.uuid4().hex[:8]}"
+    setup = pika.BlockingConnection(pika.URLParameters(url))
+    setup.channel().queue_declare(queue=queue, durable=True)
+    setup.close()
+
+    borrowed = pika.BlockingConnection(pika.URLParameters(url))
+    sink = RabbitMQSink(exchange="", routing_key=queue, connection=borrowed, max_retries=0)
+    sink.emit([{"n": 1}])
+
+    def work() -> str:
+        channel = sink._channel
+        real = channel.basic_publish
+
+        def fail_once(*args: object, **kwargs: object) -> None:
+            channel.basic_publish = real
+            raise pika.exceptions.StreamLostError("the child's publish failed")
+
+        channel.basic_publish = fail_once
+        for n in ("child-1", "child-2"):
+            with contextlib.suppress(SinkDeliveryError):
+                sink.emit([{"n": n}])
+        return f"{sink.losses().failed}"
+
+    child = run_in_child(work, timeout=10)
+    assert child.status == 0, child.output
+
+    caller_error: BaseException | None = None
+    try:
+        mine = borrowed.channel()
+        mine.basic_publish(exchange="", routing_key=queue, body=b'{"n": "caller"}')
+        borrowed.process_data_events(time_limit=0.5)
+    except Exception as err:
+        caller_error = err
+    assert caller_error is None, f"the caller's own channel failed: {caller_error!r}"
+    assert borrowed.is_open, "the broker closed the caller's connection"
+
+    after = threading.Thread(target=sink.emit, args=([{"n": 2}],), daemon=True)
+    after.start()
+    after.join(10)
+    if after.is_alive():
+        pytest.fail("the parent's emit after the child was still blocked after 10 s")
+    losses = sink.losses()
+    sink.close()
+    borrowed.close()
+
+    reader = pika.BlockingConnection(pika.URLParameters(url))
+    channel = reader.channel()
+    bodies = []
+    for _ in range(5):
+        _, _, body = channel.basic_get(queue=queue, auto_ack=True)
+        if body is not None:
+            bodies.append(json.loads(body))
+    channel.queue_delete(queue=queue)
+    reader.close()
+
+    assert [message["n"] for message in bodies] == [1, "caller", 2]
+    assert losses.failed == 0
+    assert child.output == "2", "the child's failed publish and its refused one are both counted"

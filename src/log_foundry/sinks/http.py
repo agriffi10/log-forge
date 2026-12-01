@@ -2228,7 +2228,9 @@ class HTTPSink:
             held at construction. ``""`` and ``("", "")`` are refused; a pair with one empty half
             is not.
           body_format: ``"ndjson"`` or ``"json_array"``.
-          timeout: Seconds allowed per request.
+          timeout: Seconds allowed per request, refused when it cannot bound anything or is above
+            ``threading.TIMEOUT_MAX`` (SPEC-118 FR-005), where every ``emit`` failed with
+            ``OverflowError`` from the socket's own wait.
           gzip: Whether to compress the body. Refused beside a caller ``Content-Encoding``, in
             any case, that names a coding other than gzip; beside one naming gzip the body is
             compressed and sent under the caller's header. ``False`` is refused beside one naming
@@ -2290,7 +2292,7 @@ class HTTPSink:
             naming any coding but ``identity``, ``auth`` is
             given beside an ``Authorization`` header in any case, ``auth`` cannot be sent, is
             neither a ``str`` token nor a pair of two ``str``, or is ``""`` or ``("", "")``, the
-            timeout cannot bound anything,
+            timeout cannot bound anything or is above ``threading.TIMEOUT_MAX`` (SPEC-118),
             ``body_format`` is neither of the two this class renders, or ``max_batch_bytes`` is
             not positive — each refused here rather than raised out of every
             ``emit`` or silently ignored for the life of the process (SPEC-049 FR-001, FR-002 and

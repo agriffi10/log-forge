@@ -17,7 +17,7 @@ from log_foundry.sinks._classify import may_have_landed
 from log_foundry.sinks._engine import When, emit_via_deliver, run_context
 from log_foundry.sinks._extras import import_extra
 from log_foundry.sinks._refusal import final_refusal
-from log_foundry.sinks._retry import exact_int, usable_timeout
+from log_foundry.sinks._retry import exact_int, exact_seconds, seconds_text, usable_timeout
 from log_foundry.sinks.base import SinkDeliveryError, SinkLosses
 from log_foundry.sinks.verdict import Outcome, SinkCounters, Verdict
 
@@ -215,6 +215,103 @@ costs no time beyond the wait SPEC-104 already makes, and ends inside the call's
 
 _LOOP_THREAD_NAME = "log-foundry-nats-loop"
 """The name of the daemon thread that runs a sink's event loop for the sink's whole life."""
+
+
+def _judge_connect_timeout(value: float | None) -> float | None:
+    """Judges ``connect_timeout``: refuses one that never connects, floors an unbounded one.
+
+    nats-py gives each connection attempt this long through ``asyncio.wait_for`` (SPEC-118 FR-004,
+    measured as M1 against a real server). ``0``, a negative and ``nan`` never connected to a
+    healthy server, and on macOS 3.13 a ``nan`` killed the sink's loop thread inside ``kqueue``,
+    after which the constructor waited without end; so they are refused. ``inf``, or a value above
+    ``threading.TIMEOUT_MAX``, connected to a healthy server and waited without end on one that
+    accepted the connection and never answered; so it is floored. A floored value is not
+    forwarded, and the driver applies its own default exactly as for ``None``: the sink keeps no
+    copy of a nats-py constant that could drift. The test is ``not exact > 0`` so that ``nan``,
+    which compares false to everything, is refused rather than slipping through.
+
+    Args:
+      value: The caller's ``connect_timeout``, or ``None``.
+
+    Returns:
+      The exact number to forward, or ``None`` to forward nothing.
+
+    Raises:
+      TypeError: Through :func:`~log_foundry.sinks._retry.exact_seconds`, for a non-number.
+      ValueError: For ``0``, a negative or ``nan``.
+    """
+    if value is None:
+        return None
+    exact = exact_seconds(value, "connect_timeout", "NATSSink")
+    if not exact > 0:
+        raise ValueError(
+            f"NATSSink connect_timeout must be a positive number of seconds, not "
+            f"{seconds_text(exact)}; no connection attempt completes within it"
+        )
+    if exact > threading.TIMEOUT_MAX:
+        return None
+    return exact
+
+
+def _judge_reconnect_time_wait(value: float | None) -> float | None:
+    """Judges ``reconnect_time_wait``: floors a negative or ``nan`` to ``0``, an unbounded one away.
+
+    nats-py sleeps this long before retrying a server it tried recently, only when ``now <
+    last_attempt + wait`` (``aio/client.py:1572``), so a negative and ``nan`` behaved exactly as
+    the documented ``0`` (M1: 0.05 s and 0.06 s against 0.06 s for ``0``, against an unreachable
+    server). They are floored to that ``0``, which is forwarded, as ``RotatingFileSink`` floors
+    ``max_bytes=-1`` to ``0``; flooring to the driver's 2 s default instead would change how a
+    working configuration behaves. ``inf``, or a value above ``threading.TIMEOUT_MAX``, made the
+    constructor wait without end against an unreachable server whatever
+    ``max_reconnect_attempts`` said, so it is floored and not forwarded (SPEC-118 FR-004).
+
+    Args:
+      value: The caller's ``reconnect_time_wait``, or ``None``.
+
+    Returns:
+      The exact number to forward, ``0`` for a negative or ``nan``, or ``None`` to forward
+      nothing.
+
+    Raises:
+      TypeError: Through :func:`~log_foundry.sinks._retry.exact_seconds`, for a non-number.
+    """
+    if value is None:
+        return None
+    exact = exact_seconds(value, "reconnect_time_wait", "NATSSink")
+    if not exact >= 0:
+        return 0
+    if exact > threading.TIMEOUT_MAX:
+        return None
+    return exact
+
+
+def _judge_drain_timeout(value: float | None) -> float | None:
+    """Judges ``drain_timeout``: the close's own deadline, forwarded only when it bounds it.
+
+    nats-py reads this option only in ``Client.drain()``, which the sink has not called since
+    SPEC-061, and it is refused beside ``client=``, so the forwarded value bounds nothing and
+    every value of the type works (SPEC-118 FR-004). What it does bound is the sink's own close
+    deadline, through :func:`~log_foundry.sinks._retry.usable_timeout`, called here by name and
+    exactly once. A value that call replaces with :data:`DEFAULT_CLOSE_TIMEOUT` (``0``, a
+    negative, ``nan``, ``inf`` or one above ``threading.TIMEOUT_MAX``) is floored and no longer
+    forwarded. The test is identity, ``judged is exact``, not equality, so a caller's ``1.0``,
+    equal to the default, is still forwarded: ``usable_timeout`` returns the very number it was
+    given when it keeps it.
+
+    Args:
+      value: The caller's ``drain_timeout``, or ``None``.
+
+    Returns:
+      The exact number to forward and use as the close deadline, or ``None`` for neither.
+
+    Raises:
+      TypeError: Through :func:`~log_foundry.sinks._retry.exact_seconds`, for a non-number.
+    """
+    if value is None:
+        return None
+    exact = exact_seconds(value, "drain_timeout", "NATSSink")
+    judged = usable_timeout(exact, DEFAULT_CLOSE_TIMEOUT)
+    return exact if judged is exact else None
 
 
 def _driver_timeout(remaining: float, ceiling: float) -> float:
@@ -634,19 +731,27 @@ class NATSSink:
           subject: The subject to publish to.
           client: A ``nats-py``-shaped client to borrow, or ``None`` to connect one. A borrowed
             client is never probed, confirmed or drained, because the sink cannot drive a loop it
-            did not connect it on (SPEC-061, M10).
+            did not connect it on (SPEC-061, M10), and since SPEC-118 FR-001 it is never closed
+            either: :meth:`close` leaves it open for the caller to manage, as every other sink
+            leaves an injected client.
           jetstream: Whether to publish through JetStream.
           servers: The server URL used when connecting.
           publish_timeout: Seconds one whole :meth:`emit` may spend, floored by
             :func:`~log_foundry.sinks._retry.usable_timeout` as ``KafkaSink`` floors its flush
             (SPEC-047 FR-001). It applies to an injected ``client=`` too: it is this sink's own
             bound over its own loop, not a request made of the driver at connect time. **Since
+            SPEC-118 FR-006** a value above ``threading.TIMEOUT_MAX`` is floored to the default
+            as ``inf`` is. **Since
             SPEC-114** it bounds each round, and ``emit`` makes up to two (FR-005). The floored
             value is also declared, privately, as ``_log_foundry_call_budget``, which the worker
             reads to cap a backlog batch at half of one round at the rate it measured (FR-006);
             a later assignment to ``publish_timeout`` is not seen there.
           connect_timeout: Seconds the driver may spend on one connection attempt, or ``None``
-            to pass nothing and leave the driver's own default (SPEC-047 FR-002).
+            to pass nothing and leave the driver's own default (SPEC-047 FR-002). **Judged
+            since SPEC-118 FR-004** by :func:`_judge_connect_timeout`: ``0``, a negative or
+            ``nan`` is refused, since no connection attempt completes within it, and ``inf`` or
+            a value above ``threading.TIMEOUT_MAX`` is floored, forwarding nothing, as ``None``
+            does. Any other number is forwarded as the exact number it holds.
           max_reconnect_attempts: Attempts the driver makes before giving up, or ``None`` to
             pass nothing. This is what governs the *initial* connect too, which is why the
             constructor blocked for a measured 120.17 s against a dead server at the driver's
@@ -672,6 +777,10 @@ class NATSSink:
             ``int`` subclass is read as the ``int`` it holds, and that exact ``int`` is what the
             driver receives.
           reconnect_time_wait: Seconds between reconnect attempts, or ``None`` to pass nothing.
+            **Judged since SPEC-118 FR-004** by :func:`_judge_reconnect_time_wait`: a negative
+            or ``nan`` is floored to ``0``, the documented value it already behaved as, and
+            ``0`` is forwarded; ``inf`` or a value above ``threading.TIMEOUT_MAX`` is floored and
+            forwards nothing.
           drain_timeout: ~~Seconds ``Client.drain`` may spend, or ``None`` to pass nothing. It is
             forwarded because it does bound the driver's subscription drain, but it is **not**
             what bounds :meth:`close`: ``drain()`` ends with a ``flush()`` carrying the driver's
@@ -680,8 +789,10 @@ class NATSSink:
             section 12.~~ **Superseded by SPEC-061 FR-004:** this is now the deadline of the
             sink's own :meth:`close` sequence, :data:`DEFAULT_CLOSE_TIMEOUT` when ``None``, and a
             value that bounds nothing (zero, negative, ``inf``, ``NaN``) falls back to that default
-            through :func:`~log_foundry.sinks._retry.usable_timeout`. The raw value is still
-            forwarded to ``nats.connect`` exactly as SPEC-047 FR-002 requires, and the driver
+            through :func:`~log_foundry.sinks._retry.usable_timeout`. ~~The raw value is still
+            forwarded to ``nats.connect`` exactly as SPEC-047 FR-002 requires~~ **Superseded by
+            SPEC-118 FR-004:** a value that falls back is no longer forwarded, and any other is
+            forwarded and is the close deadline (:func:`_judge_drain_timeout`). The driver
             option it sets no longer bounds anything the sink calls, because the sink no longer
             calls ``drain()``.
 
@@ -696,9 +807,15 @@ class NATSSink:
             rather than reading ``options``, which stays the forwarded set, so
             ``nats.connect(servers or …, **supplied)`` never receives ``servers`` twice.
             ``publish_timeout`` is deliberately outside the set: it is this sink's own bound and
-            applies to any client. Also if ``max_reconnect_attempts`` is non-positive.
+            applies to any client. Also if ``max_reconnect_attempts`` is non-positive, or
+            ``connect_timeout`` is ``0``, negative or ``nan`` (SPEC-118 FR-004). The judged
+            arguments are judged before the conflict with ``client=``, which still tests the
+            caller's raw values, so a floored value beside ``client=`` is refused as before.
           TypeError: If ``max_reconnect_attempts`` is given and is not an ``int`` (SPEC-066),
             judged first, before the conflict with ``client=`` and before any loop is created.
+            Likewise, after it and in signature order, if ``connect_timeout``,
+            ``reconnect_time_wait`` or ``drain_timeout`` is given and is not an ``int`` or a
+            ``float`` (SPEC-118 FR-004), each type judged before its value.
           ImportError: If the ``nats`` extra is not installed.
           Exception: Whatever the driver raises when connecting.
         """
@@ -714,11 +831,14 @@ class NATSSink:
                 f"terminates the connect loop (measured: 0 and -1 both still blocking at 30 s, "
                 f"one probe past 400 s). 1 is the smallest value that bounds anything."
             )
+        connect = _judge_connect_timeout(connect_timeout)
+        reconnect_wait = _judge_reconnect_time_wait(reconnect_time_wait)
+        drain = _judge_drain_timeout(drain_timeout)
         options: dict[str, object] = {
-            "connect_timeout": connect_timeout,
+            "connect_timeout": connect,
             "max_reconnect_attempts": max_reconnect_attempts,
-            "reconnect_time_wait": reconnect_time_wait,
-            "drain_timeout": drain_timeout,
+            "reconnect_time_wait": reconnect_wait,
+            "drain_timeout": drain,
         }
         supplied = {name: value for name, value in options.items() if value is not None}
         refuse_with_injected(
@@ -737,11 +857,7 @@ class NATSSink:
         self._jetstream = jetstream
         self.publish_timeout = usable_timeout(publish_timeout, DEFAULT_PUBLISH_TIMEOUT)
         self._log_foundry_call_budget = self.publish_timeout
-        self._drain_timeout = (
-            DEFAULT_CLOSE_TIMEOUT
-            if drain_timeout is None
-            else usable_timeout(drain_timeout, DEFAULT_CLOSE_TIMEOUT)
-        )
+        self._drain_timeout = DEFAULT_CLOSE_TIMEOUT if drain is None else drain
         self.log_foundry_counters = SinkCounters()
         self._lock = threading.Lock()
         self._pid = os.getpid()
@@ -814,9 +930,17 @@ class NATSSink:
         is returned, or its exception raised, exactly as if the wait had ended a moment sooner, so
         a ``close()`` that finished on the last tick still marks the sink closed and stops the loop.
 
+        **The wait is capped at ``threading.TIMEOUT_MAX``** (SPEC-118 FR-006). Every caller adds
+        :data:`CALL_SLACK` to a judged timeout, and a judged timeout may be the bound itself, so
+        without the cap ``publish_timeout=threading.TIMEOUT_MAX`` made this wait raise
+        ``OverflowError`` on every round, ``flush`` and ``close`` (measured at ``a92095fc``: the
+        emit counted as raised, ``flush`` raising, and a ``drain_timeout`` there leaving the
+        loop thread running and the sink unclosed). One site covers all three callers.
+
         Args:
           coro: The coroutine to run.
-          bound: Seconds to wait for it, the coroutine's own deadline plus :data:`CALL_SLACK`.
+          bound: Seconds to wait for it, the coroutine's own deadline plus :data:`CALL_SLACK`;
+            waited for at most ``threading.TIMEOUT_MAX``.
 
         Returns:
           Whatever the coroutine returned.
@@ -827,7 +951,7 @@ class NATSSink:
         """
         future = self._submit(coro)
         try:
-            return future.result(bound)
+            return future.result(min(bound, threading.TIMEOUT_MAX))
         except TimeoutError as err:
             if future.done():
                 return future.result()
@@ -1920,8 +2044,14 @@ class NATSSink:
         A failure of ``client.close()``, including the ``TypeError`` M8 measured while
         reconnecting, is absorbed rather than raised.
 
-        An injected client is not drained: its subscriptions are closed rather than drained, and
-        whatever its own ``close()`` flushes is all that is flushed (M10).
+        ~~An injected client is not drained: its subscriptions are closed rather than drained, and
+        whatever its own ``close()`` flushes is all that is flushed (M10).~~ **Superseded by
+        SPEC-118 FR-001** (ruling Q10): an injected client is left open. The sink makes no call on
+        it at all during ``close()``, no ``close``, ``flush`` or ``drain``, and still cancels and
+        settles every task it left on its own loop, stops the loop, joins the thread and marks
+        itself closed. Closing it lost an event: with a real client the caller connected on its
+        own loop, a core event still in the client's buffer never reached a subscriber, and
+        nothing counted it (M5).
 
         Args:
           None.
@@ -1965,13 +2095,15 @@ class NATSSink:
         Step one is the round trip, when it applies (see :meth:`close`), waited for at most the
         whole deadline. Step two runs ``client.close()`` as a task under what remains of the
         deadline, cancelling it on expiry and absorbing any failure from it; a client without a
-        ``close`` attribute skips it. The task's first step runs even when the deadline is already
-        spent, because ``create_task`` schedules it before ``asyncio.wait`` arms its timer and
-        both land in the same loop iteration. Step three cancels every task still pending on the
-        loop, the probe among them now that no PONG can arrive, and gives the cancellations half
-        the join budget to run, so the loop is stopped with nothing "destroyed but pending". The
-        driver's own ``_close`` swallows one cancellation of its own while it waits on its
-        reconnection task, which is why step three cancels again rather than trusting step two's.
+        ``close`` attribute skips it, and so, since SPEC-118 FR-001, does a client the caller
+        injected, which is the caller's to close. The task's first step runs even when the
+        deadline is already spent, because ``create_task`` schedules it before ``asyncio.wait``
+        arms its timer and both land in the same loop iteration. Step three cancels every task
+        still pending on the loop, the probe among them now that no PONG can arrive, and gives
+        the cancellations half the join budget to run, so the loop is stopped with nothing
+        "destroyed but pending". The driver's own ``_close`` swallows one cancellation of its own
+        while it waits on its reconnection task, which is why step three cancels again rather
+        than trusting step two's.
         Step two yields one loop iteration after its cancel, because two ``cancel()`` calls made
         before the task next runs coalesce into a single delivered cancellation: without the
         yield, step three's cancel would merge into step two's, the driver would swallow the one
@@ -2007,7 +2139,7 @@ class NATSSink:
             probe = self._probe
             if probe is not None and probe[0].done() and not probe[0].cancelled():
                 failure = probe[0].exception() or failure
-        close = getattr(self._client, "close", None)
+        close = getattr(self._client, "close", None) if self._owns_client else None
         if close is not None:
             task = self._loop.create_task(close())
             done, _ = await asyncio.wait({task}, timeout=max(0.0, end - time.monotonic()))

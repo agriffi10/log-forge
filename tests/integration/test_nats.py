@@ -12,6 +12,7 @@ import contextlib
 import pathlib
 import socket
 import subprocess
+import threading
 import time
 import uuid
 from typing import TYPE_CHECKING, Self
@@ -547,3 +548,63 @@ def test_a_fan_out_to_two_subjects_of_one_stream_stores_every_event_on_both(
     assert first.losses() == SinkLosses(dropped=0, failed=0)
     assert second.losses() == SinkLosses(dropped=0, failed=0)
     assert multi.failed == 0
+
+
+@pytest.mark.parametrize("jetstream", [False, True], ids=["core", "jetstream"])
+def test_an_injected_client_connected_on_the_callers_loop_is_left_open(
+    stream, jetstream: bool
+) -> None:
+    """SPEC-118 FR-001 AC-5 (ruling Q10): the sink's ``close()`` leaves the caller's client open.
+
+    The caller connects a real client on a loop of its own, on a thread of its own, and injects
+    it. At ``a92095fc`` ``close()`` closed it: the caller's next publish raised
+    ``ConnectionClosedError``, and in core mode the event the sink had accepted, still in the
+    client's buffer, never reached the stream, with ``losses()`` at zero (M5). Now the client is
+    still connected, and the caller's own publish and flush land both events. Every wait on the
+    caller's loop is bounded, and the client, loop and thread are ended in the ``finally``.
+
+    In JetStream mode the publish lands but its ack, awaited on the sink's loop over a client
+    whose response subscription lives on the caller's, does not arrive, so the ``emit`` is
+    counted and raises after the ack wait: the M10 constraint in section 13, the same before and
+    after this change, and outside this test. For the same reason the caller's own follow-up is
+    a core publish in both modes, as M5's was: the client's request inbox was set up on the
+    sink's loop, so a JetStream request from the caller's loop afterwards waits on a loop that
+    no longer runs. The stream binds the subject, so it stores a core publish too.
+    """
+    url, subject, count = stream
+    loop = asyncio.new_event_loop()
+    thread = threading.Thread(target=loop.run_forever, name="spec118-caller-loop", daemon=True)
+    thread.start()
+
+    def on_loop(coro, bound: float = 10.0):
+        return asyncio.run_coroutine_threadsafe(coro, loop).result(bound)
+
+    client = on_loop(nats.connect(url))
+    try:
+        sink = NATSSink(subject, client=client, jetstream=jetstream)
+        if jetstream:
+            with contextlib.suppress(SinkDeliveryError):
+                sink.emit([{"n": 1}])
+        else:
+            sink.emit([{"n": 1}])
+        sink.close()
+        assert client.is_connected and not client.is_closed, "close() closed the caller's client"
+        assert sink._loop.is_closed() and not sink._thread.is_alive()
+
+        async def publish_and_flush() -> None:
+            await client.publish(subject, b'{"n": 2}')
+            await client.flush()
+
+        on_loop(publish_and_flush())
+        deadline = time.monotonic() + 10.0
+        while count() < 2 and time.monotonic() < deadline:
+            time.sleep(0.1)
+        assert count() == 2, "both events reach the stream"
+        if not jetstream:
+            assert sink.losses().failed == 0
+    finally:
+        with contextlib.suppress(Exception):
+            on_loop(client.close())
+        loop.call_soon_threadsafe(loop.stop)
+        thread.join(10)
+        loop.close()

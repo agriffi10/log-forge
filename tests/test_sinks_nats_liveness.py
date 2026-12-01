@@ -1642,15 +1642,19 @@ def test_a_failing_client_close_is_absorbed_and_the_loop_still_stops(monkeypatch
 
 
 @pytest.mark.parametrize("value", [0.3, None, 0, -1, float("inf"), float("nan")])
-def test_drain_timeout_sets_the_close_deadline_and_is_still_forwarded(monkeypatch, value) -> None:
-    # FR-004 AC-5.
+def test_drain_timeout_sets_the_close_deadline_and_is_forwarded_only_when_it_bounds_it(
+    monkeypatch, value
+) -> None:
+    # FR-004 AC-5. ~~The raw value is forwarded unchanged~~ superseded by SPEC-118 FR-004: a value
+    # that falls back to the default (0, -1, inf, nan) is no longer forwarded, since the driver
+    # reads the option only in `drain()`, which the sink never calls; 0.3 is still forwarded.
     kwargs = {} if value is None else {"drain_timeout": value}
     sink, _, module = _build(monkeypatch, factory=StalledFakeNATS, **kwargs)
     _, connect_kwargs = module.calls[0]
-    if value is None:
-        assert "drain_timeout" not in connect_kwargs
+    if value == 0.3:
+        assert connect_kwargs["drain_timeout"] is value, "a value that bounds the close is sent"
     else:
-        assert connect_kwargs["drain_timeout"] is value, "the raw value is forwarded unchanged"
+        assert "drain_timeout" not in connect_kwargs
     expected = 0.3 if value == 0.3 else DEFAULT_CLOSE_TIMEOUT
     assert sink._drain_timeout == expected
 
@@ -1723,14 +1727,15 @@ class CloselessFakeNATS:
         self.calls.append("flush")
 
 
-def test_an_injected_client_is_closed_under_the_deadline_and_never_flushed_or_drained() -> None:
-    # FR-004 AC-10, first and third clauses.
+def test_an_injected_client_is_never_closed_flushed_or_drained_at_close() -> None:
+    # FR-004 AC-10, first and third clauses. ~~Closed under the deadline~~ superseded by SPEC-118
+    # FR-001 (ruling Q10): `close()` makes no call on an injected client at all.
     client = LiveFakeNATS()
     sink = NATSSink("logs", client=client)
     sink.flush()
     assert client.calls == ["flush"] and client.flush_timeouts == [10], "today's bare driver call"
     sink.close()
-    assert client.calls == ["flush", "close"]
+    assert client.calls == ["flush"], "close() adds no call on the caller's client"
 
     client = LiveFakeNATS()
     client.close_gate = asyncio.Event()
@@ -1738,7 +1743,33 @@ def test_an_injected_client_is_closed_under_the_deadline_and_never_flushed_or_dr
     began = time.monotonic()
     sink.close()
     assert time.monotonic() - began <= DEFAULT_CLOSE_TIMEOUT + LOOP_JOIN_TIMEOUT + MARGIN
-    assert client.calls == ["close"]
+    assert client.calls == [], "a close that would block is never called, so it cannot block"
+
+
+def test_a_close_after_an_emit_makes_no_call_on_an_injected_client() -> None:
+    """SPEC-118 FR-001 AC-2: after one ``emit``, ``close()`` calls nothing on the client."""
+    client = LiveFakeNATS()
+    sink = NATSSink("logs", client=client)
+    sink.emit([{"n": 1}])
+    before = len(client.calls)
+    sink.close()
+    assert client.calls[before:] == []
+    assert not sink._thread.is_alive() and sink._loop.is_closed() and sink._closed
+
+
+def test_a_close_after_an_abandoned_publish_makes_no_call_on_an_injected_client() -> None:
+    """SPEC-118 FR-001 AC-2: the abandoned publish task is still settled, the client untouched."""
+    client = LiveFakeNATS()
+    client.publish_gate = asyncio.Event()
+    sink = NATSSink("logs", client=client, publish_timeout=0.2)
+    _timed(lambda: sink.emit([{"n": 1}]))
+    abandoned = list(sink._abandoned)
+    before = len(client.calls)
+    sink.close()
+    assert abandoned, "the publish was abandoned at the budget"
+    assert [c for c in client.calls[before:] if c in ("close", "flush", "drain")] == []
+    assert all(task.done() for task in abandoned), "step three still settles the sink's tasks"
+    assert not sink._thread.is_alive() and sink._loop.is_closed() and sink._closed
 
 
 def test_a_client_without_close_does_not_make_close_raise(monkeypatch) -> None:
@@ -2855,3 +2886,36 @@ def test_a_wait_of_one_window_is_idle_on_the_callers_thread() -> None:
     assert isinstance(error, SinkDeliveryError) and "abandoned at an earlier" in str(error), error
     assert waited >= 1.5 * STALL_BUDGET, f"{waited:.2f}s: the young call did not wait"
     assert cpu.spent < 0.05, f"the caller's thread spent {cpu.spent:.3f}s of CPU waiting"
+
+
+# --- SPEC-118 FR-006: the sink's own waits never exceed threading.TIMEOUT_MAX -------------------
+
+
+def test_a_publish_timeout_at_the_bound_delivers_flushes_and_closes() -> None:
+    """FR-006 AC-2: ``_run`` caps its thread wait, so ``TIMEOUT_MAX + CALL_SLACK`` never reaches it.
+
+    At ``a92095fc`` every ``emit`` was counted as raised and every ``flush()`` raised
+    ``OverflowError``, because each ``_run`` bound is the judged timeout plus one second.
+    """
+    client = LiveFakeNATS()
+    sink = NATSSink("logs", client=client, publish_timeout=threading.TIMEOUT_MAX)
+    assert sink.publish_timeout == threading.TIMEOUT_MAX
+    sink.emit([{"n": 1}])
+    sink.flush()
+    sink.close()
+    assert len(client.published) == 1
+    assert sink.losses() == SinkLosses(dropped=0, failed=0)
+    assert not sink._thread.is_alive() and sink._loop.is_closed()
+
+
+def test_a_drain_timeout_at_the_bound_closes_and_stops_the_loop(monkeypatch) -> None:
+    """FR-006 AC-3: the close's own bound is capped too, so the sink is closed and its thread ends.
+
+    At ``a92095fc`` ``close()`` raised ``OverflowError`` here and left the loop thread running and
+    the sink unclosed, and every later ``close()`` raised again.
+    """
+    sink, fake, _ = _build(monkeypatch, drain_timeout=threading.TIMEOUT_MAX)
+    assert sink._drain_timeout == threading.TIMEOUT_MAX
+    sink.close()
+    assert sink._closed and "close" in fake.calls
+    assert not sink._thread.is_alive() and sink._loop.is_closed()

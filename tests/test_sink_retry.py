@@ -15,6 +15,7 @@ import sys
 import threading
 import time
 import types
+from typing import TYPE_CHECKING, Any
 
 import pytest
 
@@ -26,6 +27,9 @@ from log_foundry.sinks._retry import clamp_server_delay, usable_timeout, wait
 from log_foundry.sinks.http import DEFAULT_MAX_RETRY_AFTER, HTTPSink
 from log_foundry.worker import Worker
 from test_sinks_http import FakeOpener, FakeResponse
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
 
 # --- FR-001: Retry-After is bounded and sign-checked ---------------------------------------
 
@@ -1475,3 +1479,301 @@ def test_wait_budget_reads_a_bool_or_subclass_as_the_exact_builtin(
     returned = wait_budget(value, "timeout")
     assert returned == held
     assert type(returned) is kind
+
+
+# --- SPEC-118 FR-005: require_timeout refuses above threading.TIMEOUT_MAX ------------------------
+
+_ABOVE = [1e10, 10**400]
+"""Two values above the bound: a float the socket refuses, and an int no float can hold."""
+
+
+def _census() -> dict[str, tuple[Callable[[float], object], str]]:
+    """Every argument ``require_timeout`` judges, as ``id -> (build(value), message prefix)``.
+
+    The HTTP rows come from ``test_sinks_http_render._RECIPES``, so every shipped ``HTTPSink``
+    subclass is built, each refusal naming its own class.
+    """
+    from log_foundry.sinks.clickhouse import ClickHouseSink
+    from log_foundry.sinks.logstash import LogstashSink
+    from log_foundry.sinks.mongodb import MongoDBSink
+    from log_foundry.sinks.rabbitmq import RabbitMQSink
+    from log_foundry.sinks.syslog import SyslogSink
+    from test_sinks_http_render import _RECIPES
+
+    rows: dict[str, tuple[Callable[[float], object], str]] = {
+        "HTTPSink.timeout": (lambda v: HTTPSink("http://x", timeout=v), "HTTPSink timeout"),
+        "LogstashSink-url.timeout": (
+            lambda v: LogstashSink("http://x", timeout=v),
+            "HTTPSink timeout",
+        ),
+        "SyslogSink-tcp.timeout": (
+            lambda v: SyslogSink("127.0.0.1", 1, transport="tcp", timeout=v),
+            "SocketTransport timeout",
+        ),
+        "SyslogSink-udp.timeout": (
+            lambda v: SyslogSink("127.0.0.1", 1, transport="udp", timeout=v),
+            "SocketTransport timeout",
+        ),
+        "LogstashSink-tcp.timeout": (
+            lambda v: LogstashSink(host="127.0.0.1", port=1, transport="tcp", timeout=v),
+            "SocketTransport timeout",
+        ),
+        "ClickHouseSink.send_receive_timeout": (
+            lambda v: ClickHouseSink("t", send_receive_timeout=v),
+            "ClickHouseSink send_receive_timeout",
+        ),
+        "MongoDBSink.socket_timeout": (
+            lambda v: MongoDBSink(
+                uri="mongodb://x", database="d", collection="c", socket_timeout=v
+            ),
+            "MongoDBSink socket_timeout",
+        ),
+        "MongoDBSink.server_selection_timeout": (
+            lambda v: MongoDBSink(
+                uri="mongodb://x", database="d", collection="c", server_selection_timeout=v
+            ),
+            "MongoDBSink server_selection_timeout",
+        ),
+    }
+    for name in ("blocked_connection_timeout", "socket_timeout", "stack_timeout"):
+        rows[f"RabbitMQSink.{name}"] = (
+            lambda v, name=name: RabbitMQSink(
+                exchange="", routing_key="q", url="amqp://x", **{name: v}
+            ),
+            f"RabbitMQSink {name}",
+        )
+    for cls_name, recipe in _RECIPES.items():
+        rows[f"{cls_name}.timeout"] = (
+            lambda v, recipe=recipe: recipe(timeout=v),
+            f"{cls_name} timeout",
+        )
+    return rows
+
+
+_CENSUS_IDS = sorted(_census())
+
+
+@pytest.fixture
+def no_build(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Records any attempt to build a client, connection or socket, and refuses it.
+
+    ``MongoDBSink`` resolves the ``pymongo`` module before it judges its timeouts and builds the
+    ``MongoClient`` after, so its stand-in module imports and its ``MongoClient`` refuses: the
+    client is what must not be built, and without the extra the import itself raises first.
+    """
+    import socket
+
+    from log_foundry.sinks import clickhouse, mongodb, rabbitmq
+    from log_foundry.sinks.rabbitmq import RabbitMQSink
+
+    built: list[str] = []
+
+    def refuse(what: str) -> Callable[..., object]:
+        def call(*args: object, **kwargs: object) -> object:
+            built.append(what)
+            raise AssertionError(f"{what} was built before the timeout was judged")
+
+        return call
+
+    for module in (clickhouse, rabbitmq):
+        monkeypatch.setattr(module, "import_extra", refuse(f"{module.__name__}.import_extra"))
+    monkeypatch.setattr(
+        mongodb,
+        "import_extra",
+        lambda *a: types.SimpleNamespace(MongoClient=refuse("pymongo.MongoClient")),
+    )
+    monkeypatch.setattr(RabbitMQSink, "_connect", refuse("RabbitMQSink._connect"))
+    monkeypatch.setattr(socket, "socket", refuse("socket.socket"))
+    monkeypatch.setattr(socket, "create_connection", refuse("socket.create_connection"))
+    return built
+
+
+def test_the_require_timeout_census_is_every_caller() -> None:
+    """FR-005: the census above covers every ``require_timeout`` call in ``src/``, as a multiset.
+
+    Read from the AST of every module under ``src/log_foundry``, so a seventh call site fails here
+    naming its module and function rather than going unjudged by the census test below.
+    ``mongodb.py`` judges two arguments in one function and counts twice.
+    """
+    import ast
+    from collections import Counter
+
+    root = pathlib.Path(__file__).resolve().parents[1] / "src" / "log_foundry"
+    found: Counter[tuple[str, str]] = Counter()
+    for path in sorted(root.rglob("*.py")):
+        if path.name == "_retry.py":
+            continue
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for func in ast.walk(tree):
+            if not isinstance(func, ast.FunctionDef):
+                continue
+            for node in ast.walk(func):
+                if (
+                    isinstance(node, ast.Call)
+                    and isinstance(node.func, ast.Name)
+                    and node.func.id == "require_timeout"
+                ):
+                    found[(path.name, func.name)] += 1
+    assert found == Counter(
+        {
+            ("_socket.py", "__init__"): 1,
+            ("http.py", "__init__"): 1,
+            ("clickhouse.py", "__init__"): 1,
+            ("mongodb.py", "_client_bounds"): 2,
+            ("rabbitmq.py", "__init__"): 1,
+        }
+    ), found
+
+
+@pytest.mark.parametrize("value", _ABOVE, ids=["1e10", "10**400"])
+@pytest.mark.parametrize("caller", _CENSUS_IDS)
+def test_a_timeout_above_the_bound_is_refused_where_it_is_written(
+    caller: str, value: float, no_build: list[str]
+) -> None:
+    """FR-005 AC-1 and AC-5: refused by name before anything is built, on every caller.
+
+    ``RabbitMQSink``'s three arguments and the UDP ``SocketTransport.timeout`` accepted ``1e10``
+    and delivered at ``a92095fc``; their refusal is the approved 1.x change of Andrew's ruling of
+    2026-12-01.
+    """
+    build, prefix = _census()[caller]
+    with pytest.raises(ValueError) as info:
+        build(value)
+    assert type(info.value) is ValueError
+    shown = repr(value) if isinstance(value, float) else str(value)
+    assert str(info.value) == (
+        f"{prefix} must be at most threading.TIMEOUT_MAX (9223372036.0) seconds, not {shown}"
+    )
+    assert no_build == []
+
+
+def test_timeout_max_itself_is_accepted_exact() -> None:
+    """FR-005 AC-2, first half: the bound is inclusive and comes back as the very float."""
+    from log_foundry.sinks._retry import require_timeout
+
+    returned = require_timeout(threading.TIMEOUT_MAX, "timeout", "OwnerSink")
+    assert returned == threading.TIMEOUT_MAX and type(returned) is float
+
+
+def test_an_http_sink_at_timeout_max_delivers_to_a_local_server() -> None:
+    """FR-005 AC-2, second half: a real request with the bound as its socket timeout delivers."""
+    import http.server
+
+    from test_sinks_http import _serve
+
+    bodies: list[bytes] = []
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_POST(self) -> None:
+            bodies.append(self.rfile.read(int(self.headers["Content-Length"])))
+            self.send_response(200)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+        def log_message(self, *args: object) -> None:
+            pass
+
+    server, thread, port = _serve(Handler)
+    try:
+        sink = HTTPSink(f"http://127.0.0.1:{port}/", timeout=threading.TIMEOUT_MAX, max_retries=0)
+        sink.emit([{"n": 1}])
+        assert sink.losses().failed == 0
+        sink.close()
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(5)
+    assert len(bodies) == 1 and [json.loads(line) for line in bodies[0].splitlines()] == [{"n": 1}]
+
+
+def test_the_value_just_above_the_bound_is_refused() -> None:
+    """FR-005 AC-3: the next float past ``threading.TIMEOUT_MAX`` is on the refused side."""
+    from log_foundry.sinks._retry import require_timeout
+
+    above = math.nextafter(threading.TIMEOUT_MAX, math.inf)
+    with pytest.raises(ValueError, match=r"must be at most threading\.TIMEOUT_MAX"):
+        require_timeout(above, "timeout", "OwnerSink")
+
+
+@pytest.mark.parametrize(
+    ("value", "shown"),
+    [(-(10**400), None), (0, "0"), (math.inf, "inf"), (math.nan, "nan")],
+    ids=["-10**400", "0", "inf", "nan"],
+)
+def test_the_lower_refusals_keep_their_message(value: float, shown: str | None) -> None:
+    """FR-005 AC-4: the bound is a second test, after the unchanged first one."""
+    from log_foundry.sanitize import _int_text
+    from log_foundry.sinks._retry import require_timeout
+
+    text = _int_text(int(value)) if shown is None else shown
+    with pytest.raises(ValueError) as info:
+        require_timeout(value, "timeout", "OwnerSink")
+    assert str(info.value) == (
+        f"OwnerSink timeout must be a positive, finite number of seconds, not {text}"
+    )
+
+
+# --- SPEC-118 FR-006: usable_timeout floors above threading.TIMEOUT_MAX --------------------------
+
+
+@pytest.mark.parametrize(
+    "value",
+    [1e10, 10**400, math.nextafter(threading.TIMEOUT_MAX, math.inf)],
+    ids=["1e10", "10**400", "nextafter"],
+)
+def test_usable_timeout_floors_above_the_bound(value: float) -> None:
+    """FR-006: a value above the bound is the kind ``inf`` is, so it is the default."""
+    assert usable_timeout(value, 7.5) == 7.5
+
+
+def test_usable_timeout_keeps_the_bound_exact() -> None:
+    """FR-006: the range is (0, TIMEOUT_MAX], so the bound itself is returned as given."""
+    returned = usable_timeout(threading.TIMEOUT_MAX, 7.5)
+    assert returned == threading.TIMEOUT_MAX and type(returned) is float
+
+
+def _floor_side(argument: str, value: float, monkeypatch: pytest.MonkeyPatch) -> float:
+    """Builds the sink owning ``argument`` with ``value`` and returns what it stored."""
+    sink: Any
+    if argument == "KafkaSink.flush_timeout":
+        from log_foundry.sinks.kafka import KafkaSink
+        from sink_rigs import State, _Producer
+
+        sink = KafkaSink("t", producer=_Producer(State()), flush_timeout=value)
+        stored = sink.flush_timeout
+    elif argument == "GooglePubSubSink.overflow_timeout":
+        from log_foundry.sinks.pubsub import GooglePubSubSink
+        from sink_rigs import State, _Publisher
+
+        sink = GooglePubSubSink("t", client=_Publisher(State()), overflow_timeout=value)
+        stored = sink.overflow_timeout
+    elif argument == "NATSSink.publish_timeout":
+        from log_foundry.sinks.nats import NATSSink
+        from test_sinks_nats_liveness import LiveFakeNATS
+
+        sink = NATSSink("logs", client=LiveFakeNATS(), publish_timeout=value)
+        stored = sink.publish_timeout
+    else:
+        from test_sinks_nats_liveness import _build
+
+        sink, _, _ = _build(monkeypatch, drain_timeout=value)
+        stored = sink._drain_timeout
+    sink.close()
+    return float(stored)
+
+
+@pytest.mark.parametrize("value", _ABOVE, ids=["1e10", "10**400"])
+@pytest.mark.parametrize(
+    ("argument", "default"),
+    [
+        ("KafkaSink.flush_timeout", 10.0),
+        ("GooglePubSubSink.overflow_timeout", 30.0),
+        ("NATSSink.publish_timeout", 10.0),
+        ("NATSSink.drain_timeout", 1.0),
+    ],
+)
+def test_each_floor_side_timeout_above_the_bound_stores_its_default(
+    argument: str, default: float, value: float, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """FR-006 AC-1: each of the four ``usable_timeout`` callers stores its module default."""
+    assert _floor_side(argument, value, monkeypatch) == default

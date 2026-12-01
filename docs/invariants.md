@@ -780,7 +780,11 @@ signal — the orphan log, `flush()`, the no-worker swap, the worker build, a sw
 factory wrapper's build and `Worker.retarget` — to returning when the setter calls back into the
 library, and holds `flush()` to the orphan log's rule that no sink is reached before it holds
 its signal; `tests/test_stable_stop_signal.py` holds the drain thread to the same rule, a batch
-offering the sink its own event before it emits (SPEC-098).
+offering the sink its own event before it emits (SPEC-098);
+`tests/test_injected_ownership_roster.py` holds every sink's own `close()` to one ownership rule,
+deriving each argument that hands a sink an object from the constructors and checking every
+injected client, producer, connection, stream and logger by behaviour, so no sink is the twin that
+closes what the caller still uses (SPEC-118).
 
 ## 7. A sink that delivered nothing raises; one that delivered something reports
 
@@ -1107,7 +1111,16 @@ compatibility list of `docs/release-notes/v1.3.0.md` names them. SPEC-112's refu
 the library reads it beneath a sink, reaches one through any object, refuses a call 1.x accepted
 (Andrew's ruling Q1 of 2026-11-30, and his ruling the same day that a sink which keeps accepting
 after `close()` is refused too). It is invariant 13's refusal, the typed consumer makes no such
-call, and the *Changed* section of the pending release notes names it.
+call, and the *Changed* section of the pending release notes names it. Two more under SPEC-118,
+each named in the *Changed* section of the pending release notes: under Andrew's ruling Q10 of
+2026-11-30, `AzureEventHubsSink` and `NATSSink` leave a `producer=` or `client=` the caller passed in
+open at `close()`, where 1.x closed it, so a caller who relied on that close now closes the client
+itself; and under Andrew's ruling of 2026-12-01, a value above `threading.TIMEOUT_MAX` is refused
+at construction on `RabbitMQSink`'s `blocked_connection_timeout`, `socket_timeout` and
+`stack_timeout` and on the UDP `SocketTransport.timeout` (`SyslogSink` and `LogstashSink` with
+`transport="udp"`), four arguments that accepted `1e10` and delivered. That refusal is invariant
+13's, the bound every other `require_timeout` caller refuses too, and the typed consumer makes no
+such call.
 *Guarded:* `tests/test_public_surface.py`, `tests/typed_consumer/` (SPEC-051).
 
 ## 11. A diagnostic names a type, never a value, says what happened, and one module writes them all
@@ -1186,6 +1199,13 @@ no setter, including a member holding a released wrapper's event, SPEC-098),
 `tests/test_sinks_nats_liveness.py` (the `NATSSink` child, under a real `os.fork`),
 `tests/test_sinks_sqlite_fork.py` (the `SQLiteSink` child, under a real `os.fork` and through a
 child's interpreter exit),
+`tests/test_sinks_rabbitmq_fork.py` (the `RabbitMQSink` child, under a real `os.fork`: its
+`close()`, also while a parent thread holds the guard, and the reset after a failed publish close
+nothing on a connection the child did not open, a borrowed child opens no channel after a failed
+publish and refuses the rest, counted, and a child that reconnected or built its own sink closes
+what it opened, SPEC-118) and `tests/integration/test_rabbitmq.py`'s two forked-child tests
+(against a real broker, the parent's next `emit` delivers after a child's `close()`, and the
+caller's own channel and the sink survive a borrowed child's failed publish, SPEC-118),
 `tests/test_file_sink_fork.py` (a file sink's child writes none of its parent's pending tail,
 under a real `os.fork`, SPEC-082),
 `tests/test_invariants_model.py` (a child forked at a step boundary of the sequential driver,
@@ -1212,7 +1232,12 @@ or topic ARN not ending in `.fifo` and a `message_group_id` or `message_deduplic
 that is not FIFO, each before any client is built, through one judgement both sinks call,
 `sinks/_fifo.judge`, which also refuses a queue URL or topic ARN that is not a `str` with a
 `TypeError` naming it; SPEC-112 refused a `sink=` that is, or holds, a sink this process's
-ownership record marks released, with a `ValueError`).
+ownership record marks released, with a `ValueError`; SPEC-118 bounded every timeout at
+`threading.TIMEOUT_MAX`, refusing a value above it through `require_timeout` on every caller and
+flooring it through `usable_timeout`, as `inf` is on each side, and judged `NATSSink`'s
+`connect_timeout`, `reconnect_time_wait` and `drain_timeout` where they are written, refusing a
+`connect_timeout` of `0`, a negative or `nan` and a non-number for any of the three, and flooring
+the rest that cannot bound anything).
 
 *Observable:* no argument a constructor accepted later raises from `emit` or makes `emit` return
 having delivered nothing; no argument is silently ignored because another was given.
@@ -1268,6 +1293,10 @@ refused when not a `bool`, and `ack_wait` for UDP or beside `url=` (SPEC-093);
 `.fifo` suffix refused and `fifo=False` on a `.fifo` name accepted, the first file and
 `tests/test_sinks_sqs_id_failures.py` for an id argument on a standard destination refused, and
 `tests/test_type_doors.py` for a `fifo` that is not a `bool`, each on both FIFO sinks (SPEC-100);
+`tests/test_sink_retry.py` for the `threading.TIMEOUT_MAX` bound, its census deriving every
+`require_timeout` caller from the AST and refusing each above the bound, `tests/test_sinks_nats.py`
+for `NATSSink`'s three float doors, `tests/test_sinks_nats_liveness.py` for its waits at the bound
+and `tests/test_sinks_pubsub.py` for a close past it (SPEC-118);
 `tests/test_sinks_args.py` for the build options refused beside an injected client, and
 `tests/test_injected_client_roster.py`, which derives each constructor's build options and fails
 naming one ignored beside it; `tests/test_extras_sites.py` for a missing extra refused at the

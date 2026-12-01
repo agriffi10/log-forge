@@ -785,6 +785,13 @@ specs:
     depends_on: ["SPEC-068", "SPEC-088", "SPEC-090", "SPEC-091", "SPEC-098", "SPEC-112"]
     arc: "section-12-triage"
     path: "docs/specs/SPEC-117-shutdown-accounting.md"
+  - id: "SPEC-118"
+    title: "Ownership and Argument Doors"
+    description: "Closes four open items in architecture.md §12 for callers who hand a sink their own client or a timeout: AzureEventHubsSink and NATSSink leave an injected client open, as every other sink does, and a roster derived from the constructors holds every sink to that; a forked child's RabbitMQSink.close() touches nothing; NATSSink judges its three float timeouts where they are written; and a timeout above threading.TIMEOUT_MAX is refused or floored instead of failing every emit."
+    spec_status: "Completed"
+    depends_on: ["SPEC-049", "SPEC-061", "SPEC-066", "SPEC-071", "SPEC-107", "SPEC-112", "SPEC-114"]
+    arc: "section-12-triage"
+    path: "docs/specs/SPEC-118-ownership-and-argument-doors.md"
   - id: "SPEC-120"
     title: "The Exit Drain Waits Out an Instant Refusal"
     description: "Closes architecture.md §12's item where a destination that refuses at once during the stop loses the whole exit backlog in milliseconds: once the 1.x retry budget is spent, the exit drain keeps retrying a shipped sink configured bare through the delivery engine, with spaced waits, until the shutdown() deadline, so a destination back inside the caller's budget takes the backlog, at the cost, stated to callers, that a dead destination now holds shutdown() and the exit for their whole timeout."
@@ -830,7 +837,7 @@ arcs:
   - name: "robustness"
     order: ["SPEC-017", "SPEC-018", "SPEC-019", "SPEC-020", "SPEC-021"]
   - name: "section-12-triage"
-    order: ["SPEC-112", "SPEC-113", "SPEC-114", "SPEC-115", "SPEC-116", "SPEC-117", "SPEC-120"]
+    order: ["SPEC-112", "SPEC-113", "SPEC-114", "SPEC-115", "SPEC-116", "SPEC-117", "SPEC-118", "SPEC-120"]
   - name: "serverless-usability"
     order: ["SPEC-013"]
   - name: "sink-delivery-correctness"

@@ -362,10 +362,10 @@ MODULE_FLOORS: dict[str, int] = {
     "test_redis": 2,
     "test_kafka": 4,
     "test_logstash": 2,
-    "test_nats": 13,
+    "test_nats": 17,
     "test_pubsub": 2,
     "test_mongo": 3,
-    "test_rabbitmq": 5,
+    "test_rabbitmq": 8,
     "test_clickhouse": 107,
 }
 """The least each module may contribute to a full run, keyed by file stem.
@@ -378,7 +378,8 @@ A floor is raised by reading a full run's per-module pass counts from the runner
 source: the status characters of each file's progress output on the `-n 0` step, counting the
 continuation lines a long module wraps onto. ``test_clickhouse`` and ``test_postgres`` rose with
 SPEC-113 FR-007's hostile-value corpus (104 and 78 of their cases), so a corpus that stops running
-cannot hide behind the modules' other tests.
+cannot hide behind the modules' other tests. ``test_nats`` and ``test_rabbitmq`` rose to the counts
+of a full run with SPEC-118's injected-client and forked-child tests (two and three cases).
 """
 
 

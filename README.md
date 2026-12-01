@@ -419,7 +419,8 @@ however many swaps are outstanding and whatever races the call (SPEC-045, SPEC-1
 your own class that never receives an event is not closed at exit: close it yourself.** Neither
 is a sink of the library's that holds one of yours, or holds a sink through a `weakref.proxy`,
 nor a `CallbackSink` whose `on_close` you supplied, nor a library sink over a client, producer or
-connection you passed it, since its close calls into yours. And once the library has closed, in
+connection you passed it, which the exit treats as yours, since several such sinks flush or commit
+on it as they close. And once the library has closed, in
 this process, a sink whose close is not entirely the library's (any of those), or while one it
 delivers to is alive, the exit closes none of these, since that sink's `close()` may have reached
 one of them where the library cannot see. If you close one of the
@@ -730,9 +731,9 @@ A few conventions hold across every sink below:
   The tables show the destination-defining arguments only; sinks that retry also take `max_retries`.
 - **Ownership.** A sink's `close()` closes a resource the sink opened itself, except that the four
   AWS sinks and `GooglePubSubSink` never close the client they build, and `KafkaSink` flushes the
-  producer it builds without closing it. It leaves an injected one open for you to manage, except
-  that `AzureEventHubsSink` closes a `producer=` you passed in, and `NATSSink` closes a `client=`
-  you passed in, without flushing or draining it first. When the library calls a sink's `close()`,
+  producer it builds without closing it. It leaves an injected one open for you to manage:
+  `KafkaSink`, `SentrySink` and the stream sinks flush it, and `PostgresSink` and `SQLiteSink`
+  commit on it, and no sink closes it. When the library calls a sink's `close()`,
   and when it may not, is under *`configure(...)`* above.
 - **Forking.** A forked child repairs the library automatically — it rebuilds the worker so it keeps
   delivering, re-initialises every lock (without which the child's *first* log call can deadlock),
@@ -1262,7 +1263,8 @@ outright while its client reports itself disconnected, so a sustained outage mov
 > `close()` is bounded by the sink: `drain_timeout` is now the deadline of its own close sequence,
 > 1 s by default, and the driver's `drain()` is no longer called. An injected `client=` keeps the
 > flag as its only guard and is never probed, because the sink cannot drive a loop it did not
-> connect on. In a forked child the sink refuses rather than reconnects.
+> connect on, and `close()` leaves it open, without closing, flushing or draining it: close it
+> yourself. In a forked child the sink refuses rather than reconnects.
 
 **JetStream publishes carry `Nats-Msg-Id`, and a publish that may have landed is resent.** In
 JetStream mode each publish carries the `Nats-Msg-Id` header `<subject>:<log_id>`, the sink's
@@ -1303,7 +1305,7 @@ keep its `publish_timeout` above `flush_interval` there.
 | `RedisStreamsSink` | `log_foundry.sinks.redis` | `redis` | `RedisStreamsSink(stream, *, url=None, maxlen=None)` — `XADD`. `maxlen` caps the stream (`approximate=True`); trimming happens **at Redis**, after delivery, so it is invisible to `health()` — which is why the default is unbounded |
 | `RedisListSink` | `log_foundry.sinks.redis` | `redis` | `RedisListSink(key, *, url=None, maxlen=None)` — `RPUSH` + `LTRIM` to the newest `maxlen`; same destination-side trimming caveat |
 | `RabbitMQSink` | `log_foundry.sinks.rabbitmq` | `amqp` | `RabbitMQSink(*, exchange, routing_key, url=None, blocked_connection_timeout=None, socket_timeout=None, stack_timeout=None, confirm=False)` — persistent messages; `confirm=True` asks the broker to confirm each publish, at a round trip per message, as above, and a value that is not a `bool` is a `TypeError`; `pika` leaves `blocked_connection_timeout` unset, so a broker under a memory or disk alarm blocks every publish indefinitely — the sink applies `DEFAULT_BLOCKED_CONNECTION_TIMEOUT` (30 s) unless the URL's query names one, and an explicit keyword overrides the URL. **Read from `pika` 1.4.4 and not executed against a broker** — verify it against yours |
-| `NATSSink` | `log_foundry.sinks.nats` | `nats` | `NATSSink(subject, *, jetstream=False, servers=None, publish_timeout=10.0, connect_timeout=None, max_reconnect_attempts=None, reconnect_time_wait=None, drain_timeout=None)` — a non-positive `max_reconnect_attempts` is a `ValueError` at construction, since `nats-py` retires a server from its pool only under `max_reconnect_attempts > 0` and a non-positive value therefore never returns; `publish_timeout` bounds each delivery round (a direct `emit` makes up to two) and applies to an injected `client=` too; the four `None` timeouts are forwarded to `nats.connect` only when set, and passing one with `client=` is a `ValueError` |
+| `NATSSink` | `log_foundry.sinks.nats` | `nats` | `NATSSink(subject, *, jetstream=False, servers=None, publish_timeout=10.0, connect_timeout=None, max_reconnect_attempts=None, reconnect_time_wait=None, drain_timeout=None)` — a non-positive `max_reconnect_attempts` is a `ValueError` at construction, since `nats-py` retires a server from its pool only under `max_reconnect_attempts > 0` and a non-positive value therefore never returns; `publish_timeout` bounds each delivery round (a direct `emit` makes up to two) and applies to an injected `client=` too; the four `None` timeouts are forwarded to `nats.connect` only when set to a value the driver can use; `0`, a negative or `nan` `connect_timeout` is a `ValueError`, a negative or `nan` `reconnect_time_wait` is sent as `0`, and an unbounded `connect_timeout` or `reconnect_time_wait`, or a `drain_timeout` that bounds nothing, is not sent, so the driver's default applies; passing one with `client=` is a `ValueError` |
 | `GooglePubSubSink` | `log_foundry.sinks.pubsub` | `gcp-pubsub` | `GooglePubSubSink(topic, *, client=None, max_pending=None, overflow_timeout=30.0)` — each batch waits up to `overflow_timeout` for its publish futures, and `close()` up to `overflow_timeout` for those still in flight, as above; `max_pending` is still accepted and checked, and has no effect |
 | `AzureEventHubsSink` | `log_foundry.sinks.eventhubs` | `azure-eventhubs` | `AzureEventHubsSink(*, connection_str="…", eventhub=None)` |
 
