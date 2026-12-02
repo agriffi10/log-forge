@@ -1196,8 +1196,8 @@ def test_the_table_and_the_pins_hold_these_counts() -> None:
     }
     assert by == {"reentrant": 504, "factory": 112, "forker": 9, "waiter": 12}
     assert len(table) == 637
-    assert [pin.name for pin in PINS] == ["fork-mid-swap"]
-    assert [departure.name for departure in DEPARTURES] == []
+    assert [pin.name for pin in PINS] == [], "SPEC-121 moved `fork-mid-swap` to a departure"
+    assert [departure.name for departure in DEPARTURES] == ["fork-mid-swap"]
     entered = [cell for cell in table if entry_of(cell) is not None]
     held = [cell for cell in table if withheld(cell)]
     assert len(entered) == 1, "SPEC-116 resolved the two orphan-arm-in-close cells (was 3)"

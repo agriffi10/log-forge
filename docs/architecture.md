@@ -1078,7 +1078,9 @@ def write_ledger(user_id: int):
 This list predates the first line of code; the three questions it carried are settled under
 *Resolved*, and SPEC-021 reconciled it so that nothing here reads as open unless it is. An item
 leaves this section by being *resolved* (with the spec that settled it) or by moving to §13 as a
-stated constraint — never by being deleted quietly.
+stated constraint — never by being deleted quietly. An item recorded rather than built leaves the
+same way, struck and moved under *Resolved*, its struck line naming the §13 entry or the decision
+that records it (SPEC-121).
 
 **What belongs here rather than in §13.** §13 states what the design *will not* do — limits that
 are correct and permanent. This section holds what is genuinely unfinished: a defect nobody has
@@ -1646,17 +1648,7 @@ an item leaves this list when a spec closes it, not because the arc names it.
   and its closes get no wait, as a `shutdown(timeout=0)`'s would. **Closed by** a deferred stop
   keeping its own deadline once the taker's budget is spent, still with every close detached so
   `configure()` keeps its bound, or by a stop deferring only to the change its thread serves.
-- **A child forked while a sink change is in flight sends its spans to the old sink and its orphan
-  logs to the new one** (2026-11-14 audit, finding 6; invariants 12 and 6). `_clear_after_fork`
-  clears the swap token and re-arms the worker's sink (`_lifecycle.py:1749`, `:1764-1766`), and
-  nothing reconciles the worker's sink with the configuration.
-  `docs/audits/2026-11-14-probes/lifecycle/p6_fork_mid_swap.py`, with nothing patched: the child
-  reports `config.sink=B worker.sink=A state=RUNNING swaps_running=0`, its span landed in A and its
-  orphan log in B, and the parent ended with both on B. Nothing was lost in the probe; the events
-  went to a sink the configuration no longer names, and by the frame's reading they do for as long
-  as the child lives. The window is the whole of the swap's first drain, up to 5 s by the lifecycle
-  frame's reading. **Closed by** a forked child rebuilding its worker's sink from its configuration
-  rather than from the state it inherited mid-operation.
+- ~~**A child forked while a sink change is in flight sends its spans to the old sink and its orphan logs to the new one**~~ → **recorded by SPEC-121** in §13 (a child forked mid-change splits its two paths across two sinks); struck and moved under *Resolved*.
 - **A fork from inside a sink's `close()` during a no-worker `shutdown()` leaves the child's
   `_shutdown_running` at −1** (2026-11-14 audit, finding 19; invariant 5's observable).
   `_clear_after_fork` zeroes the count (`_lifecycle.py:1752`) on the premise that no such call
@@ -1686,24 +1678,7 @@ an item leaves this list when a spec closes it, not because the arc names it.
   wait on the stream lock it inherited; the probe's `library` row reading 0 is the second.
 - ~~**A TCP `SyslogSink` or `LogstashSink` counts a frame as accepted when `sendall` returns, so frames written after the peer closed vanish uncounted**~~ → **closed by SPEC-093**; struck and moved under *Resolved*.
 - ~~**A send whose reply is lost is sent again, and the resend is neither counted nor keyed**~~ → **closed by SPEC-095**; struck and moved under *Resolved*.
-- **An event a send may have landed is counted as lost when no later send lands it** (SPEC-095;
-  invariants 2 and 7). A round that marks an event as possibly landed leaves it `RETRYABLE`, so
-  when no later round lands it the event keeps that last round's fate: the run fails, `flush()`
-  is falsy and the event is counted lost although the destination may hold it. SPEC-095 counts
-  the resends in `losses().resent`, which says how many copies may exist, and leaves the fate as
-  it is. The every-reply-lost case, `docs/audits/2026-11-14-probes/sinks/probe_aws_more.py` case 1
-  re-run at `3da245a9`: an `SQSSink` through the real worker whose every call stores its messages
-  and then raises `TimeoutError` holds each of its 10 events 16 times, and reads
-  `SinkLosses(dropped=0, failed=10, resent=150)`, `flush()` falsy with reason `"abandoned"` and
-  `failed_batches=1`, with one resend line and two loss lines. 150 is the extra copies exactly.
-  The two rows `PostgresSink[borrowed]-reply-lost` and
-  `RabbitMQSink[borrowed]-taken-then-raised`, whose borrowed connection the sink may not reopen,
-  are the same shape in the conformance corpus and are held at `lost-but-held` by the
-  `reply-counted-lost` pin of `tests/test_conformance.py`. **The decision that keeps it open:**
-  asked on 2026-11-16 whether such an event should keep its fate or be read `UNKNOWN`, Andrew
-  answered "Lost, flush falsy (Recommended)". **Closed by** the engine reading such an event
-  `UNKNOWN`, at the cost that a destination which times out every reply no longer fails its
-  batches.
+- ~~**An event a send may have landed is counted as lost when no later send lands it**~~ → **closed by SPEC-121** as already ruled, in `docs/decisions/sink-delivery/a-resend-after-a-send-that-may-have-landed-is-counted-and-its-key-is-the-events-log-id.md`; struck and moved under *Resolved*.
 - ~~**`SNSSink` cannot write an SNS FIFO topic**~~ → **closed by SPEC-100** (2026-11-24); struck and moved under *Resolved*.
 - ~~**When the engine's own commit raises, a run's resends are neither counted nor announced**~~ → **closed by SPEC-095**; struck and moved under *Resolved*.
 - ~~**An AWS batch reply that names no failure is read as full delivery**~~ → **closed by SPEC-093**; struck and moved under *Resolved*.
@@ -1830,151 +1805,21 @@ an item leaves this list when a spec closes it, not because the arc names it.
 
 - ~~**A FIFO group waits behind a message that will never be resent**~~ → **closed by SPEC-113**; struck and moved under *Resolved*.
 
-- **Two timing tests fail `test (py3.12)` on a loaded 4-CPU runner** (invariants 3 and 2, as below;
-  found by SPEC-100's session on 2026-11-24, watching `main` after Dependabot PR #419, whose diff
-  `git diff 5d0e7f68 96252937` touches only `poetry.lock`; unfixed under the audit scope freeze
-  until it was narrowed on 2026-11-27, as its last paragraphs say).
-  Release run 45469796270 at `96252937` failed `test (py3.12)` twice and passed on the third
-  attempt, with a different failure each time; `test (py3.13)` passed on every attempt, and the
-  previous Release run, at `5d0e7f68`, passed first time. `main` also had a failed Release at
-  `5170b023`, not examined here. Neither failure was reproduced locally. Line numbers are at
-  `96252937`.
-  The first attempt failed `tests/test_invariants_model.py::test_the_soak_is_wired[http]`
-  (invariant 3) at `:985`: `invariant 3 (within its timeout plus 1.0 s): Stalled:info, info: own
-  time 1.067 s against a budget of 0.000 s; load average 12.0 / 4.2 / 1.5 on 4 CPUs seed=2`. Its
-  assumption is that an `info()` given no timeout returns within `model_oracles.EPSILON`, one
-  second, of wall-clock own time whatever the runner's load (`check_call`,
-  `tests/model_oracles.py:320`), and `_machine`'s docstring records that the bound is deliberately
-  neither skipped nor widened under load, so that a real stall cannot pass as starvation; the
-  starvation that docstring measured failed at loads of 81 to 112 on 10 cores and passed at 50 to
-  55, and this run failed at 12.0 on 4.
-  The second attempt failed
-  `tests/test_lock_reentry.py::test_the_recording_run_sees_a_re_entry_only_where_one_is_made[clean]`
-  at its `returncode == 0` assertion (`:113`), because its nested `pytest -n 4` over
-  `tests/test_runtime_state.py` and `tests/test_worker.py`, started inside the outer `-n 12` run,
-  failed `tests/test_worker.py::test_the_fast_return_reports_an_abandoned_drain_as_failure` with
-  `answered is not delivered — the batch it carried was abandoned`. That test (SPEC-021's flush
-  verdict, the announced loss of invariant 2) assumes span `a` is still queued when `flush()`
-  stamps its marker with `failed_batches` (`src/log_foundry/worker.py:1726`), but the worker
-  runs at `flush_interval=0.01` (`tests/test_worker.py:2328`) and nothing holds its drain back,
-  so a drain that emits and abandons `a` before that stamp leaves a marker that
-  `_nothing_lost_since` answers delivered while `failed_batches == 1` still holds. The code
-  admits that interleaving and the failure matches it, the premise assertion having passed, but
-  it was not reproduced. The outer test fails on any red test in the two child modules, so it
-  inherits every timing assumption they make.
-  Since SPEC-099, `test_the_soak_is_wired[http]` is also one of the nine wiring items that
-  `model-soak.yml` runs every night on `main` (`WIRING` in `scripts/model-soak-report.py`), and
-  no known-shape row explains a wiring item. A night on a loaded runner can therefore go red on
-  this bound, and a red scheduled night stops the PR queue until a pull request files it in
-  `FILED_NIGHTS` (`scripts/pr-queue/PROTOCOL.md`). Filing such a night is the existing clearing
-  path, and this item is what the filing names.
-  **The scheduled night of 2026-11-27 failed on this bound, and not in a wiring item** (run
-  45975518690, attempt 1, at `35b2f55d`; filed as `45975518690-1` in `FILED_NIGHTS` on Andrew's
-  answer of that day, as the orchestrating session relayed it). Its one new finding was
-  `test_soak_the_close_count_under_concurrency[emit-seed32163]`, which failed in `_bounded` with
-  `invariant 3 (within its timeout plus 1.0 s): Stalled:span, span: own time 1.029 s against a
-  budget of 0.000 s; load average 21.7 / 9.5 / 3.6 on 4 CPUs`. The report read 15,000 of 15,000
-  soak items run, 14,700 clean, 299 known and 1 new, with 8 of 8 wiring items passed, and pytest
-  took 768.50 s where the night before, run 45793914793 at `eee6737d`, took 415.05 s with 62
-  known and none new. Re-run alone at `35b2f55d` on an idle ten-core macOS machine, that item
-  passed 6 of 6 times in 0.43 to 0.45 s. So every soak item is exposed to this bound on a loaded
-  runner, 15,000 a night. Of the nine wiring items the paragraph above names, only the three
-  `test_the_soak_is_wired` items make bounded calls; they run `_interleaving` with no soak
-  verdict, and the other six make none. Since SPEC-109 a soak item's small overrun is a known
-  shape, as the last paragraph of this item says; until then no row could excuse the gating
-  bound inside a soak item.
-  ~~**Closed by** two test changes. The soak's bound needs to hold on a loaded 4-CPU runner
-  without letting a real stall through, for instance by subtracting the time the calling thread
-  was not scheduled rather than widening `EPSILON`, which `_machine` rules out. The fast-return
-  test needs to hold span `a` in the queue until the marker is stamped, for instance with a sink
-  or a drain gated on an event the test sets after `flush()` has read `failed_batches`, in place
-  of the 0.01 s window.~~
-  **Narrowed on 2026-11-27, no spec: the fast-return test is fixed; the timing bound is
-  unchanged, because every remedy measured for it either does not bind or lets a real stall
-  pass.**
-  *The fast-return test.* Its sink now holds span `a` inside `emit` until the marker is on the
-  queue, which is after the stamp. With the race forced by a 0.3 s pause before `flush()` the old
-  test fails with the message above and the new one passes, and it still fails when the fast
-  return drops `and marker.delivered`; both diff reviews of the rejected change below re-ran that.
-  *The timing bound.* Three ways of excusing starvation from the kernel's per-thread count of
-  time spent runnable and waiting for a CPU (`schedstat`) were measured by the session that
-  wrote this, with `src` and the tests at `35b2f55d`, in a Linux container (kernel 6.12.54,
-  Python 3.12.16) held to two CPUs with twelve workers and 48 busy-loops, 908 soak items a run,
-  each beside `main`'s tests on the same seeds. None landed.
-  (1) *The calling thread's own wait*, the remedy named above, was read around the calls of
-  `main`'s tests and not built, because it does not bind: a reproduced failure of 1.263 s spent
-  0.8 ms of it waiting for a CPU on its own thread, since under the interpreter lock a caller
-  waits blocked behind a thread that is runnable and not running.
-  (2) *The longest any one thread of the process waited*, which is the kept patch below with its
-  excuse reduced to that wait and no ceiling, binds, failing 1 item over nine runs where `main`
-  failed 26 over seven, and excuses a real stall: its diff review passed a call that only sleeps
-  1.2 to 1.8 s while two sibling threads shared one CPU.
-  (3) *The lesser of (2) and the caller's own wait plus one switch interval for each time it was
-  given a CPU, capped at one `EPSILON`*, failed 69 items over 17 runs where `main` failed 110
-  over 14, about half, and its diff review found the count itself cannot be trusted: on that
-  kernel a thread that only sleeps sometimes has its whole sleep counted as waiting for a CPU,
-  between 7 and 33 of 360 sleeps of 1.3 s in five runs of the review's standalone probe, by two
-  reviews and this session
-  (`docs/audits/2026-11-14-probes/verification/timing_bound_schedstat_sleep.py`). By the
-  review's measurements a plain stall was then excused the full second, 14 of 5,400 planted
-  1.5 s sleeps passing, and two of the change's own tests failed 3 to 8 times in 300 under load;
-  and stalls that wake often or burn CPU passed up to the ceiling wherever the workers starve
-  each other, a planted 1.5 s busy spin 300 times of 300 at twelve workers on four CPUs. The
-  change is kept beside the probe as `timing_bound_own_time_rejected.patch`.
-  *Fewer workers for the soak* was measured once by the same session and says nothing either
-  way: on four CPUs under
-  96 busy-loops `main`'s tests failed 1 item in four runs at twelve workers and none in four at
-  six or eight, which took 102 to 119 s against 76 to 90 s.
-  ~~**Closed by** a decision about what this bound means on a loaded runner, which is a spec's to
-  make and Andrew asked for on 2026-11-27: no use of `schedstat`'s wait count measured here
-  separates a caller starved of a CPU from one that is stalled, and that count was not truthful
-  on the kernel measured. Until then a night that fails this bound on load is filed under this
-  item.~~
-  **Narrowed on 2026-11-29 by SPEC-109: the soak half is answered, and the gating half stays
-  open.** Andrew decided what the bound means in the soak on 2026-11-27: a small overrun is a
-  known shape under a nightly ceiling, so an isolated one no longer stops the PR queue and many
-  still do, and the 1.0 s bound stays as it is everywhere.
-  *The soak half.* A soak item whose only gating failure is calls given no timeout, each
-  returning at most `OVERRUN_LIMIT`, 0.5 s, past the bound (1.5 s in all, inclusive), with a
-  clean or wholly known close count, ends as the known shape `starved-instant-call`, whose row in
-  `tests/soak_known.py` names this item; the test itself is `explain_overrun` in
-  `tests/soak_verdict.py`. A call with a budget fails at any size, and so does a call given no
-  timeout past 1.5 s. The limit: the one overrun measured on an unburned runner went 0.029 s past
-  the bound (night 45975518690), two dispatches with artificial busy loops beyond any real night
-  went at most 0.439 s and 0.880 s past it, and the shortest stall the library can add to such a
-  call, the 2.0 s closer grace, lands at least 1.0 s past it, so 0.5 s leaves a gap of 0.5 s
-  below that. The ceiling is 2 items a night (`tests/soak_ceilings.py`): twelve unburned
-  15,000-item runs of the real runner, six nights and dispatches on `main` and six measurement
-  dispatches of the library at `72c5001f`, the slow-mode run 46279947238 among them, had at most
-  1 such item a night. Both burned runs would fail the night: in 46278694154 all 14 items were
-  within the limit, over the ceiling, and in 46279952211 15 of 28 were past it.
-  *The gating half.* `test (py3.12)` and `test (py3.13)` run the gating model items, and the
-  three `test_the_soak_is_wired` items run `_interleaving` in the soak's job with no soak
-  verdict. All of them still hold the 1.0 s bound strictly, by Andrew's choice, and can still
-  fail on a loaded runner; a night that fails a wiring item on load is still filed under this
-  item.
-  **A sighting on 2026-12-01, recorded by SPEC-120.** On PR #451, run 46719938352 attempt 1,
-  py3.13,
-  `tests/test_invariants_model.py::test_the_accounting_identity_holds_under_every_interleaving[emit-seed15]`
-  failed with `Stalled:span, own time 1.952 s` at load 10.2 / 4.3 / 1.6 on 4 CPUs. Measured on
-  2026-12-01 against `7974ffa3` (before SPEC-116 and SPEC-117) and `11508cdd`, on py3.13.1, the two
-  trees run together: alone, a maximum own time of 0.005 s against 0.011 s; under `-n 12` at load
-  17 to 23, 0.26 s against 0.34 s; at load up to 49, 0.40 s against 0.35 s. No run went over 1.0 s
-  and none came from a closer grace (seed 15 runs no shutdown during the mix, and the 2.0 s grace
-  predates both commits). So neither SPEC-116 nor SPEC-117 raised it; it was a starved run.
-  **CI runs these at four workers.** The two `test` legs, and the integration job's run
-  of the unit suite, now run at `-n 4`, one worker per CPU, where they ran at twelve, so their
-  gating items usually see a load near the runner's CPU count rather than two to three times it,
-  though a peak can still pass twice it (pyproject.toml's `addopts` comment carries the
-  measurement). That should make a failure rarer, but it neither keeps a real stall visible nor
-  records a decision, so the gating half stays open.
-  **Closed by** a remedy for those items that keeps a real stall visible, or a decision recorded
-  as a Known Constraint that the gating job may flake under load. Either way, the change that
-  closes it files the soak half as an item of its own under `### Open` and moves the
-  `starved-instant-call` row's `item` to that item's lead in the same change, because the soak's
-  own `-n 12` keeps the runner loaded every night, so a starved call stays possible whatever is
-  done about the gating half (SPEC-109 FR-002; `test_splitting_the_timing_item_keeps_the_row_open`
-  in `tests/test_soak_future_edits.py` applies that closure to a copy of the tree).
+- **The nightly soak's own load can starve a call past invariant 3's bound, a little in a soak
+  item and outright in a wiring item** (split from the timing item by SPEC-121, as SPEC-109 FR-002
+  designed; invariant 3). `model-soak.yml` runs the soak at `-n 12` on a 4-CPU runner every
+  night, so its own load can starve a call given no timeout past the 1.0 s bound. In a soak item a
+  small overrun is the known shape `starved-instant-call` (SPEC-109): its row in
+  `tests/soak_known.py` names this item and `explain_overrun` in `tests/soak_verdict.py` is its
+  test. A call given no timeout may return at most `OVERRUN_LIMIT`, 0.5 s, past the bound, a call
+  with a budget fails at any size, and the ceiling is 2 such items a night
+  (`tests/soak_ceilings.py`). The three `test_the_soak_is_wired` items run `_interleaving` with no
+  soak verdict and hold the bound strictly, so a night that fails a wiring item on load is red, and
+  the pull request that files it names this item. The measurements behind the limit and the
+  ceiling are in the timing item's *Resolved* entry; its gating half is a Known Constraint in §13.
+  **Closed by** a soak that does not starve its own calls, measured over a week of nights.
+
+- ~~**Two timing tests fail `test (py3.12)` on a loaded 4-CPU runner**~~ → **recorded by SPEC-121** in §13 (the gating model items' strict bound on a loaded runner), its soak half filed above as an item of its own; struck and moved under *Resolved*.
 
 - **The soak's ceiling check reads any run of 8 to 40 hex digits as the commit a ceiling was
   measured at, so a run id alone passes as one** (no invariant: the soak's own record; found by
@@ -2123,7 +1968,8 @@ an item leaves this list when a spec closes it, not because the arc names it.
   test worker that ran the OTel mapping tests…*, now under *Resolved*, gave a mechanism for the
   `test_reentrant_flush` sighting and records the margin its closure leaves. The
   `test_the_fast_return…` test behind the `test_lock_reentry` sighting was fixed on 2026-11-27
-  (*Two timing tests fail…*, above). So two of the first four are answered.
+  (§13, *The gating model items hold invariant 3's 1.0 s bound…*). So two of the first four are
+  answered.
   **Two more sightings, from SPEC-115's runs of the CI step's coverage command** (`poetry run
   pytest` with coverage flags, statements through the `sys.monitoring` core). The `NATSSink`
   stall test above failed again, with its ledger reading 198 of 200 delivered (`sink_lost=2`),
@@ -2521,6 +2367,202 @@ an item leaves this list when a spec closes it, not because the arc names it.
 
 ### Resolved
 
+- ~~**A child forked while a sink change is in flight sends its spans to the old sink and its orphan
+  logs to the new one**~~ (2026-11-14 audit, finding 6; invariants 12 and 6). `_clear_after_fork`
+  clears the swap token and re-arms the worker's sink (`_lifecycle.py:1749`, `:1764-1766`), and
+  nothing reconciles the worker's sink with the configuration.
+  `docs/audits/2026-11-14-probes/lifecycle/p6_fork_mid_swap.py`, with nothing patched: the child
+  reports `config.sink=B worker.sink=A state=RUNNING swaps_running=0`, its span landed in A and its
+  orphan log in B, and the parent ended with both on B. Nothing was lost in the probe; the events
+  went to a sink the configuration no longer names, and by the frame's reading they do for as long
+  as the child lives. The window is the whole of the swap's first drain, up to 5 s by the lifecycle
+  frame's reading. **Closed by** a forked child rebuilding its worker's sink from its configuration
+  rather than from the state it inherited mid-operation.
+  → **recorded by SPEC-121** (2026-12-01) in §13, as the entry on a child forked during a sink
+  change, with its remedy: do not fork while another thread's `configure()` is changing the sink.
+  Invariant 12 records the exception (such a child's two events land in two sinks) and invariant 6
+  the difference between its two paths. The model cell `forker-swap-emit-worker-fork` stays a strict
+  expected failure at `ChildBroken:two-sinks`, now as the departure `fork-mid-swap` in
+  `tests/model_pins.py` whose record is that §13 entry, on Andrew's ruling of 2026-12-01, "Add a
+  departure form (Recommended)".
+- ~~**An event a send may have landed is counted as lost when no later send lands it**~~ (SPEC-095;
+  invariants 2 and 7). A round that marks an event as possibly landed leaves it `RETRYABLE`, so
+  when no later round lands it the event keeps that last round's fate: the run fails, `flush()`
+  is falsy and the event is counted lost although the destination may hold it. SPEC-095 counts
+  the resends in `losses().resent`, which says how many copies may exist, and leaves the fate as
+  it is. The every-reply-lost case, `docs/audits/2026-11-14-probes/sinks/probe_aws_more.py` case 1
+  re-run at `3da245a9`: an `SQSSink` through the real worker whose every call stores its messages
+  and then raises `TimeoutError` holds each of its 10 events 16 times, and reads
+  `SinkLosses(dropped=0, failed=10, resent=150)`, `flush()` falsy with reason `"abandoned"` and
+  `failed_batches=1`, with one resend line and two loss lines. 150 is the extra copies exactly.
+  The two rows `PostgresSink[borrowed]-reply-lost` and
+  `RabbitMQSink[borrowed]-taken-then-raised`, whose borrowed connection the sink may not reopen,
+  are the same shape in the conformance corpus and are held at `lost-but-held` by the
+  `reply-counted-lost` pin of `tests/test_conformance.py`. **The decision that keeps it open:**
+  asked on 2026-11-16 whether such an event should keep its fate or be read `UNKNOWN`, Andrew
+  answered "Lost, flush falsy (Recommended)". **Closed by** the engine reading such an event
+  `UNKNOWN`, at the cost that a destination which times out every reply no longer fails its
+  batches.
+  → **closed by SPEC-121** (2026-12-01) as already ruled: Andrew's answer of 2026-11-16, "Lost,
+  flush falsy (Recommended)", is the settled behaviour, and the resend decision
+  (`docs/decisions/sink-delivery/a-resend-after-a-send-that-may-have-landed-is-counted-and-its-key-is-the-events-log-id.md`)
+  now states it as settled rather than as open here. The two borrowed rows are held at
+  `lost-but-held` as the departure `reply-counted-lost` in `tests/conformance_pins.py`, whose record
+  is that decision's quoted answer. No invariant exception is owed: invariant 2 already states that
+  a sink's `failed` is an upper bound.
+- ~~**Two timing tests fail `test (py3.12)` on a loaded 4-CPU runner**~~ (invariants 3 and 2, as below;
+  found by SPEC-100's session on 2026-11-24, watching `main` after Dependabot PR #419, whose diff
+  `git diff 5d0e7f68 96252937` touches only `poetry.lock`; unfixed under the audit scope freeze
+  until it was narrowed on 2026-11-27, as its last paragraphs say).
+  Release run 45469796270 at `96252937` failed `test (py3.12)` twice and passed on the third
+  attempt, with a different failure each time; `test (py3.13)` passed on every attempt, and the
+  previous Release run, at `5d0e7f68`, passed first time. `main` also had a failed Release at
+  `5170b023`, not examined here. Neither failure was reproduced locally. Line numbers are at
+  `96252937`.
+  The first attempt failed `tests/test_invariants_model.py::test_the_soak_is_wired[http]`
+  (invariant 3) at `:985`: `invariant 3 (within its timeout plus 1.0 s): Stalled:info, info: own
+  time 1.067 s against a budget of 0.000 s; load average 12.0 / 4.2 / 1.5 on 4 CPUs seed=2`. Its
+  assumption is that an `info()` given no timeout returns within `model_oracles.EPSILON`, one
+  second, of wall-clock own time whatever the runner's load (`check_call`,
+  `tests/model_oracles.py:320`), and `_machine`'s docstring records that the bound is deliberately
+  neither skipped nor widened under load, so that a real stall cannot pass as starvation; the
+  starvation that docstring measured failed at loads of 81 to 112 on 10 cores and passed at 50 to
+  55, and this run failed at 12.0 on 4.
+  The second attempt failed
+  `tests/test_lock_reentry.py::test_the_recording_run_sees_a_re_entry_only_where_one_is_made[clean]`
+  at its `returncode == 0` assertion (`:113`), because its nested `pytest -n 4` over
+  `tests/test_runtime_state.py` and `tests/test_worker.py`, started inside the outer `-n 12` run,
+  failed `tests/test_worker.py::test_the_fast_return_reports_an_abandoned_drain_as_failure` with
+  `answered is not delivered — the batch it carried was abandoned`. That test (SPEC-021's flush
+  verdict, the announced loss of invariant 2) assumes span `a` is still queued when `flush()`
+  stamps its marker with `failed_batches` (`src/log_foundry/worker.py:1726`), but the worker
+  runs at `flush_interval=0.01` (`tests/test_worker.py:2328`) and nothing holds its drain back,
+  so a drain that emits and abandons `a` before that stamp leaves a marker that
+  `_nothing_lost_since` answers delivered while `failed_batches == 1` still holds. The code
+  admits that interleaving and the failure matches it, the premise assertion having passed, but
+  it was not reproduced. The outer test fails on any red test in the two child modules, so it
+  inherits every timing assumption they make.
+  Since SPEC-099, `test_the_soak_is_wired[http]` is also one of the nine wiring items that
+  `model-soak.yml` runs every night on `main` (`WIRING` in `scripts/model-soak-report.py`), and
+  no known-shape row explains a wiring item. A night on a loaded runner can therefore go red on
+  this bound, and a red scheduled night stops the PR queue until a pull request files it in
+  `FILED_NIGHTS` (`scripts/pr-queue/PROTOCOL.md`). Filing such a night is the existing clearing
+  path, and this item is what the filing names.
+  **The scheduled night of 2026-11-27 failed on this bound, and not in a wiring item** (run
+  45975518690, attempt 1, at `35b2f55d`; filed as `45975518690-1` in `FILED_NIGHTS` on Andrew's
+  answer of that day, as the orchestrating session relayed it). Its one new finding was
+  `test_soak_the_close_count_under_concurrency[emit-seed32163]`, which failed in `_bounded` with
+  `invariant 3 (within its timeout plus 1.0 s): Stalled:span, span: own time 1.029 s against a
+  budget of 0.000 s; load average 21.7 / 9.5 / 3.6 on 4 CPUs`. The report read 15,000 of 15,000
+  soak items run, 14,700 clean, 299 known and 1 new, with 8 of 8 wiring items passed, and pytest
+  took 768.50 s where the night before, run 45793914793 at `eee6737d`, took 415.05 s with 62
+  known and none new. Re-run alone at `35b2f55d` on an idle ten-core macOS machine, that item
+  passed 6 of 6 times in 0.43 to 0.45 s. So every soak item is exposed to this bound on a loaded
+  runner, 15,000 a night. Of the nine wiring items the paragraph above names, only the three
+  `test_the_soak_is_wired` items make bounded calls; they run `_interleaving` with no soak
+  verdict, and the other six make none. Since SPEC-109 a soak item's small overrun is a known
+  shape, as the last paragraph of this item says; until then no row could excuse the gating
+  bound inside a soak item.
+  ~~**Closed by** two test changes. The soak's bound needs to hold on a loaded 4-CPU runner
+  without letting a real stall through, for instance by subtracting the time the calling thread
+  was not scheduled rather than widening `EPSILON`, which `_machine` rules out. The fast-return
+  test needs to hold span `a` in the queue until the marker is stamped, for instance with a sink
+  or a drain gated on an event the test sets after `flush()` has read `failed_batches`, in place
+  of the 0.01 s window.~~
+  **Narrowed on 2026-11-27, no spec: the fast-return test is fixed; the timing bound is
+  unchanged, because every remedy measured for it either does not bind or lets a real stall
+  pass.**
+  *The fast-return test.* Its sink now holds span `a` inside `emit` until the marker is on the
+  queue, which is after the stamp. With the race forced by a 0.3 s pause before `flush()` the old
+  test fails with the message above and the new one passes, and it still fails when the fast
+  return drops `and marker.delivered`; both diff reviews of the rejected change below re-ran that.
+  *The timing bound.* Three ways of excusing starvation from the kernel's per-thread count of
+  time spent runnable and waiting for a CPU (`schedstat`) were measured by the session that
+  wrote this, with `src` and the tests at `35b2f55d`, in a Linux container (kernel 6.12.54,
+  Python 3.12.16) held to two CPUs with twelve workers and 48 busy-loops, 908 soak items a run,
+  each beside `main`'s tests on the same seeds. None landed.
+  (1) *The calling thread's own wait*, the remedy named above, was read around the calls of
+  `main`'s tests and not built, because it does not bind: a reproduced failure of 1.263 s spent
+  0.8 ms of it waiting for a CPU on its own thread, since under the interpreter lock a caller
+  waits blocked behind a thread that is runnable and not running.
+  (2) *The longest any one thread of the process waited*, which is the kept patch below with its
+  excuse reduced to that wait and no ceiling, binds, failing 1 item over nine runs where `main`
+  failed 26 over seven, and excuses a real stall: its diff review passed a call that only sleeps
+  1.2 to 1.8 s while two sibling threads shared one CPU.
+  (3) *The lesser of (2) and the caller's own wait plus one switch interval for each time it was
+  given a CPU, capped at one `EPSILON`*, failed 69 items over 17 runs where `main` failed 110
+  over 14, about half, and its diff review found the count itself cannot be trusted: on that
+  kernel a thread that only sleeps sometimes has its whole sleep counted as waiting for a CPU,
+  between 7 and 33 of 360 sleeps of 1.3 s in five runs of the review's standalone probe, by two
+  reviews and this session
+  (`docs/audits/2026-11-14-probes/verification/timing_bound_schedstat_sleep.py`). By the
+  review's measurements a plain stall was then excused the full second, 14 of 5,400 planted
+  1.5 s sleeps passing, and two of the change's own tests failed 3 to 8 times in 300 under load;
+  and stalls that wake often or burn CPU passed up to the ceiling wherever the workers starve
+  each other, a planted 1.5 s busy spin 300 times of 300 at twelve workers on four CPUs. The
+  change is kept beside the probe as `timing_bound_own_time_rejected.patch`.
+  *Fewer workers for the soak* was measured once by the same session and says nothing either
+  way: on four CPUs under
+  96 busy-loops `main`'s tests failed 1 item in four runs at twelve workers and none in four at
+  six or eight, which took 102 to 119 s against 76 to 90 s.
+  ~~**Closed by** a decision about what this bound means on a loaded runner, which is a spec's to
+  make and Andrew asked for on 2026-11-27: no use of `schedstat`'s wait count measured here
+  separates a caller starved of a CPU from one that is stalled, and that count was not truthful
+  on the kernel measured. Until then a night that fails this bound on load is filed under this
+  item.~~
+  **Narrowed on 2026-11-29 by SPEC-109: the soak half is answered, and the gating half stays
+  open.** Andrew decided what the bound means in the soak on 2026-11-27: a small overrun is a
+  known shape under a nightly ceiling, so an isolated one no longer stops the PR queue and many
+  still do, and the 1.0 s bound stays as it is everywhere.
+  *The soak half.* A soak item whose only gating failure is calls given no timeout, each
+  returning at most `OVERRUN_LIMIT`, 0.5 s, past the bound (1.5 s in all, inclusive), with a
+  clean or wholly known close count, ends as the known shape `starved-instant-call`, whose row in
+  `tests/soak_known.py` names this item; the test itself is `explain_overrun` in
+  `tests/soak_verdict.py`. A call with a budget fails at any size, and so does a call given no
+  timeout past 1.5 s. The limit: the one overrun measured on an unburned runner went 0.029 s past
+  the bound (night 45975518690), two dispatches with artificial busy loops beyond any real night
+  went at most 0.439 s and 0.880 s past it, and the shortest stall the library can add to such a
+  call, the 2.0 s closer grace, lands at least 1.0 s past it, so 0.5 s leaves a gap of 0.5 s
+  below that. The ceiling is 2 items a night (`tests/soak_ceilings.py`): twelve unburned
+  15,000-item runs of the real runner, six nights and dispatches on `main` and six measurement
+  dispatches of the library at `72c5001f`, the slow-mode run 46279947238 among them, had at most
+  1 such item a night. Both burned runs would fail the night: in 46278694154 all 14 items were
+  within the limit, over the ceiling, and in 46279952211 15 of 28 were past it.
+  *The gating half.* `test (py3.12)` and `test (py3.13)` run the gating model items, and the
+  three `test_the_soak_is_wired` items run `_interleaving` in the soak's job with no soak
+  verdict. All of them still hold the 1.0 s bound strictly, by Andrew's choice, and can still
+  fail on a loaded runner; a night that fails a wiring item on load is still filed under this
+  item.
+  **A sighting on 2026-12-01, recorded by SPEC-120.** On PR #451, run 46719938352 attempt 1,
+  py3.13,
+  `tests/test_invariants_model.py::test_the_accounting_identity_holds_under_every_interleaving[emit-seed15]`
+  failed with `Stalled:span, own time 1.952 s` at load 10.2 / 4.3 / 1.6 on 4 CPUs. Measured on
+  2026-12-01 against `7974ffa3` (before SPEC-116 and SPEC-117) and `11508cdd`, on py3.13.1, the two
+  trees run together: alone, a maximum own time of 0.005 s against 0.011 s; under `-n 12` at load
+  17 to 23, 0.26 s against 0.34 s; at load up to 49, 0.40 s against 0.35 s. No run went over 1.0 s
+  and none came from a closer grace (seed 15 runs no shutdown during the mix, and the 2.0 s grace
+  predates both commits). So neither SPEC-116 nor SPEC-117 raised it; it was a starved run.
+  **CI runs these at four workers.** The two `test` legs, and the integration job's run
+  of the unit suite, now run at `-n 4`, one worker per CPU, where they ran at twelve, so their
+  gating items usually see a load near the runner's CPU count rather than two to three times it,
+  though a peak can still pass twice it (pyproject.toml's `addopts` comment carries the
+  measurement). That should make a failure rarer, but it neither keeps a real stall visible nor
+  records a decision, so the gating half stays open.
+  **Closed by** a remedy for those items that keeps a real stall visible, or a decision recorded
+  as a Known Constraint that the gating job may flake under load. Either way, the change that
+  closes it files the soak half as an item of its own under `### Open` and moves the
+  `starved-instant-call` row's `item` to that item's lead in the same change, because the soak's
+  own `-n 12` keeps the runner loaded every night, so a starved call stays possible whatever is
+  done about the gating half (SPEC-109 FR-002; `test_splitting_the_timing_item_keeps_the_row_open`
+  in `tests/test_soak_future_edits.py` applies that closure to a copy of the tree).
+  → **recorded by SPEC-121** (2026-12-01), split as SPEC-109 FR-002 designed. The gating half is a
+  Known Constraint in §13, the entry on the gating model items' strict bound: no caller of the
+  library is affected, and a maintainer re-runs a job that fails it. The soak half is filed under
+  *Open* as *The nightly soak's own load can starve a call past invariant 3's bound…*, and the
+  `starved-instant-call` row's item moved to it in the same change, its ceiling kept. `FILED_NIGHTS`
+  keeps `45975518690-1` filed against this lead, as history.
+  `test_splitting_the_timing_item_keeps_the_row_open`, which rehearsed this split on a copy of the
+  tree, was retired with it.
 - ~~**A destination that refuses at once during the stop loses the whole exit backlog in
   milliseconds, even when it would be back long before the deadline**~~ (found while measuring the
   item above, 2026-11-17; invariants 2 and 3). The exit drain's waits between rounds are zero for
@@ -6803,6 +6845,26 @@ and a third copy is a fork with no merge.
   Since SPEC-098 the signal is the sink's own and stays set after the `shutdown()` until a
   `configure()` installs the sink again, so a round delivered in that window waits one slice as
   well (*added 2026-11-22*, on the rebase onto SPEC-098). (SPEC-094)
+- **A child forked during a sink change can send its spans and its orphan logs to different sinks.**
+  `_clear_after_fork` clears the swap token and re-arms the worker's sink, and nothing reconciles
+  the worker's sink with the configuration. So a child forked while another thread's `configure()`
+  is inside the swap's first drain, up to 5 s, sends its spans to the sink it inherited and its
+  orphan logs to the newly configured one, for as long as it lives. Nothing is lost: the events
+  reach a sink the configuration no longer names. *Remedy:* do not fork while another thread's
+  `configure()` is changing the sink; a child forked once `configure()` has returned sees one sink.
+  The model cell that shows it is held at its exact verdict as the departure `fork-mid-swap`
+  (`tests/model_pins.py`, SPEC-121). Measurements: §12 *Resolved*, *A child forked while a sink
+  change is in flight…*.
+- **The gating model items hold invariant 3's 1.0 s bound strictly, so a loaded CI runner can fail
+  them.** The gating items of `tests/test_invariants_model.py` and the cells of
+  `tests/test_model_cells.py` hold every call given no timeout to its budget plus `EPSILON`, 1.0 s,
+  of its own time, whatever the runner's load, so a call starved of a CPU on a busy runner can read
+  as a stall and fail the `test (py3.12)` or `test (py3.13)` leg. By Andrew's choice (SPEC-109) the
+  bound is neither skipped nor widened under load, so that a real stall stays visible. No caller
+  of the library is affected: the bound is the test's, not a promise a caller's call breaks. A
+  maintainer re-runs a job that fails it, and a failure that repeats on a re-run is a finding. The
+  nightly soak's own exposure is still open in §12. Measurements: §12 *Resolved*, *Two timing tests
+  fail…*.
 
 ---
 

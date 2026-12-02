@@ -546,7 +546,7 @@ areas:
         status: "stable"
         path: "docs/decisions/working-rules/a-read-only-finding-is-not-closed-until-it-has-been-run-and-the-job-that-runs-it-needs-a-floor-rather-than-an-exit-code.md"
       - title: "A red adversarial cell is pinned to its open item at its exact verdict, and a pin moves only after the owner hears why"
-        fence: "a red adversarial cell is pinned to the `docs/architecture.md` §12 open item that records its defect, as a strict expected failure at its exact verdict, so a pass or any other verdict fails the suite; what a pin withholds is computed from the pin alone; no pin is added, changed or removed to make the suite pass before the differing verdict is reported to the owner; `EPSILON` changes only by revising the spec. (SPEC-085)"
+        fence: "a red adversarial cell is pinned to the `docs/architecture.md` §12 open item that records its defect, as a strict expected failure at its exact verdict, so a pass or any other verdict fails the suite; what a pin withholds is computed from the pin alone; a red cell the design accepts and §13 records is held instead as a departure at its exact verdict, its record a phrase quoted from §13; no pin is added, changed or removed, or turned into a departure, to make the suite pass before the differing verdict is reported to the owner; `EPSILON` changes only by revising the spec. (SPEC-085, SPEC-121)"
         status: "stable"
         path: "docs/decisions/working-rules/a-red-adversarial-cell-is-pinned-to-its-open-item-at-its-exact-verdict-and-a-pin-moves-only-after-the-owner-hears-why.md"
       - title: "A rule with no gate is a rule that rots, and the cap that rots is the one contradicted by its neighbour"

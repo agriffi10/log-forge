@@ -78,7 +78,8 @@ class Pin:
       name: A short name.
       cells: The pinned cells, each run and strict; empty for a pin held by a reproduction.
       verdict: The exact verdict every pinned cell has.
-      item: The bold lead of a bullet under ``### Open`` in ``docs/architecture.md`` §12.
+      item: The bold lead of a bullet under ``### Open`` in ``docs/architecture.md`` §12; an
+        item recorded in §13 instead moves its cells to a :class:`Departure`.
       sibling: An operation whose two-operation scripts are withheld with the pinned one: the
         same defect in a form the time oracle cannot see. Its one-operation script runs.
       reproduction: The name of a test function in ``tests/test_model_cells.py`` that holds the
@@ -207,18 +208,27 @@ def _cell(personality: str, site: str, path: str, *script: str) -> Cell:
     return Cell(personality, site, path, script)
 
 
-PINS: tuple[Pin, ...] = (
-    Pin(
+PINS: tuple[Pin, ...] = ()
+"""The pins, fixed by measurement at the branch head (FR-004).
+
+Empty since SPEC-121, which moved the last, ``fork-mid-swap``, to :data:`DEPARTURES` when its item
+was recorded in §13 (Andrew's ruling of 2026-12-01). The mechanism stays for the next red cell.
+"""
+
+DEPARTURES: tuple[Departure, ...] = (
+    Departure(
         "fork-mid-swap",
         (_cell("forker", "swap-emit", "worker", "fork"),),
         frozenset({"ChildBroken:two-sinks"}),
-        "A child forked while a sink change is in flight sends its spans to the old sink and its "
-        "orphan logs to the new one",
+        (
+            "docs/architecture.md",
+            (
+                "A child forked during a sink change can send its spans and its orphan logs to "
+                "different sinks"
+            ),
+        ),
     ),
 )
-"""The pins, fixed by measurement at the branch head (FR-004)."""
-
-DEPARTURES: tuple[Departure, ...] = ()
 """The departures: red cells the design accepts, each held at its exact verdict (SPEC-121)."""
 
 

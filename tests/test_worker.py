@@ -800,7 +800,10 @@ def test_system_exit_from_sink_is_recorded_and_announced(capsys) -> None:
     assert "worker thread stopped" in err
     # ~~"1 undrained event-list(s) held and 0 queued item(s)"~~ — reworded by SPEC-088 FR-002
     # item 3: the line now names the held events it counts in drain_lost.
-    assert "lost 1 event(s) in 1 undrained event-list(s) it held and 0 queued item(s) undelivered" in err
+    assert (
+        "lost 1 event(s) in 1 undrained event-list(s) it held and 0 queued item(s) undelivered"
+        in err
+    )
     assert "nothing further will be delivered" in err
 
 
@@ -1295,7 +1298,10 @@ def test_the_line_reports_both_what_was_held_and_what_was_queued(capsys) -> None
     assert "(SystemExit)" in err, "type name only"
     assert "SystemExit(" not in err, "the type, not the repr"
     # ~~"1 undrained event-list(s) held and 3 queued item(s)"~~ — reworded by SPEC-088 FR-002 item 3.
-    assert "lost 1 event(s) in 1 undrained event-list(s) it held and 3 queued item(s) undelivered" in err
+    assert (
+        "lost 1 event(s) in 1 undrained event-list(s) it held and 3 queued item(s) undelivered"
+        in err
+    )
     assert "tok3n" not in err, "still never the exception's message"
 
 
@@ -1319,7 +1325,10 @@ def test_the_line_is_written_even_when_the_queue_size_is_unavailable(capsys) -> 
     err = capsys.readouterr().err
     assert err.count("\n") == 1
     # ~~"1 undrained event-list(s) held and ? queued item(s)"~~ — reworded by SPEC-088 FR-002 item 3.
-    assert "lost 1 event(s) in 1 undrained event-list(s) it held and ? queued item(s) undelivered" in err
+    assert (
+        "lost 1 event(s) in 1 undrained event-list(s) it held and ? queued item(s) undelivered"
+        in err
+    )
     assert "nothing further will be delivered" in err
 
 
@@ -2334,7 +2343,7 @@ def test_the_fast_return_reports_an_abandoned_drain_as_failure(capsys) -> None:
     `flush()` stamped it with `failed_batches`. Without that hold the worker's 0.01 s interval
     could emit and abandon `a` before the stamp, and a marker stamped after the loss is answered
     delivered while `failed_batches == 1` still holds: on a loaded runner this test failed that
-    way (`docs/architecture.md` §12, the two timing tests on a loaded 4-CPU runner).
+    way (`docs/architecture.md` §13, the gating model items' strict bound on a loaded runner).
     """
     stamped = threading.Event()
 

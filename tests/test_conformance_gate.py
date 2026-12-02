@@ -1122,16 +1122,17 @@ def test_the_register_holds_the_totals_of_fr_004() -> None:
     the ``sqlite-failed-before-raise`` departure, so 2 pins over 4 rows and two items, 37
     departure rows, and 234 that must pass. SPEC-114 FR-002 retires ``jetstream-ack-lost``, whose
     two ``NATSSink`` JetStream ``reply-lost`` rows now pass: 1 pin over 2 rows, one item, 37
-    departure rows, and 236 that must pass.
+    departure rows, and 236 that must pass. SPEC-121 moves ``reply-counted-lost``'s two rows to a
+    departure at the same verdict, its ruling recorded as settled: 0 pins, 15 departures over 39
+    rows, and 236 that must pass.
     """
-    assert len(cp.PINS) == 1
-    assert len(cp.DEPARTURES) == 14
+    assert len(cp.PINS) == 0
+    assert len(cp.DEPARTURES) == 15
     pinned = [row for pin in cp.PINS for row in pin.rows]
     departing = [row for d in cp.DEPARTURES for row in d.rows]
-    assert len(pinned) == 2
-    assert len(departing) == 37
+    assert len(pinned) == 0
+    assert len(departing) == 39
     assert len(cc.rows()) - len(pinned) - len(departing) == 236
-    assert len({pin.item for pin in cp.PINS}) == 1
 
 
 def test_each_sns_fifo_row_reads_as_its_sqs_fifo_row() -> None:
@@ -1412,7 +1413,7 @@ def test_every_pinned_row_and_only_those_carry_the_strict_mark() -> None:
 
     live = _strictly_marked(test_conformance._params(), cp.PINS)
     assert live == [row for pin in cp.PINS for row in pin.rows], live
-    assert len(live) == 2
+    assert live == [], "SPEC-121 left the live register with no pin"
     clean = next(
         r.id for r in cc.rows() if cp.departure_of(r.id) is None and cp.pin_of(r.id) is None
     )

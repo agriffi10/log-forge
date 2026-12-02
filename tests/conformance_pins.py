@@ -7,7 +7,8 @@ the exact verdict each has, and its item: the bold lead of an open bullet under 
 `docs/architecture.md` §12. A pinned row is an expected failure only at that verdict, so the
 suite turns red the day a sink is fixed or a new defect appears, and a pin moves only after the
 owner hears why. A **departure** is a red row the library permits, held at its exact verdict, and
-its record is a file and a phrase quoted from it verbatim.
+its record is a file and a phrase quoted from it verbatim. Since SPEC-121 there is no pin, and the
+mechanism stays for the next red row.
 """
 
 from __future__ import annotations
@@ -84,20 +85,13 @@ def _each(sinks: Iterable[str], *faults: str) -> tuple[str, ...]:
     return tuple(f"{sink}-{fault}" for sink in sinks for fault in faults)
 
 
-_LANDED_THEN_LOST = "An event a send may have landed is counted as lost when no later send lands it"
+PINS: tuple[Pin, ...] = ()
+"""No pin since SPEC-121, which moved `reply-counted-lost` to :data:`DEPARTURES`.
 
-PINS: tuple[Pin, ...] = (
-    Pin(
-        name="reply-counted-lost",
-        rows=(
-            "PostgresSink[borrowed]-reply-lost",
-            "RabbitMQSink[borrowed]-taken-then-raised",
-        ),
-        verdict=("lost-but-held",),
-        item=_LANDED_THEN_LOST,
-    ),
-)
-"""The one pin after SPEC-113 FR-003 and SPEC-114 FR-002: 2 rows over one open item.
+Its two rows, `PostgresSink[borrowed]-reply-lost` and `RabbitMQSink[borrowed]-taken-then-raised`,
+read `lost-but-held` by Andrew's ruling of 2026-11-16, "Lost, flush falsy (Recommended)", which
+SPEC-121 recorded as settled; before it, SPEC-113 FR-003 and SPEC-114 FR-002 had left that one
+pin, over 2 rows and one open item.
 
 SPEC-113 FR-003 removed `autocommit-postgres` and `autocommit-sqlite`, whose two rows read
 green once both database sinks write a round all-or-nothing on an autocommit connection (Andrew's
@@ -276,9 +270,25 @@ DEPARTURES: tuple[Departure, ...] = (
             ),
         ),
     ),
+    Departure(
+        name="reply-counted-lost",
+        rows=(
+            "PostgresSink[borrowed]-reply-lost",
+            "RabbitMQSink[borrowed]-taken-then-raised",
+        ),
+        verdict=("lost-but-held",),
+        record=(
+            (
+                "docs/decisions/sink-delivery/a-resend-after-a-send-that-may-have-landed-is-"
+                "counted-and-its-key-is-the-events-log-id.md"
+            ),
+            "Lost, flush falsy (Recommended)",
+        ),
+    ),
 )
-"""The fourteen departures: SPEC-092 FR-004's seven over 12 rows, SPEC-095 FR-004's five over 19,
-and SPEC-093 FR-005's two over 3, with one row SPEC-113 FR-003 added.
+"""The fifteen departures: SPEC-092 FR-004's seven over 12 rows, SPEC-095 FR-004's five over 19,
+and SPEC-093 FR-005's two over 3, with one row SPEC-113 FR-003 added, and SPEC-121's
+`reply-counted-lost` over 2, a pin until its ruling was recorded as settled.
 
 SPEC-113 FR-003 moved `SQLiteSink[autocommit]-autocommit` from the `autocommit-sqlite` pin into
 `sqlite-failed-before-raise`: once the autocommit connection writes a batch all-or-nothing its

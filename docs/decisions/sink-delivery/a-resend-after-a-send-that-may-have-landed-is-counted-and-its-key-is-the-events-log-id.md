@@ -127,9 +127,12 @@ private, so a third-party engine sink's resends are not counted either.
   declares itself idempotent* once SPEC-095's integration run is green, but declaring it reverses
   part of a settled fence for a gain only on a `writeErrors` entry that cannot be paired.
 
-**What stays open.** An event a send may have landed, and that no later send landed, keeps its last
-round's fate and is counted lost: Andrew answered "Lost, flush falsy (Recommended)" on 2026-11-16.
-`architecture.md` §12 holds it. (It also held SNS FIFO topics, which `SNSSink` could not write until SPEC-100 closed that item.)
+**Settled, and held as a departure.** An event a send may have landed, and that no later send
+landed, keeps its last round's fate and is counted lost: Andrew answered "Lost, flush falsy
+(Recommended)" on 2026-11-16. That is the behaviour, not an open question: SPEC-121 struck its §12
+item as already ruled, and the conformance corpus holds the two borrowed rows that show it,
+`PostgresSink[borrowed]-reply-lost` and `RabbitMQSink[borrowed]-taken-then-raised`, at
+`lost-but-held` as the departure `reply-counted-lost`, whose record is this paragraph.
 
 **Do NOT** add a key to the wire (a message attribute, header or document field) for a destination
 that does not de-duplicate on it (JetStream's `Nats-Msg-Id` is on the wire because the server
@@ -139,6 +142,12 @@ countable; do NOT count a resend a sink can show never left; do NOT write the re
 `_diag.resent`.
 
 ## History
+
+### 2026-12-01
+
+- **Settled** by SPEC-121: the lost-reply fate Andrew ruled on 2026-11-16 is stated as settled
+  rather than as an open §12 item, and the conformance corpus's `reply-counted-lost` pin became a
+  departure quoting it.
 
 ### 2026-11-30
 
