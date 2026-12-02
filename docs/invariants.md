@@ -373,7 +373,9 @@ However, a setter that forks before it stores the event leaves that wait uncut. 
 backoffs do not wait until a `configure()` installs it again. A grandchild forked by another
 thread of such a child, while a lock-holding setter is still running, hangs on its first log. That
 is the generic hazard of forking while another thread holds a lock the caller's code owns
-(`architecture.md` §13). An exception raised into library code from a signal handler, a
+(`architecture.md` §13). A child forked while another parent thread is inside a sink's first
+stop-signal setter, or is writing to `sys.stderr`, hangs the same way, with no bound
+(`architecture.md` §13, *A child forked while another parent thread is inside a sink's first stop-signal setter can run that setter in its fork repair*; *A child forked while another parent thread is writing to `sys.stderr` hangs on its first diagnostic*; SPEC-121). An exception raised into library code from a signal handler, a
 finalizer or an audit hook can leave a library lock owned, and a later call that takes it then
 waits its budget or, given none, for good: a `with` whose `__exit__` the exception skipped or an
 instruction no exception-table range covers, with `config._sink_lock` left held among them, a
@@ -662,6 +664,9 @@ the `release` that starts its closer leaves that sink, though it was given event
 read as re-entrant, so the sinks they displace are left open for the exit rather than closed by
 `shutdown()` (case 1); and a `KeyboardInterrupt` in `release()`'s preamble leaves a member neither
 owed nor closed, its entry in flight, so a later exit waits out its grace (case 6) (SPEC-121).
+A child forked from inside a sink's `close()` during a `shutdown()` that found no worker cannot
+stop: its later `shutdown()` returns `RUNNING` and closes nothing (`architecture.md` §13, *A fork from inside a sink's `close()` during a `shutdown()` that found no worker leaves the child unable to stop*;
+SPEC-121).
 *Guarded:* `tests/test_handed_sink_exit_close.py` that each handed sink nothing wrote to is closed
 once at exit by its owner, row by row of SPEC-112's table, never by `shutdown()`, within the
 exit's one closer grace, and not in a forked child that inherited it (SPEC-112);
@@ -1191,13 +1196,13 @@ child, under the same thread ident, until the child's `finally` clears it.
 and closes no transport the parent opened.
 *Recorded exceptions:* a forked child's `NATSSink` refuses every `emit` and `flush` and its
 `close()` returns without touching anything, because the child acquired no thread, loop or
-connection and `reacquire_after_fork` is not implemented (SPEC-061 FR-001; `architecture.md` §12
-names what would close it). The pid is compared before the sink's lock, since a lock a caller
+connection and `reacquire_after_fork` is not implemented (SPEC-061 FR-001; `architecture.md` §13,
+*A forked child's `NATSSink` refuses every call; a child that needs NATS builds its own sink with `sink_factory=`*). The pid is compared before the sink's lock, since a lock a caller
 held at fork time stays held in the child. A forked child's `SQLiteSink` refuses every `emit` and
 its `close()` returns without touching the connection, for the same reason and with the pid read
 before the lock, and a fork handler strands every live sink's inherited connection so the child
 never finalizes it, because on macOS both using and freeing it fault inside `os_log`
-(`architecture.md` §12 names what would close it). The walk replaces locks only on this package's
+(`architecture.md` §13, *On macOS a forked child dies of `SIGSEGV` if it finalizes an inherited, unclosed `sqlite3.Connection`*, whose last paragraph is the child's `SQLiteSink`). The walk replaces locks only on this package's
 objects, so a sink of your own is repaired only if it subclasses `Sink` or a shipped sink. Since
 SPEC-079 a package object behind a third-party holder, or two containers down, is reached from what
 the walk's repair frontier forwards to its marking frontier and is repaired and re-acquired
@@ -1221,6 +1226,11 @@ is adopted lazily by pid: the child counts no parent section inside, turns a `CL
 inherited back to `OPEN`, since no parent closer runs there, and keeps `CLOSED`. A child forked
 during a sink change sends its spans and its orphan logs to different sinks, so its two events do
 not land in one sink (`architecture.md` §13, *A child forked during a sink change can send its spans and its orphan logs to different sinks*; SPEC-121).
+Three more children break the observable, each recorded in `architecture.md` §13: a child forked
+while another parent thread is inside a sink's first stop-signal setter, or is writing to
+`sys.stderr`, can hang on that thread's lock (*A child forked while another parent thread is inside a sink's first stop-signal setter can run that setter in its fork repair*; *A child forked while another parent thread is writing to `sys.stderr` hangs on its first diagnostic*), and a child forked from inside a
+sink's `close()` during a `shutdown()` that found no worker has its span undelivered when its own
+later `shutdown()` returns (*A fork from inside a sink's `close()` during a `shutdown()` that found no worker leaves the child unable to stop*) (SPEC-121).
 *Guarded:* `tests/test_fork_lifecycle.py` (including an engine sink's counters, SPEC-072, and
 the closed guard driven through `configure()`, SPEC-076), `tests/test_fork_roster.py`,
 `tests/test_fork_one_walk.py`, `tests/test_fork_static_reads.py` and

@@ -1126,29 +1126,8 @@ itself stays here until a spec resolves it or a change moves it to §13.
   SPEC-035 FR-002 drew the roster's module boundary where it did. Neither is a defect; both are
   recorded so the next reader knows the split was considered. **Closed by** a spec that does it,
   or by a decision that the shape is right.
-- **A forked child's `NATSSink` refuses rather than reconnects** (SPEC-061 FR-001; invariant 12).
-  The sink runs its loop on a thread the child does not inherit, and it acquired no connection of
-  its own, so in a child `emit` and `flush` raise `SinkDeliveryError` and `close()` returns without
-  touching the inherited client, loop or thread. A `reacquire_after_fork` hook would connect during
-  the fork handler, where a connect blocks for up to the driver's whole reconnect budget on the
-  child's first instruction. **Closed by** a hook that connects lazily on the child's first call,
-  under a bound of its own, and a decision on what the child does while that connect is pending.
-- **A forked child's `SQLiteSink` refuses rather than reopens** (invariant 12; no spec — a defect
-  fix). A SQLite connection cannot cross a fork, so the child refuses every `emit` with
-  `SinkDeliveryError` before taking any lock, `close()` returns having touched nothing, and the
-  inherited connection is stranded at the fork, never freed (§13). Unlike `NATSSink`'s `REJECTED`
-  verdict, the refusal reaches the worker as a raised `SinkDeliveryError` from an emit-only sink,
-  which it retries like any other failure before abandoning the batch, so a busy child's `flush()`
-  is slow — the same retry a closed emit-only sink's refusal gets. Reopening the database in the
-  child is what SQLite asks for and what Linux allows, and it was built and measured rather than
-  assumed: on macOS a fresh connection in the child faulted in `os_log` too, once the parent had
-  used SQLite, in anything from none to every child of a run depending on timing, because the
-  hazard is Apple's `libsqlite3` logging after a fork rather than the connection. Refusing is the
-  one answer that holds on both platforms. A child that wants a database of its own builds a sink
-  of its own with `configure(sink_factory=...)` — on Linux; on macOS that sink's fresh connection
-  carries the same `os_log` hazard, which no sink can remove. **Closed by** a way to tell, before the first
-  statement, that the `libsqlite3` in use does not log through `os_log`, and a decision that a
-  child on such a build reopens.
+- ~~**A forked child's `NATSSink` refuses rather than reconnects**~~ → **recorded by SPEC-121** in §13 (a forked child's `NATSSink` refuses; build a child's own with `sink_factory=`); struck and moved under *Resolved*.
+- ~~**A forked child's `SQLiteSink` refuses rather than reopens**~~ → **recorded by SPEC-121** in §13 (the macOS `SIGSEGV` entry, now naming a child's `SQLiteSink`); struck and moved under *Resolved*.
 - **A driver reader that dies while the status stays CONNECTED is invisible to the probe**
   (SPEC-061 FR-002, the residual; invariant 7). The driver still cancels PONG futures of its own
   (`drain()`, `Subscription._drain`, and after a reconnect), and a reader task that ends while
@@ -1473,21 +1452,7 @@ an item leaves this list when a spec closes it, not because the arc names it.
   (an expired `shutdown()` whose close backs off on its signal, then `configure()` of that sink),
   and, if it reproduces, a clear that skips a sink whose close is in flight
   (`_CloseRegistry.in_flight`) as the refresh did.
-- **A child forked while a different parent thread is inside a sink's first setter call can run
-  that setter in its fork repair** (SPEC-098's plan review, Minor 4; invariants 3 and 12; reasoned,
-  not measured). The seed marks handed only the offers on the forking thread's own record. A sink
-  another parent thread was offering for the first time at the fork is unhanded in the child, so
-  `Worker._reinit_after_fork`'s `offer_once` runs its setter inside the fork repair, which is sink
-  code there; a setter whose lock that parent thread held hangs the child. **A second window opens
-  the same way** (SPEC-098's first diff review, m-3; measured): a fork between a `configure()`'s
-  `reinstall_signals`, which clears and unhands the sink it installs again, and the offer the same
-  `configure()` then makes. The child inherits that sink unhanded, and the resume's `offer_once`
-  runs its setter inside the fork repair. The reviewer's `fork_after_reinstall.py`, which calls
-  `reinstall_signals` on the worker's sink and forks, reads `child: setter ran inside the fork
-  repair` and `setter calls in child=1` on SPEC-098's branch. **Closed by** the seed
-  marking every table entry whose sink is being offered on any thread at the fork, which needs a
-  process-wide record of offers in flight, or by the resume not offering a sink at all; for the
-  second window, by the resume treating an entry unhanded by a reinstall as handed in the child.
+- ~~**A child forked while a different parent thread is inside a sink's first setter call can run that setter in its fork repair**~~ → **recorded by SPEC-121** in §13 (a child forked while another thread makes a first setter call); struck and moved under *Resolved*.
 - ~~**A sink a `sink_factory` returns again, configured after a `shutdown()`, keeps the set event**~~ → **closed by SPEC-117**; struck and moved under *Resolved*.
 - **Two comprehensions in `_swap_sink` iterate the live owed record** (SPEC-098's first diff
   review, m-7; invariant 5; read from the code, not reproduced). `_lifecycle.py:5945` (the first
@@ -1571,33 +1536,9 @@ an item leaves this list when a spec closes it, not because the arc names it.
   keeping its own deadline once the taker's budget is spent, still with every close detached so
   `configure()` keeps its bound, or by a stop deferring only to the change its thread serves.
 - ~~**A child forked while a sink change is in flight sends its spans to the old sink and its orphan logs to the new one**~~ → **recorded by SPEC-121** in §13 (a child forked mid-change splits its two paths across two sinks); struck and moved under *Resolved*.
-- **A fork from inside a sink's `close()` during a no-worker `shutdown()` leaves the child's
-  `_shutdown_running` at −1** (2026-11-14 audit, finding 19; invariant 5's observable).
-  `_clear_after_fork` zeroes the count (`_lifecycle.py:1752`) on the premise that no such call
-  survived the fork (`:1680-1682`), and the forking thread's `shutdown()` then decrements it in the
-  child (`:5301`). `docs/audits/2026-11-14-probes/lifecycle/p7_fork_inside_close.py`: a later
-  `shutdown()` in that child returned with `state=RUNNING`, the worker and its drain thread alive
-  and the span undelivered, one event at the sink against three in the control row. The lifecycle
-  frame rates it unlikely; what it shows is that the premise is checked only for the setter case
-  SPEC-083 closed. **Closed by** the child rebuilding from its configuration, as in the item above,
-  or by the fork handler recording that the forking thread is inside a `shutdown()`.
+- ~~**A fork from inside a sink's `close()` during a no-worker `shutdown()` leaves the child's `_shutdown_running` at −1**~~ → **recorded by SPEC-121** in §13 (a fork from inside a sink's `close()` under a no-worker stop); struck and moved under *Resolved*.
 - ~~**A second `shutdown()` made from a stop-signal setter during a forked child's fork repair waits on a drain thread the repair has not started**~~ → **closed by SPEC-098**; struck and moved under *Resolved*.
-- **A child forked while another thread of the parent is writing to `sys.stderr` hangs on its
-  first diagnostic** (found while authoring SPEC-086, 2026-11-15; invariant 12's observable, "never
-  hangs on a parent's lock"). The library announces a loss by writing to `sys.stderr`
-  (`_diag.py`), and a buffered stream's lock that another thread held at the fork stays held in
-  the child. `docs/audits/2026-11-14-probes/lifecycle/p10_fork_with_stderr_lock_held.py`, with
-  nothing patched, at `5447d26a`, with a second thread writing to `sys.stderr` without pause and
-  the stream a `TextIOWrapper` over a `BufferedWriter`: 100 of 100 children that shut down and
-  then log, which the library announces with `_diag.lost`, hung until their alarm; with no writer
-  thread, 0 of 100. The probe's control matters as much: a child that runs no library code and
-  writes one line to `sys.stderr` itself also hung 100 of 100, so the lock is the interpreter's
-  stream's, not the library's, and this is the generic fork hazard §13 records for a lock the
-  caller's code owns, reached through the library's own diagnostic. The writer thread makes the
-  rate an upper bound; a spec review saw 4 to 10 of 200 forked children hang this way in a
-  concurrent prototype, and none once the run replaced `sys.stderr`. **Closed by** a recorded
-  constraint beside that hazard in §13, or by a diagnostic write in a forked child that does not
-  wait on the stream lock it inherited; the probe's `library` row reading 0 is the second.
+- ~~**A child forked while another thread of the parent is writing to `sys.stderr` hangs on its first diagnostic**~~ → **recorded by SPEC-121** in §13 (a child forked while another thread writes to `sys.stderr`); struck and moved under *Resolved*.
 - ~~**A TCP `SyslogSink` or `LogstashSink` counts a frame as accepted when `sendall` returns, so frames written after the peer closed vanish uncounted**~~ → **closed by SPEC-093**; struck and moved under *Resolved*.
 - ~~**A send whose reply is lost is sent again, and the resend is neither counted nor keyed**~~ → **closed by SPEC-095**; struck and moved under *Resolved*.
 - ~~**An event a send may have landed is counted as lost when no later send lands it**~~ → **closed by SPEC-121** as already ruled, in `docs/decisions/sink-delivery/a-resend-after-a-send-that-may-have-landed-is-counted-and-its-key-is-the-events-log-id.md`; struck and moved under *Resolved*.
@@ -2263,6 +2204,36 @@ an item leaves this list when a spec closes it, not because the arc names it.
 
 ### Resolved
 
+- ~~**A forked child's `NATSSink` refuses rather than reconnects**~~ (SPEC-061 FR-001; invariant 12).
+  The sink runs its loop on a thread the child does not inherit, and it acquired no connection of
+  its own, so in a child `emit` and `flush` raise `SinkDeliveryError` and `close()` returns without
+  touching the inherited client, loop or thread. A `reacquire_after_fork` hook would connect during
+  the fork handler, where a connect blocks for up to the driver's whole reconnect budget on the
+  child's first instruction. **Closed by** a hook that connects lazily on the child's first call,
+  under a bound of its own, and a decision on what the child does while that connect is pending.
+  → **recorded by SPEC-121** (2026-12-01) in §13, as the entry on a forked child's `NATSSink`, with
+  its remedy: a child that needs NATS builds its own sink with `sink_factory=`. Invariant 12's
+  existing exception for it now points at that entry.
+- ~~**A forked child's `SQLiteSink` refuses rather than reopens**~~ (invariant 12; no spec — a defect
+  fix). A SQLite connection cannot cross a fork, so the child refuses every `emit` with
+  `SinkDeliveryError` before taking any lock, `close()` returns having touched nothing, and the
+  inherited connection is stranded at the fork, never freed (§13). Unlike `NATSSink`'s `REJECTED`
+  verdict, the refusal reaches the worker as a raised `SinkDeliveryError` from an emit-only sink,
+  which it retries like any other failure before abandoning the batch, so a busy child's `flush()`
+  is slow — the same retry a closed emit-only sink's refusal gets. Reopening the database in the
+  child is what SQLite asks for and what Linux allows, and it was built and measured rather than
+  assumed: on macOS a fresh connection in the child faulted in `os_log` too, once the parent had
+  used SQLite, in anything from none to every child of a run depending on timing, because the
+  hazard is Apple's `libsqlite3` logging after a fork rather than the connection. Refusing is the
+  one answer that holds on both platforms. A child that wants a database of its own builds a sink
+  of its own with `configure(sink_factory=...)` — on Linux; on macOS that sink's fresh connection
+  carries the same `os_log` hazard, which no sink can remove. **Closed by** a way to tell, before the first
+  statement, that the `libsqlite3` in use does not log through `os_log`, and a decision that a
+  child on such a build reopens.
+  → **recorded by SPEC-121** (2026-12-01) in §13, as a paragraph of the entry on a forked child's
+  `SIGSEGV` on macOS: a child's `SQLiteSink` refuses; on Linux a child builds its own with
+  `sink_factory=`, and on macOS a child uses no SQLite, since a fresh connection there faulted too,
+  as measured above. Invariant 12's existing exception for it now points at that entry.
 - ~~**A `BaseException` raised while a span closes leaves that span current in the caller's
   context**~~ (found while authoring SPEC-088, 2026-11-15; invariant 9; no spec yet). `_end` pops
   the span and the baggage scope after a guard that catches `Exception` only
@@ -2282,6 +2253,26 @@ an item leaves this list when a spec closes it, not because the arc names it.
   → **recorded by SPEC-121** (2026-12-01) in §13, as the entry on a span whose close is interrupted,
   with its remedy: after catching such an exception, run later work in a fresh context, since the
   span is not popped. Invariant 9 gains its first recorded exception for it.
+- ~~**A child forked while a different parent thread is inside a sink's first setter call can run
+  that setter in its fork repair**~~ (SPEC-098's plan review, Minor 4; invariants 3 and 12; reasoned,
+  not measured). The seed marks handed only the offers on the forking thread's own record. A sink
+  another parent thread was offering for the first time at the fork is unhanded in the child, so
+  `Worker._reinit_after_fork`'s `offer_once` runs its setter inside the fork repair, which is sink
+  code there; a setter whose lock that parent thread held hangs the child. **A second window opens
+  the same way** (SPEC-098's first diff review, m-3; measured): a fork between a `configure()`'s
+  `reinstall_signals`, which clears and unhands the sink it installs again, and the offer the same
+  `configure()` then makes. The child inherits that sink unhanded, and the resume's `offer_once`
+  runs its setter inside the fork repair. The reviewer's `fork_after_reinstall.py`, which calls
+  `reinstall_signals` on the worker's sink and forks, reads `child: setter ran inside the fork
+  repair` and `setter calls in child=1` on SPEC-098's branch. **Closed by** the seed
+  marking every table entry whose sink is being offered on any thread at the fork, which needs a
+  process-wide record of offers in flight, or by the resume not offering a sink at all; for the
+  second window, by the resume treating an entry unhanded by a reinstall as handed in the child.
+  → **recorded by SPEC-121** (2026-12-01) in §13, as the entry on a child forked while another
+  parent thread is inside a sink's first setter, both windows, with its remedy: do not fork while
+  another thread may be making a newly installed sink's first delivery. `sink_factory=` is not
+  offered, since nothing measured shows it avoids either window. Invariant 12 records the hang on a
+  parent's lock and invariant 3 its lack of a bound.
 - ~~**A signal handler that interrupts `_FactorySink`'s claim read inside `yielding()` and calls
   `shutdown()` still deadlocks**~~ (SPEC-097's build; invariants 1 and 3; read from the code, not
   reproduced). `flush()`, `shutdown()` and a sink-changing `configure()` wrap their wait in
@@ -2394,6 +2385,42 @@ an item leaves this list when a spec closes it, not because the arc names it.
   expected failure at `ChildBroken:two-sinks`, now as the departure `fork-mid-swap` in
   `tests/model_pins.py` whose record is that §13 entry, on Andrew's ruling of 2026-12-01, "Add a
   departure form (Recommended)".
+- ~~**A fork from inside a sink's `close()` during a no-worker `shutdown()` leaves the child's
+  `_shutdown_running` at −1**~~ (2026-11-14 audit, finding 19; invariant 5's observable).
+  `_clear_after_fork` zeroes the count (`_lifecycle.py:1752`) on the premise that no such call
+  survived the fork (`:1680-1682`), and the forking thread's `shutdown()` then decrements it in the
+  child (`:5301`). `docs/audits/2026-11-14-probes/lifecycle/p7_fork_inside_close.py`: a later
+  `shutdown()` in that child returned with `state=RUNNING`, the worker and its drain thread alive
+  and the span undelivered, one event at the sink against three in the control row. The lifecycle
+  frame rates it unlikely; what it shows is that the premise is checked only for the setter case
+  SPEC-083 closed. **Closed by** the child rebuilding from its configuration, as in the item above,
+  or by the fork handler recording that the forking thread is inside a `shutdown()`.
+  → **recorded by SPEC-121** (2026-12-01) in §13, as the entry on a fork from inside a sink's
+  `close()` during a `shutdown()` that found no worker, with its remedy: do not fork from inside a
+  sink's `close()`. Invariant 5 records the exception (the child's later `shutdown()` returns
+  `RUNNING` and closes nothing), and invariant 12 too, since the probe's span was undelivered when
+  that `shutdown()` returned, one event at the sink against the control's three.
+- ~~**A child forked while another thread of the parent is writing to `sys.stderr` hangs on its
+  first diagnostic**~~ (found while authoring SPEC-086, 2026-11-15; invariant 12's observable, "never
+  hangs on a parent's lock"). The library announces a loss by writing to `sys.stderr`
+  (`_diag.py`), and a buffered stream's lock that another thread held at the fork stays held in
+  the child. `docs/audits/2026-11-14-probes/lifecycle/p10_fork_with_stderr_lock_held.py`, with
+  nothing patched, at `5447d26a`, with a second thread writing to `sys.stderr` without pause and
+  the stream a `TextIOWrapper` over a `BufferedWriter`: 100 of 100 children that shut down and
+  then log, which the library announces with `_diag.lost`, hung until their alarm; with no writer
+  thread, 0 of 100. The probe's control matters as much: a child that runs no library code and
+  writes one line to `sys.stderr` itself also hung 100 of 100, so the lock is the interpreter's
+  stream's, not the library's, and this is the generic fork hazard §13 records for a lock the
+  caller's code owns, reached through the library's own diagnostic. The writer thread makes the
+  rate an upper bound; a spec review saw 4 to 10 of 200 forked children hang this way in a
+  concurrent prototype, and none once the run replaced `sys.stderr`. **Closed by** a recorded
+  constraint beside that hazard in §13, or by a diagnostic write in a forked child that does not
+  wait on the stream lock it inherited; the probe's `library` row reading 0 is the second.
+  → **recorded by SPEC-121** (2026-12-01) in §13, as the entry on a child forked while another
+  parent thread is writing to `sys.stderr`, beside the generic fork hazard, with its remedy: fork
+  from a parent no other thread of which writes to `sys.stderr`, or use the `spawn` start method.
+  Invariant 12 records the hang on a parent's lock, the stream's, and invariant 3 its lack of a
+  bound.
 - ~~**An event a send may have landed is counted as lost when no later send lands it**~~ (SPEC-095;
   invariants 2 and 7). A round that marks an event as possibly landed leaves it `RETRYABLE`, so
   when no later round lands it the event keeps that last round's fate: the run fails, `flush()`
@@ -6486,7 +6513,8 @@ and a third copy is a fork with no merge.
   `SQLiteSink` and `PostgresSink` do not **commit** — for those two the child's inserts are left
   uncommitted on a connection the parent also holds, which is nonetheless the safer outcome,
   since committing there writes into a transaction the parent may be mid-way through. A child's
-  `SQLiteSink` no longer inserts anything to leave uncommitted: it refuses every `emit` (§12). A
+  `SQLiteSink` no longer inserts anything to leave uncommitted: it refuses every `emit` (below,
+  *On macOS a forked child dies of `SIGSEGV`…*). A
   flush-without-release hook **shipped in SPEC-036 FR-002**, which was handed this roster of five
   rather than the two its own FR named. Of the five, three implement it — `KafkaSink`,
   `GooglePubSubSink` and `NATSSink` — while `SQLiteSink` and `PostgresSink` do not, because both
@@ -6577,7 +6605,8 @@ and a third copy is a fork with no merge.
   AC-1). Beyond the buffer discard the library neither clones nor re-opens the inherited sink,
   so one socket or one file is now written by two processes — see §9 for the caller's remedy.
   A SQLite handle is the exception: a child's `SQLiteSink` refuses every `emit` rather than
-  write through it (§12). Two consequences are worth naming because they are not obvious from that
+  write through it (below, *On macOS a forked child dies of `SIGSEGV`…*). Two consequences are
+  worth naming because they are not obvious from that
   sentence. `RotatingFileSink` lets **both** processes rotate: a child can rename the file the
   parent is writing to, and each keeps its own `_size`, which is why the fork hook (it
   discarded a buffer until SPEC-082, and drops a pending tail now) leaves
@@ -6697,7 +6726,8 @@ and a third copy is a fork with no merge.
   to every live sink's inherited connection the moment the child exists, so it is never
   unreachable and never finalized; a `__del__` cannot do it, since the collector runs every
   finalizer in an unreachable set before it looks for resurrection. The same fix makes the child
-  refuse every `emit`, because the connection's *use* faulted in `os_log` as well (§12). A
+  refuse every `emit`, because the connection's *use* faulted in `os_log` as well (the last
+  paragraph of this entry). A
   connection the application itself leaked before the fork is still the caller's, as above.
 
   What the library **does** supply is the moment. `_reinit_after_fork` is the first *substantial*
@@ -6721,6 +6751,17 @@ and a third copy is a fork with no merge.
   the session exit code. The rates behind all of this are in the commit that closed it, measured
   against its parent, rather than restated here where nobody can re-run them.
   (No spec — a defect fix.)
+
+  **A child's `SQLiteSink` refuses rather than reopens** (SPEC-121, from §12). It refuses every
+  `emit` with `SinkDeliveryError` before taking any lock, and its `close()` returns having touched
+  nothing; the worker retries that refusal as it does any failure of an emit-only sink before
+  abandoning the batch, so a busy child's `flush()` is slow. Reopening the database in the child
+  was built and measured: on macOS a fresh connection in a child faulted in `os_log` too, once the
+  parent had used SQLite, because the hazard is the platform's `libsqlite3` logging after a fork
+  rather than the connection. *Remedy:* on Linux, a child that wants a database of its own builds
+  a sink of its own with `configure(sink_factory=...)`; on macOS, a child uses no SQLite, since no
+  sink can remove that hazard. Measurements: §12 *Resolved*, *A forked child's `SQLiteSink`
+  refuses rather than reopens*.
 
 - **A transform output nested deeper than the C stack allows can crash the process.** Measured
   by the SPEC-058 implementation planner on macOS at `7042810`: `json.dumps` on a 20,000-deep
@@ -6772,7 +6813,8 @@ and a third copy is a fork with no merge.
   > signal debt, the inherited record (`_fork_offers`, `_fork_inherited`) and `_stale_signals` are
   > deleted, so the sentences above naming them describe the mechanism before SPEC-098. The three
   > limits were measured against that mechanism and have not been re-measured. A different parent thread
-  > inside a first setter at the fork is a §12 item.
+  > inside a sink's first setter when the process forks is recorded below (*A child forked while
+  > another parent thread is inside a sink's first stop-signal setter…*).
 
   The decision lives in `docs/decisions/sink-lifecycle/` (*A child forked inside a stop-signal
   setter keeps its mark and the event it was offered, and its shutdown sets that event*).
@@ -6955,6 +6997,37 @@ and a third copy is a fork with no merge.
   (a new thread or task, or `contextvars.Context().run`), since the span is not popped. Where the
   exception ends the process, nothing depends on it. Measurements: §12 *Resolved*, *A
   `BaseException` raised while a span closes…*.
+- **A forked child's `NATSSink` refuses every call; a child that needs NATS builds its own sink with `sink_factory=`.** The sink runs its loop on a thread the child does not inherit and acquired no
+  connection of its own, so in a child `emit` and `flush` raise `SinkDeliveryError`, counted and
+  announced, and `close()` returns without touching the inherited client, loop or thread.
+  `reacquire_after_fork` is not implemented: a hook that connects during the fork handler blocks
+  for up to the driver's whole reconnect budget on the child's first instruction. *Remedy:* a
+  child that needs NATS builds its own sink with `configure(sink_factory=...)`, which builds it on
+  the child's first call. Measurements: §12 *Resolved*, *A forked child's `NATSSink` refuses rather
+  than reconnects*.
+- **A child forked while another parent thread is inside a sink's first stop-signal setter can run that setter in its fork repair.** The fork seed marks handed only the offers on the forking thread's own record. A sink
+  another parent thread was offering for the first time at the fork is unhanded in the child, so
+  the resume's `offer_once` runs its setter inside the fork repair, which is sink code there; a
+  setter whose lock that parent thread held hangs the child, with no bound. A second window opens
+  the same way: a fork between a `configure()`'s `reinstall_signals`, which clears and unhands the
+  sink it installs again, and the offer that `configure()` then makes. *Remedy:* do not fork while
+  another thread may be making a newly installed sink's first delivery, or its first delivery
+  after a `configure()` that installs it again. Measurements: §12 *Resolved*, *A child forked while
+  a different parent thread is inside a sink's first setter call…*.
+- **A fork from inside a sink's `close()` during a `shutdown()` that found no worker leaves the child unable to stop.** `_clear_after_fork` zeroes the count of `shutdown()` calls running on the premise that
+  none survived the fork, and the forking thread's own `shutdown()` then decrements it in the
+  child, so the child's count stands at −1. A later `shutdown()` there returns with the state
+  `RUNNING`, the worker and its drain thread alive, nothing closed and the child's span still
+  undelivered. *Remedy:* do not fork from inside a sink's `close()`. Measurements: §12 *Resolved*,
+  *A fork from inside a sink's `close()` during a no-worker `shutdown()`…*.
+- **A child forked while another parent thread is writing to `sys.stderr` hangs on its first diagnostic.** The library announces a loss by writing to `sys.stderr`, and a buffered stream's lock
+  that another thread of the parent held at the fork stays held in the child, so the child's first
+  diagnostic hangs, with no bound. The lock is the interpreter's stream's, not the library's: a
+  child that writes one line itself hangs the same way. It is the generic hazard of forking while
+  another thread holds a lock (the stop-signal setter entry above), reached through the library's
+  own diagnostic. *Remedy:* fork from a parent no other thread of which writes to `sys.stderr`, or
+  use the `spawn` start method. Measurements: §12 *Resolved*, *A child forked while another thread
+  of the parent is writing to `sys.stderr`…*.
 
 ---
 
