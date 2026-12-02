@@ -1708,25 +1708,26 @@ def test_every_scheduled_pinned_cell_carries_the_strict_mark(
 ) -> None:
     """FR-004 and SPEC-121: each held cell carries one strict ``xfail``, and no other cell does.
 
-    Run twice: over the live register, and over a planted pin and a planted departure, read by
-    ``entry_of`` at the call, so both of the mark builder's branches meet a cell whatever the live
-    register holds.
+    Run twice: first over a planted pin and a planted departure, read by ``entry_of`` at the call,
+    so both of the mark builder's branches meet a cell whatever the live register holds; then over
+    the live register.
     """
+    pin = Pin("planted-pin", (_A,), _RED, "A planted item")
+    departure = Departure("planted-departure", (_B,), _RED, (ARCHITECTURE, "A planted phrase"))
+    with monkeypatch.context() as patch:
+        patch.setattr(model_pins, "PINS", (pin,))
+        patch.setattr(model_pins, "DEPARTURES", (departure,))
+        planted = _marked(test_model_cells._params())
+    assert planted == {
+        _A: "pinned by planted-pin: A planted item",
+        _B: "held by departure planted-departure: docs/architecture.md: A planted phrase",
+    }, planted
     live = _marked(test_model_cells._params())
     assert set(live) == {cell for cell in cells() if entry_of(cell) is not None}
     assert len(live) == 1, live
     for cell, reason in live.items():
         entry = entry_of(cell)
         assert entry is not None and entry.name in reason, reason
-    pin = Pin("planted-pin", (_A,), _RED, "A planted item")
-    departure = Departure("planted-departure", (_B,), _RED, (ARCHITECTURE, "A planted phrase"))
-    monkeypatch.setattr(model_pins, "PINS", (pin,))
-    monkeypatch.setattr(model_pins, "DEPARTURES", (departure,))
-    planted = _marked(test_model_cells._params())
-    assert planted == {
-        _A: "pinned by planted-pin: A planted item",
-        _B: "held by departure planted-departure: docs/architecture.md: A planted phrase",
-    }, planted
 
 
 def _reproduction_findings(pins: tuple[Pin, ...], cells_file: object = None) -> list[str]:
