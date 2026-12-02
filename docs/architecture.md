@@ -1104,28 +1104,8 @@ itself stays here until a spec resolves it or a change moves it to §13.
 - ~~**A sink the library has released loses every later event when it is handed back, and two documents disagree about whether handing it back is allowed**~~ → **closed by SPEC-112**; struck and moved under *Resolved*.
 - ~~**A sink the library wrote to and never closes, behind a wrapper that leaves its member alone**~~ → **closed by SPEC-101**; struck and moved under *Resolved*.
 - ~~**A kept sink a straddling orphan log put back in the record can be handed a stop signal on its own**~~ → **closed by SPEC-098**; struck and moved under *Resolved*.
-- **Whether the predicate roster still earns its weight** (SPEC-040 FR-005 AC-1).
-  `tests/test_worker_predicate_roster.py` polices what is now **three** methods, and roughly half
-  of it is the seam lint guarding the prose in its own data table rather than the rule. The case
-  for retiring it got *weaker* during SPEC-040: widening its scope immediately filed two sites
-  that had gone unfiled for two specs. It got weaker again in SPEC-054, which is what narrows this
-  item rather than closing it: the merge would have dropped `_worker_health`'s only retirement
-  guard out of the roster silently — `"retired"` is not a substring of `"retirements"`, and a
-  keyword argument is not a position the walker files — leaving the re-derived floor to bless the
-  shrink. So it caught, in one refactor, exactly the class of defect it exists for. What is still
-  open is the *cost*, not the value. **Closed by** evidence a year of maintenance provides —
-  whether any further defect is caught by it, or by nothing.
-- **`worker.py` and `_lifecycle.py` are unsplit and unscheduled** (SPEC-040 FR-005 AC-2).
-  They are the two largest modules in `src/log_foundry/`, and both still grow with the specs
-  that settle lifecycle questions. This entry deliberately carries no line counts:
-  `wc -l src/log_foundry/worker.py src/log_foundry/_lifecycle.py` is the answer. The pair this
-  entry used to carry were written by `dcb07c3` and were already one line stale in the commit
-  that carried them; `a58dfff`, the very next commit, moved one of the two outright, and by
-  `3c973b9` both were wrong. `Worker` owns the drain thread, the queue, the retry, the counters, the
-  swap and the shutdown; the questions *inside* it are one object's own state, which is why
-  SPEC-035 FR-002 drew the roster's module boundary where it did. Neither is a defect; both are
-  recorded so the next reader knows the split was considered. **Closed by** a spec that does it,
-  or by a decision that the shape is right.
+- ~~**Whether the predicate roster still earns its weight**~~ → **recorded by SPEC-121** in `docs/decisions/pipeline/a-worker-guard-asks-one-of-three-questions-and-the-set-is-enforced-rather-than-remembered.md`; struck and moved under *Resolved*.
+- ~~**`worker.py` and `_lifecycle.py` are unsplit and unscheduled**~~ → **recorded by SPEC-121** in `docs/decisions/pipeline/worker-py-and-lifecycle-py-stay-unsplit-until-a-spec-needs-the-split.md`; struck and moved under *Resolved*.
 - ~~**A forked child's `NATSSink` refuses rather than reconnects**~~ → **recorded by SPEC-121** in §13 (a forked child's `NATSSink` refuses; build a child's own with `sink_factory=`); struck and moved under *Resolved*.
 - ~~**A forked child's `SQLiteSink` refuses rather than reopens**~~ → **recorded by SPEC-121** in §13 (the macOS `SIGSEGV` entry, now naming a child's `SQLiteSink`); struck and moved under *Resolved*.
 - ~~**A driver reader that dies while the status stays CONNECTED is invisible to the probe**~~ → **recorded by SPEC-121** in §13 (a `NATSSink` cannot see a dead driver reader); struck and moved under *Resolved*.
@@ -1279,27 +1259,8 @@ an item leaves this list when a spec closes it, not because the arc names it.
   exception as unreachable.
 - ~~**A child forked while a different parent thread is inside a sink's first setter call can run that setter in its fork repair**~~ → **recorded by SPEC-121** in §13 (a child forked while another thread makes a first setter call); struck and moved under *Resolved*.
 - ~~**A sink a `sink_factory` returns again, configured after a `shutdown()`, keeps the set event**~~ → **closed by SPEC-117**; struck and moved under *Resolved*.
-- **Two comprehensions in `_swap_sink` iterate the live owed record** (SPEC-098's first diff
-  review, m-7; invariant 5; read from the code, not reproduced). `_lifecycle.py:5945` (the first
-  section's `_Keep` remaining list) and `:6007` (the second `_Keep`'s, on the fenced branch) read
-  `_state._closes.owed.values()` directly rather than a snapshot. Neither calls `held()` or any other
-  function that enters a lock section, so no signal handler can land inside the comprehension and
-  arm a sink, which is what made the three `held()` comprehensions SPEC-098 fixed raise; the shape
-  predates SPEC-098. **Closed by** reading a snapshot there too, as the other reads now do, if a
-  later change puts a call inside either.
-- **The command path's deletion half** (SPEC-097, Out of Scope; invariant 5). SPEC-097 built the
-  lifecycle command path beside the mechanisms the 2026-11-14 audit's lifecycle frame expected it
-  to retire, `_await_swap_decisions`, `_take_declines`, `_shutdown_running`, `_late_worker`, and
-  `config._sink_lock` with `_sink_holder`, and deleted none of them: its prototype added the path
-  and did not delete them, so their deletion is unmeasured. SPEC-098 deletes the hand machinery,
-  which is a different set. It also removed `_take_declines`' stated reason: no hand delivers the
-  worker's unset event to a sink a stop's take is about to close, since each sink holds its own
-  event, which the stop set. What remains is the stop of a worker built since the stop's entry
-  before the take, so deleting it is now a simplification for that spec to measure, not a
-  correctness question. **Closed by** a lifecycle spec of this arc written after the
-  child-rebuild spec, which deletes them against the adversarial cells and rewrites in place, and
-  dated, every decision that `grep -l "_await_swap_decisions\|_take_declines\|_shutdown_running\|_late_worker\|_sink_holder" docs/decisions/*/*.md`
-  returns over what it deletes.
+- ~~**Two comprehensions in `_swap_sink` iterate the live owed record**~~ → **recorded by SPEC-121** in `docs/decisions/sink-lifecycle/the-swaps-two-keep-comprehensions-read-the-live-owed-record-until-a-call-enters-them.md`; struck and moved under *Resolved*.
+- ~~**The command path's deletion half**~~ → **recorded by SPEC-121** in `docs/decisions/sink-lifecycle/the-command-paths-deletion-half-waits-for-a-spec-that-needs-it.md`; struck and moved under *Resolved*.
 - ~~**A sink change a shutdown withheld still arms the sink it installs where the marking take did
   not see the worker retired or its section cedes a kept sink, so that sink can be closed a second
   time at the same write count**~~ → **closed by SPEC-119**; struck and moved under *Resolved*.
@@ -1367,24 +1328,7 @@ an item leaves this list when a spec closes it, not because the arc names it.
 - ~~**Whether a full client queue is retried**~~ → **closed by SPEC-113**; struck and moved under *Resolved*.
 - ~~**An injected autocommit connection breaks the database sinks' all-or-nothing write**~~ → **closed by SPEC-113**; struck and moved under *Resolved*.
 - ~~**`RabbitMQSink` publishes without confirms, so an unroutable message or one written to a dead socket reads as accepted**~~ → **closed by SPEC-093**; struck and moved under *Resolved*.
-- **The one generative test cannot find the lifecycle defects it is cited as guarding** (2026-11-14
-  audit, finding 21; it breaks no invariant, and invariants 1, 2, 5, 6 and 12 name it under
-  *Guarded*). `tests/test_invariants_model.py` drives a passive sink: `Recorder` holds its
-  stop signal as a plain class attribute and never waits on it, calls back or forks. Its
-  concurrent half is scheduled by the operating system, ~~its time bound carries `BOUND_SLACK = 10.0`
-  (`:103`), and its close oracle sees a sink never closed and two closes that overlap (`:579-580`)
-  but not two closes with no write between them~~ — SPEC-086 holds every call in both halves to its
-  own timeout plus one second, and its sequential half to no close at the write count of the close
-  before it and no write after a sink's last close returned; under four callers that count is a
-  soak that reads the library's arms and takes, which SPEC-099 runs every night on `main` and
-  which stops the PR queue on a failed night until it is filed. The sink is still
-  passive, which is what this item is about. By the verification frame's calibration, none of
-  the twelve lifecycle and sink fixes from `95945c0f` to `717d0c68` was found by it, eight of the
-  twelve needed a sink that waits on its signal or calls back, and those fixes added no line to it.
-  **Closed by** sink personalities that wait on the stop signal, call back and fork, a bound of the
-  timeout plus a small epsilon, and a close-once-per-write oracle
-  (`tests/test_lifecycle_races.py:60` holds the idea), followed by a derived matrix of every
-  callback against every public call, with a fork and a signal handler as calls.
+- ~~**The one generative test cannot find the lifecycle defects it is cited as guarding**~~ → **recorded by SPEC-121** in `docs/decisions/working-rules/the-model-gates-its-close-count-only-where-one-caller-makes-it-exact-and-soaks-it-under-concurrency-on-request.md`; struck and moved under *Resolved*.
 - ~~**`NATSSink` leaves the events past a round's deadline unattempted and counts them in no per-event term**~~ → **closed by SPEC-088**; struck and moved under *Resolved*.
 - ~~**The model test's lost-line oracle does not read the two lines the exit drain has written since SPEC-090, so a run whose exit drain abandons more than one batch fails a gating assertion**~~ → **closed by #393**; struck and moved under *Resolved*.
 - ~~**No single fault script exists that every sink must pass**~~ → **closed by SPEC-092**; struck and
@@ -1983,6 +1927,36 @@ an item leaves this list when a spec closes it, not because the arc names it.
 
 ### Resolved
 
+- ~~**Whether the predicate roster still earns its weight**~~ (SPEC-040 FR-005 AC-1).
+  `tests/test_worker_predicate_roster.py` polices what is now **three** methods, and roughly half
+  of it is the seam lint guarding the prose in its own data table rather than the rule. The case
+  for retiring it got *weaker* during SPEC-040: widening its scope immediately filed two sites
+  that had gone unfiled for two specs. It got weaker again in SPEC-054, which is what narrows this
+  item rather than closing it: the merge would have dropped `_worker_health`'s only retirement
+  guard out of the roster silently — `"retired"` is not a substring of `"retirements"`, and a
+  keyword argument is not a position the walker files — leaving the re-derived floor to bless the
+  shrink. So it caught, in one refactor, exactly the class of defect it exists for. What is still
+  open is the *cost*, not the value. **Closed by** evidence a year of maintenance provides —
+  whether any further defect is caught by it, or by nothing.
+  → **recorded by SPEC-121** (2026-12-01) in
+  `docs/decisions/pipeline/a-worker-guard-asks-one-of-three-questions-and-the-set-is-enforced-rather-than-remembered.md`.
+  The roster is kept on SPEC-054's catch, and its cost is no longer an open question. It serves no
+  invariant.
+- ~~**`worker.py` and `_lifecycle.py` are unsplit and unscheduled**~~ (SPEC-040 FR-005 AC-2).
+  They are the two largest modules in `src/log_foundry/`, and both still grow with the specs
+  that settle lifecycle questions. This entry deliberately carries no line counts:
+  `wc -l src/log_foundry/worker.py src/log_foundry/_lifecycle.py` is the answer. The pair this
+  entry used to carry were written by `dcb07c3` and were already one line stale in the commit
+  that carried them; `a58dfff`, the very next commit, moved one of the two outright, and by
+  `3c973b9` both were wrong. `Worker` owns the drain thread, the queue, the retry, the counters, the
+  swap and the shutdown; the questions *inside* it are one object's own state, which is why
+  SPEC-035 FR-002 drew the roster's module boundary where it did. Neither is a defect; both are
+  recorded so the next reader knows the split was considered. **Closed by** a spec that does it,
+  or by a decision that the shape is right.
+  → **recorded by SPEC-121** (2026-12-01) in
+  `docs/decisions/pipeline/worker-py-and-lifecycle-py-stay-unsplit-until-a-spec-needs-the-split.md`.
+  The split waits for a spec that needs it, and no line count is written down. It serves no
+  invariant.
 - ~~**A forked child's `NATSSink` refuses rather than reconnects**~~ (SPEC-061 FR-001; invariant 12).
   The sink runs its loop on a thread the child does not inherit, and it acquired no connection of
   its own, so in a child `emit` and `flush` raise `SinkDeliveryError` and `close()` returns without
@@ -2298,6 +2272,35 @@ an item leaves this list when a spec closes it, not because the arc names it.
   another thread may be making a newly installed sink's first delivery. `sink_factory=` is not
   offered, since nothing measured shows it avoids either window. Invariant 12 records the hang on a
   parent's lock and invariant 3 its lack of a bound.
+- ~~**Two comprehensions in `_swap_sink` iterate the live owed record**~~ (SPEC-098's first diff
+  review, m-7; invariant 5; read from the code, not reproduced). `_lifecycle.py:5945` (the first
+  section's `_Keep` remaining list) and `:6007` (the second `_Keep`'s, on the fenced branch) read
+  `_state._closes.owed.values()` directly rather than a snapshot. Neither calls `held()` or any other
+  function that enters a lock section, so no signal handler can land inside the comprehension and
+  arm a sink, which is what made the three `held()` comprehensions SPEC-098 fixed raise; the shape
+  predates SPEC-098. **Closed by** reading a snapshot there too, as the other reads now do, if a
+  later change puts a call inside either.
+  → **recorded by SPEC-121** (2026-12-01) in
+  `docs/decisions/sink-lifecycle/the-swaps-two-keep-comprehensions-read-the-live-owed-record-until-a-call-enters-them.md`.
+  A snapshot is read there only if a change puts a call inside either comprehension. Invariant 5's
+  observable is false nowhere: the comprehensions call nothing a handler can land in.
+- ~~**The command path's deletion half**~~ (SPEC-097, Out of Scope; invariant 5). SPEC-097 built the
+  lifecycle command path beside the mechanisms the 2026-11-14 audit's lifecycle frame expected it
+  to retire, `_await_swap_decisions`, `_take_declines`, `_shutdown_running`, `_late_worker`, and
+  `config._sink_lock` with `_sink_holder`, and deleted none of them: its prototype added the path
+  and did not delete them, so their deletion is unmeasured. SPEC-098 deletes the hand machinery,
+  which is a different set. It also removed `_take_declines`' stated reason: no hand delivers the
+  worker's unset event to a sink a stop's take is about to close, since each sink holds its own
+  event, which the stop set. What remains is the stop of a worker built since the stop's entry
+  before the take, so deleting it is now a simplification for that spec to measure, not a
+  correctness question. **Closed by** a lifecycle spec of this arc written after the
+  child-rebuild spec, which deletes them against the adversarial cells and rewrites in place, and
+  dated, every decision that `grep -l "_await_swap_decisions\|_take_declines\|_shutdown_running\|_late_worker\|_sink_holder" docs/decisions/*/*.md`
+  returns over what it deletes.
+  → **recorded by SPEC-121** (2026-12-01) in
+  `docs/decisions/sink-lifecycle/the-command-paths-deletion-half-waits-for-a-spec-that-needs-it.md`.
+  naming the five mechanisms and the `grep -l` for the decisions a deletion would rewrite. Invariant
+  5's observable is false nowhere: the mechanisms still run.
 - ~~**A signal handler that interrupts `_FactorySink`'s claim read inside `yielding()` and calls
   `shutdown()` still deadlocks**~~ (SPEC-097's build; invariants 1 and 3; read from the code, not
   reproduced). `flush()`, `shutdown()` and a sink-changing `configure()` wrap their wait in
@@ -2484,6 +2487,29 @@ an item leaves this list when a spec closes it, not because the arc names it.
   `lost-but-held` as the departure `reply-counted-lost` in `tests/conformance_pins.py`, whose record
   is that decision's quoted answer. No invariant exception is owed: invariant 2 already states that
   a sink's `failed` is an upper bound.
+- ~~**The one generative test cannot find the lifecycle defects it is cited as guarding**~~ (2026-11-14
+  audit, finding 21; it breaks no invariant, and invariants 1, 2, 5, 6 and 12 name it under
+  *Guarded*). `tests/test_invariants_model.py` drives a passive sink: `Recorder` holds its
+  stop signal as a plain class attribute and never waits on it, calls back or forks. Its
+  concurrent half is scheduled by the operating system, ~~its time bound carries `BOUND_SLACK = 10.0`
+  (`:103`), and its close oracle sees a sink never closed and two closes that overlap (`:579-580`)
+  but not two closes with no write between them~~ — SPEC-086 holds every call in both halves to its
+  own timeout plus one second, and its sequential half to no close at the write count of the close
+  before it and no write after a sink's last close returned; under four callers that count is a
+  soak that reads the library's arms and takes, which SPEC-099 runs every night on `main` and
+  which stops the PR queue on a failed night until it is filed. The sink is still
+  passive, which is what this item is about. By the verification frame's calibration, none of
+  the twelve lifecycle and sink fixes from `95945c0f` to `717d0c68` was found by it, eight of the
+  twelve needed a sink that waits on its signal or calls back, and those fixes added no line to it.
+  **Closed by** sink personalities that wait on the stop signal, call back and fork, a bound of the
+  timeout plus a small epsilon, and a close-once-per-write oracle
+  (`tests/test_lifecycle_races.py:60` holds the idea), followed by a derived matrix of every
+  callback against every public call, with a fork and a signal handler as calls.
+  → **recorded by SPEC-121** (2026-12-01) in
+  `docs/decisions/working-rules/the-model-gates-its-close-count-only-where-one-caller-makes-it-exact-and-soaks-it-under-concurrency-on-request.md`.
+  The generative test keeps a passive sink by decision; the sinks that wait on their stop signal,
+  call back and fork are SPEC-085's cell table's, and signal handlers SPEC-097's. It breaks no
+  invariant.
 - ~~**`_CloseRegistry._written` and `_after` hold a sink strongly when its type cannot be weakly
   referenced**~~ (found by SPEC-101's build; invariant 5; measured at `e9cc6cac`; unfixed under the
   audit scope freeze). Both of SPEC-101's records keep a sink by `id`, as a `weakref.ref` where the

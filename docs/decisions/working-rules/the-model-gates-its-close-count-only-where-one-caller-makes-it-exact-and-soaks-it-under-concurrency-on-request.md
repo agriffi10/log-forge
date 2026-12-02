@@ -142,10 +142,20 @@ read as an excuse; a queue that reads the soak from `main`'s head, clears a nigh
 time, a re-run or a later green night, or lets a dispatch's or a pull request's run block it; or a model switch that
 falls back on a value it cannot parse.
 
+**The generative test keeps a passive sink, by decision** (SPEC-121). `tests/test_invariants_model.py`
+drives a sink that holds its stop signal as a plain attribute and never waits on it, calls back or
+forks, so it cannot find the lifecycle defects that need one: by the 2026-11-14 audit's
+calibration, eight of twelve lifecycle and sink fixes needed a sink that waits on its signal or
+calls back. Those sinks are the cell table's: `tests/test_model_cells.py` (SPEC-085) runs sinks
+that wait on their stop signal, call back from their setter, `emit`, `close` or factory, and fork,
+against every operation on both paths, and `tests/test_signal_handler_calls.py` (SPEC-097) holds
+the signal handler. The generative test stays passive so its oracles stay exact.
+
 ## History
 
 ### 2026-12-01
 
+- **Refined** by SPEC-121: the generative test's passive sink is kept by decision, and the sinks that wait, call back and fork are SPEC-085's cell table's and the signal handler SPEC-097's; `architecture.md` §12's item on what the one generative test cannot find is struck.
 - **Corrected** by SPEC-119, on Andrew's ruling Q12 of 2026-11-30: the narrowed item is closed, so
   Shape A is only a regression; the record gains `ArmWithheld` and `Settle`, and `pair_takes` walks
   a settle as it walks a put-back.

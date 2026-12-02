@@ -8289,7 +8289,8 @@ def _take_declines(op: _Operation, worker: Worker | None) -> bool:
     ``shutdown(timeout=1)``). No hand delivers the worker's event to any sink now: each sink holds
     its own, which the stop's entry set. What remains is the stop of the worker built since the
     entry; whether that still needs the decline is left to the spec that deletes the command
-    path's other half (``architecture.md`` §12, *The command path's deletion half*).
+    path's other half (``docs/decisions/sink-lifecycle/``, "The command path's deletion half waits
+    for a spec that needs it").
 
     At most one event is ever published after a stop's entry, because :func:`_get_worker` builds
     only while no worker exists and nothing but a fork resets the worker: the build's. Each term

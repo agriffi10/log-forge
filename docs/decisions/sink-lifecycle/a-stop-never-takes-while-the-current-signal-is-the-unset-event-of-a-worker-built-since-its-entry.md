@@ -10,7 +10,8 @@ description: "a `shutdown()`'s take of the owed record declines while `_state._s
 > the worker's event to any sink, so that reason is gone. The decline stays: it still makes a
 > stop stop a worker built since its entry before it takes, rather than leave that worker live
 > after the stop returns. Whether it is still needed is for the spec that deletes the command
-> path's other half to measure (`architecture.md` §12, *The command path's deletion half*).
+> path's other half to measure (*The command path's deletion half waits for a spec that needs
+> it*, `docs/decisions/sink-lifecycle/`).
 
 **The defect.** A worker built after a stop's entry publishes its own unset `_stop` as the
 current signal, and any hand of "the current signal" can deliver it to a sink the stop is about to
@@ -166,6 +167,10 @@ today, since every refresh is gated off while a take is ahead. The token-set ter
 every parent-process route; its job is the fork exclusion above.
 
 ## History
+
+### 2026-12-01
+
+- **Re-pointed** by SPEC-121: the deletion half is a decision in this area, no longer a §12 item.
 
 ### 2026-11-20
 
