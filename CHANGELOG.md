@@ -21,9 +21,9 @@ forgotten rather than by failing.
 
 ## 1.4.0 — 2026-12-02
 
-**Sinks lose, duplicate and miscount fewer events, fewer races close a sink twice, under a write
-or never, and `KinesisSink` takes `max_record_bytes`; nothing removed or renamed.** A minor release under
-the `1.x` freeze, numbered 1.4.0 because `max_record_bytes` adds to the public API. Three changes
+**Sinks lose, duplicate and miscount fewer events, fewer races close a sink twice or under a
+write, and `KinesisSink` takes `max_record_bytes`; nothing removed or renamed.** A minor release
+under the `1.x` freeze, numbered 1.4.0 because `max_record_bytes` adds to the public API. Three changes
 are approved `1.x` exceptions: `configure(sink=…)` refuses a sink the library has already closed,
 `AzureEventHubsSink` and `NATSSink` leave a client you passed them open when they close, and a
 timeout above `threading.TIMEOUT_MAX` is refused when a sink is built, on four arguments that
