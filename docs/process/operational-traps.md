@@ -28,7 +28,12 @@ list project-specific; seed it the first time a trap bites and never again.
   and the first real request is met with `ConnectionResetError`. It passed on a laptop for weeks
   of container uptime and failed on the integration job's first CI run. A readiness probe asks the
   question a client asks — a real request, or Kafka's metadata call, never a bare connect. Bit in
-  SPEC-041.
+  SPEC-041. **RabbitMQ does the same** (seen by SPEC-107's implementer, recorded by SPEC-121): a
+  broker that has not begun serving answers a bare connect, so in a run started right after
+  `docker compose up` every RabbitMQ test failed with `ConnectionResetError`, and passed unchanged
+  once `rabbitmq-diagnostics check_port_connectivity` succeeded. The integration harness still
+  probes it with a bare connect (`tests/integration/conftest.py`, `_PROBES`), so wait for that
+  command to succeed before running the suite against a broker just started.
 - **A branch cut before the frontmatter layout conflicts somewhere that does not say so.** Git reads
   the old `docs/specs/INDEX.md` as renamed to `docs/specs/ARCS.md`, so an edit to the old index conflicts
   in ARCS.md and re-inserts the status table; every gate stays green if both sides are kept. Take

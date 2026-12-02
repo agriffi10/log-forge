@@ -10,8 +10,9 @@ description: "`offer_stop_signal` records each offer on the offering thread (`Ru
 > `handing` mark, `handing_here`, `_stale_signals`, `_fork_offers` and `_fork_inherited` are
 > deleted. What they kept, that no thread of a child runs a setter the forking thread is still
 > inside, the seed keeps by marking those sinks handed in the child's table, read from the
-> forking thread's offer record at the fork. A different parent thread inside a first setter at
-> the fork is not covered (`architecture.md` §12). The measurements below stand.
+> forking thread's offer record at the fork. A different parent thread inside a sink's first
+> setter when the process forks is not covered; it is a recorded limit (`architecture.md` §13,
+> *A child forked while another parent thread is inside a sink's first stop-signal setter can run that setter in its fork repair*). The measurements below stand.
 
 **The defect.** A sink's `log_foundry_stop_signal` setter is the sink's own code, and it can
 start a process. If it does, for example with a fork-context `multiprocessing.Process` whose child
@@ -138,6 +139,11 @@ signal debt, and that debt is owed again if another thread paid it first. A `shu
 that point is still cut short by the set.
 
 ## History
+
+### 2026-12-01
+
+- **Re-pointed** by SPEC-121: a different parent thread inside a sink's first setter when the
+  process forks is a recorded limit in `architecture.md` §13, no longer a §12 item.
 
 ### 2026-11-20
 

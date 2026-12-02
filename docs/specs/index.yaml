@@ -806,6 +806,13 @@ specs:
     depends_on: ["SPEC-062", "SPEC-068", "SPEC-072", "SPEC-074", "SPEC-090", "SPEC-098", "SPEC-105", "SPEC-112", "SPEC-116", "SPEC-117"]
     arc: "section-12-triage"
     path: "docs/specs/SPEC-120-the-exit-drain-waits-out-an-instant-refusal.md"
+  - id: "SPEC-121"
+    title: "Record What Section 12 Will Not Build"
+    description: "Takes every RECORD and FOLD row of the 2026-11-30 section 12 triage out of architecture.md §12 into a §13 Known Constraint that says what a caller does, a decision file, or a close as already ruled, adds the invariant exceptions those records owe, gives the model register a departure form so a pinned cell can follow its item into §13, splits the timing item as SPEC-109 designed, and re-points every live site that still calls a moved item open, with no change to library behaviour, for maintainers and callers who read §12 as the list of what is unfinished."
+    spec_status: "Completed"
+    depends_on: ["SPEC-085", "SPEC-092", "SPEC-099", "SPEC-109", "SPEC-111", "SPEC-112", "SPEC-116", "SPEC-117", "SPEC-119", "SPEC-120"]
+    arc: "section-12-triage"
+    path: "docs/specs/SPEC-121-record-what-section-12-will-not-build.md"
 arcs:
   - name: "assembly-decoration-and-echo-residue"
     order: ["SPEC-055"]
@@ -844,7 +851,7 @@ arcs:
   - name: "robustness"
     order: ["SPEC-017", "SPEC-018", "SPEC-019", "SPEC-020", "SPEC-021"]
   - name: "section-12-triage"
-    order: ["SPEC-112", "SPEC-113", "SPEC-114", "SPEC-115", "SPEC-116", "SPEC-117", "SPEC-118", "SPEC-119", "SPEC-120"]
+    order: ["SPEC-112", "SPEC-113", "SPEC-114", "SPEC-115", "SPEC-116", "SPEC-117", "SPEC-118", "SPEC-119", "SPEC-120", "SPEC-121"]
   - name: "serverless-usability"
     order: ["SPEC-013"]
   - name: "sink-delivery-correctness"

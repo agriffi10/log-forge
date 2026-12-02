@@ -1078,7 +1078,9 @@ def write_ledger(user_id: int):
 This list predates the first line of code; the three questions it carried are settled under
 *Resolved*, and SPEC-021 reconciled it so that nothing here reads as open unless it is. An item
 leaves this section by being *resolved* (with the spec that settled it) or by moving to §13 as a
-stated constraint — never by being deleted quietly.
+stated constraint — never by being deleted quietly. An item recorded rather than built leaves the
+same way, struck and moved under *Resolved*, its struck line naming the §13 entry or the decision
+that records it (SPEC-121).
 
 **What belongs here rather than in §13.** §13 states what the design *will not* do — limits that
 are correct and permanent. This section holds what is genuinely unfinished: a defect nobody has
@@ -1102,105 +1104,18 @@ itself stays here until a spec resolves it or a change moves it to §13.
 - ~~**A sink the library has released loses every later event when it is handed back, and two documents disagree about whether handing it back is allowed**~~ → **closed by SPEC-112**; struck and moved under *Resolved*.
 - ~~**A sink the library wrote to and never closes, behind a wrapper that leaves its member alone**~~ → **closed by SPEC-101**; struck and moved under *Resolved*.
 - ~~**A kept sink a straddling orphan log put back in the record can be handed a stop signal on its own**~~ → **closed by SPEC-098**; struck and moved under *Resolved*.
-- **Whether the predicate roster still earns its weight** (SPEC-040 FR-005 AC-1).
-  `tests/test_worker_predicate_roster.py` polices what is now **three** methods, and roughly half
-  of it is the seam lint guarding the prose in its own data table rather than the rule. The case
-  for retiring it got *weaker* during SPEC-040: widening its scope immediately filed two sites
-  that had gone unfiled for two specs. It got weaker again in SPEC-054, which is what narrows this
-  item rather than closing it: the merge would have dropped `_worker_health`'s only retirement
-  guard out of the roster silently — `"retired"` is not a substring of `"retirements"`, and a
-  keyword argument is not a position the walker files — leaving the re-derived floor to bless the
-  shrink. So it caught, in one refactor, exactly the class of defect it exists for. What is still
-  open is the *cost*, not the value. **Closed by** evidence a year of maintenance provides —
-  whether any further defect is caught by it, or by nothing.
-- **`worker.py` and `_lifecycle.py` are unsplit and unscheduled** (SPEC-040 FR-005 AC-2).
-  They are the two largest modules in `src/log_foundry/`, and both still grow with the specs
-  that settle lifecycle questions. This entry deliberately carries no line counts:
-  `wc -l src/log_foundry/worker.py src/log_foundry/_lifecycle.py` is the answer. The pair this
-  entry used to carry were written by `dcb07c3` and were already one line stale in the commit
-  that carried them; `a58dfff`, the very next commit, moved one of the two outright, and by
-  `3c973b9` both were wrong. `Worker` owns the drain thread, the queue, the retry, the counters, the
-  swap and the shutdown; the questions *inside* it are one object's own state, which is why
-  SPEC-035 FR-002 drew the roster's module boundary where it did. Neither is a defect; both are
-  recorded so the next reader knows the split was considered. **Closed by** a spec that does it,
-  or by a decision that the shape is right.
-- **A forked child's `NATSSink` refuses rather than reconnects** (SPEC-061 FR-001; invariant 12).
-  The sink runs its loop on a thread the child does not inherit, and it acquired no connection of
-  its own, so in a child `emit` and `flush` raise `SinkDeliveryError` and `close()` returns without
-  touching the inherited client, loop or thread. A `reacquire_after_fork` hook would connect during
-  the fork handler, where a connect blocks for up to the driver's whole reconnect budget on the
-  child's first instruction. **Closed by** a hook that connects lazily on the child's first call,
-  under a bound of its own, and a decision on what the child does while that connect is pending.
-- **A forked child's `SQLiteSink` refuses rather than reopens** (invariant 12; no spec — a defect
-  fix). A SQLite connection cannot cross a fork, so the child refuses every `emit` with
-  `SinkDeliveryError` before taking any lock, `close()` returns having touched nothing, and the
-  inherited connection is stranded at the fork, never freed (§13). Unlike `NATSSink`'s `REJECTED`
-  verdict, the refusal reaches the worker as a raised `SinkDeliveryError` from an emit-only sink,
-  which it retries like any other failure before abandoning the batch, so a busy child's `flush()`
-  is slow — the same retry a closed emit-only sink's refusal gets. Reopening the database in the
-  child is what SQLite asks for and what Linux allows, and it was built and measured rather than
-  assumed: on macOS a fresh connection in the child faulted in `os_log` too, once the parent had
-  used SQLite, in anything from none to every child of a run depending on timing, because the
-  hazard is Apple's `libsqlite3` logging after a fork rather than the connection. Refusing is the
-  one answer that holds on both platforms. A child that wants a database of its own builds a sink
-  of its own with `configure(sink_factory=...)` — on Linux; on macOS that sink's fresh connection
-  carries the same `os_log` hazard, which no sink can remove. **Closed by** a way to tell, before the first
-  statement, that the `libsqlite3` in use does not log through `os_log`, and a decision that a
-  child on such a build reopens.
-- **A driver reader that dies while the status stays CONNECTED is invisible to the probe**
-  (SPEC-061 FR-002, the residual; invariant 7). The driver still cancels PONG futures of its own
-  (`drain()`, `Subscription._drain`, and after a reconnect), and a reader task that ends while
-  `is_connected` stays true makes `flush()` return without a round trip. The sink's answer rule
-  cannot see that from the public API, and nothing it may call can. A `client.close()` cancelled
-  at the close deadline (FR-004 step 2) leaves the same shape from the other side: the driver's
-  transport may still be open, so the socket can outlive `close()` until the process exits.
-  **Closed by** the driver exposing whether its reader is alive, or a last-heard-from timestamp,
-  as public API.
-- **A `NATSSink` whose driver has spent its reconnect budget is closed for good** (SPEC-061, Out of
-  Scope; invariant 7). Once `max_reconnect_attempts` is exhausted the driver closes the client and
-  the sink refuses every call, reported rather than silent, until the process restarts. **Closed
-  by** a sink that rebuilds its client after the budget is spent, under a bound, which is its own
-  spec because a rebuild during an outage is a reconnect loop of the sink's own.
+- ~~**Whether the predicate roster still earns its weight**~~ → **recorded by SPEC-121** in `docs/decisions/pipeline/a-worker-guard-asks-one-of-three-questions-and-the-set-is-enforced-rather-than-remembered.md`; struck and moved under *Resolved*.
+- ~~**`worker.py` and `_lifecycle.py` are unsplit and unscheduled**~~ → **recorded by SPEC-121** in `docs/decisions/pipeline/worker-py-and-lifecycle-py-stay-unsplit-until-a-spec-needs-the-split.md`; struck and moved under *Resolved*.
+- ~~**A forked child's `NATSSink` refuses rather than reconnects**~~ → **recorded by SPEC-121** in §13 (a forked child's `NATSSink` refuses; build a child's own with `sink_factory=`); struck and moved under *Resolved*.
+- ~~**A forked child's `SQLiteSink` refuses rather than reopens**~~ → **recorded by SPEC-121** in §13 (the macOS `SIGSEGV` entry, now naming a child's `SQLiteSink`); struck and moved under *Resolved*.
+- ~~**A driver reader that dies while the status stays CONNECTED is invisible to the probe**~~ → **recorded by SPEC-121** in §13 (a `NATSSink` cannot see a dead driver reader); struck and moved under *Resolved*.
+- ~~**A `NATSSink` whose driver has spent its reconnect budget is closed for good**~~ → **recorded by SPEC-121** in §13 (a `NATSSink` past its reconnect budget refuses until restart); struck and moved under *Resolved*.
 - ~~**A timed-out JetStream publish is not retried, and cannot safely be**~~ → **closed by SPEC-114**; struck and moved under *Resolved*.
 - ~~**`GooglePubSubSink.close()`'s bound does not cover an unboundable future**~~ → **closed by SPEC-094**; struck and moved under *Resolved*.
-- **A `RotatingFileSink` whose rotation keeps failing retries it once per event** (SPEC-048
-  FR-006). The absorbed failure re-seeds `_size` from a file already over `max_bytes`, so the size
-  trigger stays true and every later event attempts a close, a rename, a reopen and a `getsize` on
-  the drain thread — measured 598 attempts over 600 events. Nothing is lost or duplicated, and the
-  *diagnostic* is damped to one line per outage on `PostgresSink._reconnect_if_broken`'s rule, so
-  what remains is I/O rather than noise. The time trigger is already damped by its re-arm.
-  **Closed by** deferring the next attempt until the file has grown by another `max_bytes`, which
-  trades a rotation the caller asked for against the retry cost.
-- **`MongoDBSink` bounds `pymongo`'s socket wait at 30 s; the server-selection wait stays the
-  driver's** (SPEC-049 FR-005). `pymongo`'s `socketTimeoutMS` default is `None` — a read that
-  never returns holds the drain thread for good; SPEC-049's authoring measured `emit` at 60.66 s
-  for two attempts against a peer that accepts TCP and never replies, 3.12 s with a bound. The
-  library forwards `socketTimeoutMS=30000` (`DEFAULT_SOCKET_TIMEOUT`) only when neither
-  `socket_timeout=` nor the URI's query names one — the default never overrides a value the caller
-  wrote, an explicit keyword does (pika's precedence, not psycopg's, because the URI lets the two be
-  told apart). `serverSelectionTimeoutMS` (driver default 30 s, finite) is exposed as
-  `server_selection_timeout` and not overridden. **Closed by** a deployment measurement showing 30 s
-  is the wrong side of the line, which supersedes the number in place.
-- **`RabbitMQSink` bounds `pika`'s blocked-connection wait at 30 s; `socket_timeout` and
-  `stack_timeout` stay the driver's** (SPEC-049 FR-005). `pika`'s `blocked_connection_timeout`
-  default is `None`: a broker under a memory or disk alarm sends `Connection.Blocked` and every
-  publish then waits indefinitely on the drain thread. `DEFAULT_BLOCKED_CONNECTION_TIMEOUT` is set
-  on the parameters `_connect` builds — the URL and the no-URL constructor alike, and on every
-  reconnect — only when the URL's query named no `blocked_connection_timeout`; an explicit keyword
-  overrides the URL. **Recorded from the driver's documented default and not executed by
-  SPEC-049:** neither the blocking behaviour nor pika's parsing of `?blocked_connection_timeout=`
-  from the URL query into the attribute was measured against a broker here — both were re-read from
-  the installed package (pika 1.4.4), and the unit tests encode that premise through a stand-in.
-  `socket_timeout` (10 s) and `stack_timeout` (15 s) are finite and exposed on the same terms.
-  **Closed by** an integration run against a broker under a memory alarm, which supersedes this
-  entry in place rather than leaving it read as settled.
-- **`ClickHouseSink` exposes `clickhouse-connect`'s 300 s `send_receive_timeout` rather than
-  overriding it** (SPEC-049 FR-005). The driver's default is finite, so FR-001's rule leaves it with
-  the driver — SPEC-049's authoring measured one call at 300.01 s against a non-replying peer versus
-  3.00 s with an explicit bound, and `_insert` makes `max_retries + 1` such attempts per chunk on the
-  drain thread. `send_receive_timeout=` is forwarded to `get_client` only when given. **Closed by** a
-  library default, if a deployment shows 300 s per attempt is the wrong side of the line — the
-  decision `psycopg`'s `connect_timeout` took in SPEC-041.
+- ~~**A `RotatingFileSink` whose rotation keeps failing retries it once per event**~~ → **recorded by SPEC-121** in `docs/decisions/sink-delivery/a-failing-rotation-is-retried-once-per-event-trading-io-for-the-rotation-the-caller-asked-for.md`; struck and moved under *Resolved*.
+- ~~**`MongoDBSink` bounds `pymongo`'s socket wait at 30 s; the server-selection wait stays the driver's**~~ → **recorded by SPEC-121** in `docs/decisions/sink-lifecycle/a-driver-wait-with-no-bound-gets-a-library-default-and-a-finite-driver-default-is-exposed-not-overridden.md`; struck and moved under *Resolved*.
+- ~~**`RabbitMQSink` bounds `pika`'s blocked-connection wait at 30 s; `socket_timeout` and `stack_timeout` stay the driver's**~~ → **recorded by SPEC-121** in `docs/decisions/sink-lifecycle/a-driver-wait-with-no-bound-gets-a-library-default-and-a-finite-driver-default-is-exposed-not-overridden.md`; struck and moved under *Resolved*.
+- ~~**`ClickHouseSink` exposes `clickhouse-connect`'s 300 s `send_receive_timeout` rather than overriding it**~~ → **recorded by SPEC-121** in `docs/decisions/sink-lifecycle/a-driver-wait-with-no-bound-gets-a-library-default-and-a-finite-driver-default-is-exposed-not-overridden.md`; struck and moved under *Resolved*.
 - **`ElasticsearchSink` reads a `2xx` object with `items` and no truthy `errors` as success,
   unverified.** *Rewritten 2026-11-20 by SPEC-093:* ~~a `2xx` object without a truthy `errors`~~ an
   object carrying neither `errors` nor `items`, `{}` or an error document such as
@@ -1221,23 +1136,7 @@ itself stays here until a spec resolves it or a change moves it to §13.
 - ~~**A `float` timeout too large for a socket constructs and fails every `emit`**~~ → **closed by SPEC-118**; struck and moved under *Resolved*.
 - ~~**The after-shutdown submission line announces a loss the final drain can still deliver**~~ → **closed by SPEC-117**; struck and moved under *Resolved*.
 - ~~**`flush()` called on the drain thread waits on itself**~~ → **closed by SPEC-097**; struck and moved under *Resolved*.
-- **A `flush()` made inside the event ledger's registration lock waits on a drain that waits on
-  that lock, when the sink logs through the library** (SPEC-089's execution-frame review;
-  invariant 3). A thread's first credit registers its ledger cell under the registration lock
-  (`_ledger._register`), and the drain thread's first credit comes from inside `sink.emit` when
-  the sink logs through the library. A `flush()` made while the calling thread holds that lock, as
-  a collector callback or a `__del__` run by the section's own allocations does, waits on the
-  drain to answer its marker while the drain waits on the lock. SPEC-089 made the drain's reading
-  when it answers a counted marker only *try* the lock, which closed the shape where that reading
-  was the waiter, but not this one, where the drain is still inside `emit`. The repro: a sink
-  whose `emit` calls a traced function, and a thread that takes `_ledger._registry.lock`, logs one
-  span and calls `flush()`. Measured at `96cd0480` and at `251a9321` (SPEC-089's In Progress
-  commit, before any of its code): `flush(2)` returns `timed-out` after 2.00 s, and `flush(None)`
-  does not return, with the drain thread's stack in `_ledger._register` under `Worker._emit`. It
-  predates SPEC-089. **Closed by** the drain's first credit not waiting on the lock, either by
-  taking it without blocking, with what a credit does when the lock is held decided by the spec
-  that closes this, or by a cell registered for the drain thread when its drain starts, before it
-  can reach a sink.
+- ~~**A `flush()` made inside the event ledger's registration lock waits on a drain that waits on that lock, when the sink logs through the library**~~ → **recorded by SPEC-121** in §13 (a `flush()` under the ledger's registration lock); struck and moved under *Resolved*.
 - ~~**A shutdown sentinel can still strand behind the final drain on the ordinary path**~~ → **closed by SPEC-117**; struck and moved under *Resolved*.
 - ~~**A `shutdown()` called inside an orphan-path sink's `emit` closes that sink from inside its own emit**~~ → **closed by SPEC-116**; struck and moved under *Resolved*.
 - ~~**A sink first written by an orphan log made inside a `shutdown()`'s close is not closed by that `shutdown()`**~~ → **closed by SPEC-116**; struck and moved under *Resolved*.
@@ -1317,144 +1216,11 @@ an item leaves this list when a spec closes it, not because the arc names it.
 - ~~**A `span.end` built while another thread sweeps the span lands on a buffer already handed over, and is lost uncounted once the drain has taken it**~~ → **closed by SPEC-088**; struck and moved under *Resolved*.
 - ~~**A forked child's `health()` reports the parent's `orphan_lost` and `in_span_lost` as its own**~~ → **closed by SPEC-088**; struck and moved under *Resolved*.
 - ~~**The events of a call a `BaseException` cuts short are in no counter**~~ → **closed by SPEC-088**; struck and moved under *Resolved*.
-- **A `BaseException` raised while a span closes leaves that span current in the caller's
-  context** (found while authoring SPEC-088, 2026-11-15; invariant 9; no spec yet). `_end` pops
-  the span and the baggage scope after a guard that catches `Exception` only
-  (`decorator.py:683-692`), so an interrupt in `_close_span` skips both. Measured at `ae0b7674` by forcing a
-  `KeyboardInterrupt` from `end_event`, with the caller catching it and carrying on in the same
-  context: the function's span was still current, a later traced call recorded it as its parent,
-  a later level call was appended to its buffer, and a `flush()` delivered that buffer with no
-  `span.end`. ~~The open half~~ — struck the same day: as first filed, this item also said an
-  interrupt while a span *opens* leaves a baggage scope pushed, from reading `_begin`. A spec
-  review measured it false: after an interrupted open the baggage variable held the same object
-  and the span stack was empty. Unlikely to matter where an interrupt ends the process. SPEC-088
-  counts the interrupted close's buffer as lost and marks the span closed and abandoned, so a later
-  level call there goes to the orphan path on the span's own trace and span ids, but the span stays
-  current. **Closed by** popping the span and
-  the scope whatever the guard lets through, in a spec of its own; that this closes it is
-  unmeasured.
+- ~~**A `BaseException` raised while a span closes leaves that span current in the caller's context**~~ → **recorded by SPEC-121** in §13 (an interrupted span close leaves the span current); struck and moved under *Resolved*.
 - ~~**A JetStream `NATSSink` whose `publish_timeout` is shorter than half the flush interval loses the tail of a backlog batch**~~ → **closed by SPEC-102**; struck and moved under *Resolved*.
 - ~~**A JetStream `NATSSink` backlog batch whose delivery outlasts the worker's rounds still loses its tail**~~ → **closed by SPEC-114**; struck and moved under *Resolved*.
 - ~~**A dead sink whose target is already zero at the stop is handed the exit backlog in `batch_size` submissions, and its own per-batch lines are not aggregated**~~ → **closed by SPEC-103**; struck and moved under *Resolved*.
-- **The exit drain sizes a batch from a rate it measured earlier, and predicts its next attempt
-  from the longest one it has seen, so an attempt the exit budget never saw can outrun the
-  `shutdown()` deadline and leave the sink open** (SPEC-090 FR-001 rule 4 and FR-003, SPEC-062;
-  found by SPEC-103's spec review, SPEC-105's, and the review of this item, 2026-11-17;
-  invariants 3 and 5). `_set_target` (`src/log_foundry/worker.py:2868`; every line cited in this
-  item is at `6b9d50f6`) sizes each batch at `min(1000, events / elapsed * flush_interval / 2)`,
-  on the exit drain as in the steady one; `_retry_declined` (`:3192`) starts a later exit batch
-  when `now + _exit_longest + _JOIN_MARGIN` falls inside the deadline, and a retry when `now +` the
-  batch's own longest attempt `+ _JOIN_MARGIN` does (`:3435`); and the first exit batch is never
-  declined (SPEC-090 FR-003). The prediction is the longest attempt
-  *seen*, so a batch the rate rule has just grown, one that meets a sink that has just slowed, or
-  a retry predicted from a failure that came back fast, starts although its attempt is many times
-  that. Measured with `docs/audits/2026-11-14-probes/core-pipeline/spec105_exit_slowdown.py` at
-  `6b9d50f6`, at least two runs a cell across 3.13.1 and 3.12.12, 2,000 two-event spans queued at
-  the stop. The probe calls `Worker.stop(timeout)`, the join `shutdown()` makes, with no lifecycle
-  owner, so "the sink left open" here is the expiry line's own words rather than a counted close.
-  Three shapes:
-  - **A sink that recovers by exit** (`unmeasured healthy 2000 <t> 1 0.002`: nothing is measured
-    before the stop, so the target is zero; the steady batch in flight at the stop fails 0.2 s into
-    the budget, which keeps it zero and leaves the exit drain the timeout less about 0.2 s; then
-    every event costs 2 ms). The first exit batch is 20 events in 0.04 s, the rate rule grows the
-    next to about 250 events (220 to 248 observed), about 0.5 s, and at timeouts of 0.45 and 0.6 s,
-    exit budgets of about 0.25 and 0.4 s, the join expired in every run; the first review of this
-    item also saw it expire at 0.65 and complete at 0.8 (0.71 to 0.72 s, with 16 exit batches
-    declined). At 30 s it completes in 8.19 to 8.24 s with 3,982 events handed.
-    → **This shape is closed by SPEC-105**: once an exit batch is delivered, its rate is recorded,
-    and after every emitted exit batch that did not straddle a sink change the next is held to what
-    that rate fits in the time left less `_JOIN_MARGIN`, when the prediction would let it start
-    (`Worker._fit_exit_target`; *The exit drain declines a retry, or a later batch, predicted to
-    end past the shutdown deadline*, `docs/decisions/sink-lifecycle/`). Measured with
-    `docs/audits/2026-11-14-probes/core-pipeline/spec103_recovered_slow_exit.py 2 2000 <t>`, the
-    same shape from SPEC-103's probe (the pre-stop batch released 0.2 s into the budget, then 2 ms
-    an event), two runs a cell, before on 3.13.1 and after on 3.12.12 and 3.13.1 (figures are
-    observed ranges; the after runs shared the machine with other sessions, load average 27 to 61):
-
-    | `shutdown` timeout | Before, at `d9f2f097` | After, at `e46c367c` |
-    |---|---|---|
-    | 0.45 s | join expired; second exit batch 222 to 236 events | completes in 0.34 to 0.35 s; second batch 36 to 44 |
-    | 0.5 s | join expired; 224 to 248 | completes in 0.38 to 0.39 s; 56 to 62 |
-    | 0.6 s | join expired; 224 to 232 | completes in 0.47 to 0.51 s; 100 to 120 |
-    | 0.65 s | join expired; 228 to 240 | completes in 0.50 to 0.53 s; 116 to 128 |
-    | 2.0 s | 1.69 to 1.72 s; 738 to 750 events handed | 1.67 to 1.71 s; 708 to 734 |
-    | 30 s | 8.23 s; 3,982 handed | 8.30 to 8.32 s; 3,982 |
-
-    **A remainder of this shape stays open: an exit batch whose emit the clock cannot see**
-    (found by SPEC-105's second diff review, 2026-11-24; read from the code at `901b6690`, not
-    measured). A delivered exit batch records its rate only when `elapsed` is above zero; one
-    whose `elapsed` reads zero or below records none, and `_set_target` reads that as the cap.
-    On a monotonic clock coarser than a fast small exit batch's emit, that batch reads zero
-    elapsed, records no rate, and the next batch goes out at the cap with no bound, which is
-    this shape again for a fast sink. How coarse the clock is depends on the platform; a reader
-    can see it with `time.get_clock_info('monotonic').resolution`. A candidate closure is to keep
-    the previous rate when `elapsed <= 0`, which closes it for every exit batch but the first,
-    which stays unmeasured. No closer is named.
-
-  - **A sink that slows during the exit** (`<start> slowdown 2000 <t>`: ten events a request, each
-    request 0.5 ms for the first two exit calls and 0.3 s after). Fast requests grow the batches
-    to the 1,000-event cap, so the first slow one is 100 requests, about 30 s. With the target
-    measured before the stop (`measured`) the join expired at 0.5, 2 and 5 s in every run, the
-    first exit batch already 1,000 events; from a zero target (`unmeasured`) it expired at 2 and
-    5 s.
-  - **A retry predicted from a fast failure** (`<start> failslow 2000 <t>`: the first exit call
-    raises at once, every later call costs 0.3 s a request). The batch does not grow, but its
-    retry is predicted from a near-instant failure. From a measured target the retry carries 1,000
-    events and the join expired at 0.5, 2 and 5 s in every run; from a zero target it carries one
-    count-trigger batch of 20 events, about 0.6 s, and expired at 0.5 and 0.7 s and completed at
-    2 s (1.41 to 1.43 s). So the failing path shows it from either start. SPEC-103's probes for a
-    sink whose requests fail fast and then slowly make no retry at all, since both build the sink
-    and the worker with `max_retries=0`, and so do not show it: `spec103_sqs_slowdown_exit.py` and `spec103_http_slowdown_exit.py`
-    beside this one (copied unchanged from SPEC-103's branch), at `6b9d50f6` on both interpreters,
-    the SQS probe at `slow_at` 0.004, 0.01 and 0.02 with a 0.5 s budget ended 0.18 to 0.20 s inside
-    the deadline and closed the sink once, and the HTTP probe at a 1.0 s budget (`1.0 0.005`)
-    completed its join in 0.61 to 0.62 s and closed `HTTPSink` once.
-  Every event is counted and announced either way; what an expired join costs is the sink left
-  open and the events inside the attempt. The JetStream backlog-tail item, closed by SPEC-102 and
-  now under *Resolved*, had the same root, a batch sized at a rate measured earlier and sent
-  against a deadline, inside one sink's call, and its successor, "A JetStream `NATSSink`
-  backlog batch whose delivery outlasts the worker's rounds still loses its tail", was a live
-  instance of it until SPEC-114 closed it, for a sink that declares a per-call budget, by capping
-  the size target at half of what the sink delivers in one call (now under *Resolved*).
-  Two closures are measured, both as prototypes on `6b9d50f6`. **A fit bound** (after each exit
-  batch, cap the next target at the last delivered exit batch's rate times `deadline - now -
-  _JOIN_MARGIN`, applied when that room is at least `_exit_longest`) closes the first shape
-  (completes in 0.34 to 0.35 s at 0.45 and 0.48 to 0.50 s at 0.6, 3,982 handed at 30 s) and
-  leaves the second and third as they are, since it trusts a rate the slowdown falsifies and does
-  not touch the retry. **No growth at exit** (no exit batch above the target in force at the stop)
-  closes the first shape and, from a zero target, the second (completes in 1.40 to 1.42 s at 2 and
-  4.41 to 4.43 s at 5), but not from a measured target, where no growth inherits the 1,000 in force
-  at the stop, nor the third; and it slows a healthy exit that starts from a zero target, most for
-  a sink that sends one request a batch (`unmeasured healthy 2000 <t> 100000 0.02`: 4.36 to 5.03 s
-  against about 0.35 s at 30 s, and about 1,300 to 1,600 events handed by the return against
-  3,982 at 2 s). It also keeps the zero target the dead-sink item above would read as the cap, and
-  that item's cap closure is this item's first shape made worse: the first exit batch, never
-  declined, becomes 1,000 events. What this item shows false, for the closing spec to qualify: the
-  ~~`Worker` class docstring's~~ `Worker.__init__` docstring's (corrected by SPEC-105's build) "The
-  exit drain fits the caller's budget" (`worker.py:787`; every line number in this sentence is
-  at `6b9d50f6`, as the item's are), the
-  `_JOIN_MARGIN` docstring (`:82-85`), `_set_target`'s "an emit stays shorter than the time
-  trigger's interval" (`:2879-2881`), `_emit`'s "a retry fits the caller's budget or is not made"
-  (`:3288`), the headline of `NATSSink`'s module docstring, "The exit drain fits the join"
-  (`src/log_foundry/sinks/nats.py:47`), though not the arithmetic under it, which holds because
-  `NATSSink` already bounds a whole call by one `publish_timeout`, the bound this item lacks,
-  invariant 3's *Guarded* clause that the exit drain's retries fit the budget, the pipeline
-  decision *A backlog drains in larger batches, and capacity is not a setting*, whose emit stays
-  inside the interval, and the sink-lifecycle decision on the exit decline, whose trade names only
-  a prediction that runs long. The README and the release notes (`docs/release-notes/v1.3.0.md`,
-  pending as `v1.2.1.md` at the time) are qualified in the same
-  change that files this item. SPEC-105 added a qualification at each of these sites, since
-  none carried one, naming what can still overrun (a sink that slows during the exit, a retry
-  after a call that failed at once, a first exit batch longer than the budget) and pointing
-  here, and narrowed the README's and those notes' caveat to those, dropping "a batch the
-  exit has grown since". **Closed by**, for the first shape, SPEC-105 (landed: the fit bound,
-  marked closed above, except its remainder, and recorded under *Resolved*). The item stays open
-  for the first shape's remainder, the second and third shapes, and a sink slow from its very
-  first exit call, which have no closer yet; for the last three the candidate is a bound on the
-  whole call, a per-call deadline handed to the sink, not a per-request timeout,
-  since each request here is well inside any. ~~SPEC-105's text still names this item by the
-  title SPEC-103's growth branch gave it~~ — SPEC-105 was revised on 2026-11-24 and names this
-  item by this title.
+- ~~**The exit drain sizes a batch from a rate it measured earlier, and predicts its next attempt from the longest one it has seen, so an attempt the exit budget never saw can outrun the `shutdown()` deadline and leave the sink open**~~ → **recorded by SPEC-121** in §13 (the exit drain's prediction from the longest attempt seen); struck and moved under *Resolved*.
 - **An exit run past its retry budget can outrun the deadline by one round when the destination
   comes back near it** (SPEC-120, Out of Scope; invariants 3 and 5; reasoned from the code, not
   measured). Since SPEC-120 an exit batch of a bare shipped engine sink retries past its budget
@@ -1463,9 +1229,10 @@ an item leaves this list when a spec closes it, not because the arc names it.
   that comes back just inside the deadline less `_JOIN_MARGIN` can make a first good round many
   times longer, a whole batch's send, and run past the deadline by that round: the join expires,
   `shutdown()` returns at its timeout with `stopped_reason` `"ShutdownTimeout"`, and the sink is
-  left open. It is invariant 3's "plus the sink's one in-flight call", and the shape of the item
-  above, a prediction from an attempt that failed at once; SPEC-120 builds no guard for it.
-  **Closed by** the per-call bound the item above names as its candidate, or by recording this
+  left open. It is invariant 3's "plus the sink's one in-flight call", and the shape of §13's
+  *The exit drain predicts an attempt…*, a prediction from an attempt that failed at once;
+  SPEC-120 builds no guard for it. **Closed by** the per-call bound that §12 *Resolved*'s *The exit
+  drain sizes a batch…* names as its candidate, or by recording this
   case in §13 with that item when it moves there.
 - ~~**A `NATSSink` whose abandoned-publish latch is armed refuses every round of the worker's at once, so a stall a little longer than one `publish_timeout` loses every batch the drain makes during it, and at the stop the whole backlog**~~ → **closed by SPEC-104**; struck and moved under *Resolved*.
 - ~~**An owned core `NATSSink` whose abandoned publish leaves its buffer undrained refuses at once, through the PING latch, every caller that arrives after the abandoning round returned**~~ → **closed by SPEC-114**; struck and moved under *Resolved*.
@@ -1476,53 +1243,28 @@ an item leaves this list when a spec closes it, not because the arc names it.
 - ~~**`shutdown()` called from a sink's own `close()` waits out the closer grace on that same close**~~ → **closed by SPEC-097**; struck and moved under *Resolved*.
 - ~~**One stable stop signal per sink changes a documented public protocol, and with the one-owner command path it deletes mechanisms that settled decisions fence; neither is specified yet**~~ → **closed by SPEC-098** for the stable signal; struck and moved under *Resolved*.
 - ~~**Five sink modules' docstrings still describe a sink's stop signal as the worker's own event**~~ → **closed by SPEC-111**; struck and moved under *Resolved*.
-- **A reinstall's clear can cut the interruption of a close still running from an expired stop**
-  (SPEC-098's plan review, Minor 3; invariant 3; reasoned from the code, not measured). SPEC-044
-  FR-003 refused to replace a signal while a close of the sink was in flight, so the close kept the
-  event its stop set. A `configure()` that installs a sink again clears that sink's own event in
-  place whenever no stop is running, and a stop that expired with its close of that sink still
-  running on a closer thread is no longer running, so the clear can unset the event that close is
-  waiting on, and the close then waits out its backoff. **Closed by** a measurement of the shape
-  (an expired `shutdown()` whose close backs off on its signal, then `configure()` of that sink),
-  and, if it reproduces, a clear that skips a sink whose close is in flight
-  (`_CloseRegistry.in_flight`) as the refresh did.
-- **A child forked while a different parent thread is inside a sink's first setter call can run
-  that setter in its fork repair** (SPEC-098's plan review, Minor 4; invariants 3 and 12; reasoned,
-  not measured). The seed marks handed only the offers on the forking thread's own record. A sink
-  another parent thread was offering for the first time at the fork is unhanded in the child, so
-  `Worker._reinit_after_fork`'s `offer_once` runs its setter inside the fork repair, which is sink
-  code there; a setter whose lock that parent thread held hangs the child. **A second window opens
-  the same way** (SPEC-098's first diff review, m-3; measured): a fork between a `configure()`'s
-  `reinstall_signals`, which clears and unhands the sink it installs again, and the offer the same
-  `configure()` then makes. The child inherits that sink unhanded, and the resume's `offer_once`
-  runs its setter inside the fork repair. The reviewer's `fork_after_reinstall.py`, which calls
-  `reinstall_signals` on the worker's sink and forks, reads `child: setter ran inside the fork
-  repair` and `setter calls in child=1` on SPEC-098's branch. **Closed by** the seed
-  marking every table entry whose sink is being offered on any thread at the fork, which needs a
-  process-wide record of offers in flight, or by the resume not offering a sink at all; for the
-  second window, by the resume treating an entry unhanded by a reinstall as handed in the child.
+- ~~**A reinstall's clear can cut the interruption of a close still running from an expired stop**~~ → **recorded by SPEC-121** in §13 (a sink a `sink_factory` hands back while the library closes it); struck and moved under *Resolved*.
+- **A `sink_factory` that returns a sink the library is closing has it accepted as the live sink**
+  (SPEC-121's measurement; invariants 3 and 5). SPEC-112's refusal of a released sink covers
+  `configure(sink=…)` and a sink beneath a caller's wrapper, not the factory's build: with a
+  `shutdown()` expired and its close of S still running on a closer thread, `configure(sink=S)`
+  and `configure(sink=W(S))` were refused in 40 of 40 runs, while `configure(sink_factory=f)` with
+  `f` returning S accepted it in 23 of 23, and `reinstall_built_signals` cleared S's event, so the
+  close waited its whole 3.0 s backoff (Python 3.13.1 at `68129652`; the probes
+  `spec-121-item32-*.py` are in the shared side-session notes folder). A wrapped hand-back
+  differs by wrapper (five runs each at `1c391e0e`, `spec-121-item32-run-wrapped.py`):
+  `configure(sink=MultiSink(S))` is refused, while `sink_factory=lambda: MultiSink(S)` is accepted,
+  clears S's event and waits the 3.0 s, and `sink_factory=lambda: W(S)`, with `W` a caller's
+  wrapper, is accepted with no clear. The closer is tested against all three. That cost is recorded in
+  §13 (*A sink a `sink_factory` returns while the library is still closing it…*) and as invariant
+  3's exception beside the clear; this item is the one route that remains to it. **Closed by** the
+  factory's build refusing such a sink as `configure(sink=…)` does, with what the build then does
+  decided by the spec that takes it; that spec also strikes the §13 entry and invariant 3's
+  exception as unreachable.
+- ~~**A child forked while a different parent thread is inside a sink's first setter call can run that setter in its fork repair**~~ → **recorded by SPEC-121** in §13 (a child forked while another thread makes a first setter call); struck and moved under *Resolved*.
 - ~~**A sink a `sink_factory` returns again, configured after a `shutdown()`, keeps the set event**~~ → **closed by SPEC-117**; struck and moved under *Resolved*.
-- **Two comprehensions in `_swap_sink` iterate the live owed record** (SPEC-098's first diff
-  review, m-7; invariant 5; read from the code, not reproduced). `_lifecycle.py:5945` (the first
-  section's `_Keep` remaining list) and `:6007` (the second `_Keep`'s, on the fenced branch) read
-  `_state._closes.owed.values()` directly rather than a snapshot. Neither calls `held()` or any other
-  function that enters a lock section, so no signal handler can land inside the comprehension and
-  arm a sink, which is what made the three `held()` comprehensions SPEC-098 fixed raise; the shape
-  predates SPEC-098. **Closed by** reading a snapshot there too, as the other reads now do, if a
-  later change puts a call inside either.
-- **The command path's deletion half** (SPEC-097, Out of Scope; invariant 5). SPEC-097 built the
-  lifecycle command path beside the mechanisms the 2026-11-14 audit's lifecycle frame expected it
-  to retire, `_await_swap_decisions`, `_take_declines`, `_shutdown_running`, `_late_worker`, and
-  `config._sink_lock` with `_sink_holder`, and deleted none of them: its prototype added the path
-  and did not delete them, so their deletion is unmeasured. SPEC-098 deletes the hand machinery,
-  which is a different set. It also removed `_take_declines`' stated reason: no hand delivers the
-  worker's unset event to a sink a stop's take is about to close, since each sink holds its own
-  event, which the stop set. What remains is the stop of a worker built since the stop's entry
-  before the take, so deleting it is now a simplification for that spec to measure, not a
-  correctness question. **Closed by** a lifecycle spec of this arc written after the
-  child-rebuild spec, which deletes them against the adversarial cells and rewrites in place, and
-  dated, every decision that `grep -l "_await_swap_decisions\|_take_declines\|_shutdown_running\|_late_worker\|_sink_holder" docs/decisions/*/*.md`
-  returns over what it deletes.
+- ~~**Two comprehensions in `_swap_sink` iterate the live owed record**~~ → **recorded by SPEC-121** in `docs/decisions/sink-lifecycle/the-swaps-two-keep-comprehensions-read-the-live-owed-record-until-a-call-enters-them.md`; struck and moved under *Resolved*.
+- ~~**The command path's deletion half**~~ → **recorded by SPEC-121** in `docs/decisions/sink-lifecycle/the-command-paths-deletion-half-waits-for-a-spec-that-needs-it.md`; struck and moved under *Resolved*.
 - ~~**A sink change a shutdown withheld still arms the sink it installs where the marking take did
   not see the worker retired or its section cedes a kept sink, so that sink can be closed a second
   time at the same write count**~~ → **closed by SPEC-119**; struck and moved under *Resolved*.
@@ -1567,143 +1309,21 @@ an item leaves this list when a spec closes it, not because the arc names it.
   cede order cannot be read at the announce, because the change has not yet decided; it needs the
   new line to say the installed sink may be armed again when the change keeps a sink, or a line
   written by the change itself once it cedes.
-- **A signal handler that interrupts `_FactorySink`'s claim read inside `yielding()` and calls
-  `shutdown()` still deadlocks** (SPEC-097's build; invariants 1 and 3; read from the code, not
-  reproduced). `flush()`, `shutdown()` and a sink-changing `configure()` wrap their wait in
-  `_lifecycle.yielding()`, which, on a thread running a `sink_factory`, takes that wrapper's
-  `_build_lock`, a plain `threading.Lock`, for one claim read as the block starts and one as it ends
-  (`_FactorySink._yield_start`, `_yield_end`). `shutdown()` enters `yielding()` before
-  `_shutdown_worker`'s ownership test, so a handler that interrupts the thread inside either read
-  and calls `shutdown()` waits on a lock its own thread holds. The lock is outside the ownership
-  oracle, and `tests/test_lock_oracle.py` records it with this residual as its reason. **Closed by**
-  `_build_lock` joining the oracle as an `RLock` with the ownership test made before `yielding()`,
-  or by `yielding()` not taking it on a thread that already holds it.
-- **`ConsoleWriter._lock` stays a plain lock, so a handler that echoes into a failing stream while
-  inside that section still deadlocks** (SPEC-097's build; invariants 1 and 3; read from the code,
-  not reproduced). The console echo counts a failed write under `ConsoleWriter._lock`, a plain
-  `threading.Lock` (`console.py`). No lifecycle call takes it, so SPEC-097 left it out of the
-  ownership oracle with that reason, recorded in `tests/test_lock_oracle.py`: its section is one
-  counter increment on the echo stream's failure path, and only an echoing level call made inside
-  it waits on it. A signal handler or finalizer that interrupts a thread inside that section and
-  makes a level call whose echo also fails waits on the lock its own thread holds, for good.
-  **Closed by** the lock becoming an `RLock`, re-entered for the one increment, or the count taking
-  no lock.
-- **A handler landing inside an `Event`'s own lock and setting that `Event` waits on its own
-  thread** (SPEC-097's frame-2 diff review, m2; invariants 1 and 3; read from the code, not
-  reproduced). A `threading.Event` holds its internal lock, a plain `Lock`, for the few bytecodes
-  of its own `wait()`, `set()` or `clear()`, never across the wait itself. A signal handler or
-  finalizer that lands in those bytecodes and makes a lifecycle call that sets the same `Event`
-  waits on a lock its own thread holds, for good. The one site enumerated is a `flush()` inside a
-  flush marker's wait, which `_calls_here.flushing` holds (FR-004); no other `Event` is. Since
-  SPEC-098 a stop's entry sets every sink's own event, so a handler landing inside a sink's backoff
-  wait on its event and calling `shutdown()` has the same shape; it had it before too, on
-  `_state._stop`, which was then the sink's signal, so this is not a new class. The
-  ownership oracle exempts `Event` as a category rather than giving each a row, and
-  `EVENT_REASON` in `tests/test_lock_oracle.py` records why and points here. **Closed by** a roster
-  of the `Event`s a lifecycle call sets or waits on, each with the threads that can be inside its
-  lock, and a held call for each one a handler can reach, as the flush marker's is.
-- **An interrupt between `_swap_sink`'s `took` of a displaced sink and the `release` that starts
-  its closer loses that sink's close** (found by SPEC-097's interrupt corpus; invariant 5). The
-  swap marks the sink it displaced as taken (`_Keep.took`) and takes it off the owed record in the
-  arguments of that `release`; a `KeyboardInterrupt` in that span once the take has run leaves the
-  sink off the record with no closer, so the exit never closes it, though it was given events. The code
-  predates SPEC-097, unchanged from `c9068a46`, whose run never reached the window because its
-  stop ran inline first. `tests/test_change_interrupts.py` excuses those rows by a span it derives
-  from `_swap_sink`'s AST, requiring each to fail that one check alone. **Closed by** the take and
-  the closer's start becoming one step an interrupt cannot split, or a take that puts the sink
-  back when its closer never started.
-- **An interrupt on the statements that release `config._sink_lock` or clear `_sink_holder` can
-  leave one of them set** (SPEC-097's final execution review; invariant 5). `_change_sink` releases
-  each in a `finally` of its own, outside the end section, so nothing else leaves either set, and
-  the corpus excuses only rows on those statements, read from the AST. An interrupt on the release
-  itself still leaves the lock held, so every later `configure(sink=...)` waits out its swap
-  budget and runs unserialized with a `pending` line; one on the holder's clear leaves the holder
-  set, so every later `configure(sink=...)` on that thread is read as re-entrant and leaves the
-  sink it displaced open for the exit. A real signal between `acquire` returning and its store
-  into `serialized`, on the same line, would leak the lock too, and no trace event lands there, so
-  the corpus cannot reach it. **Closed by** nothing a Python statement order offers; likely by the
-  lock and the holder being released by a context manager implemented in C, or by the deletion of
-  `_sink_lock` and `_sink_holder` that *The command path's deletion half* above owes.
-- **An interrupt can skip a `with` statement's `__exit__` and leave a library lock owned** (found
-  by SPEC-097's interrupt corpus; invariants 1 and 3). An exception raised on a `with` line as its
-  exit runs, before `__exit__` is called, leaves the lock owned (CPython gh-74174, the reason the
-  corpus cites), and CPython leaves some instructions inside a `with` body in no exception-table
-  range, an inlined comprehension's filter jump on 3.13, so an exception raised there leaves the
-  frame without running `__exit__`. Either way the interrupted thread owns a library lock it will
-  never release: every other thread that takes it waits, and every lifecycle call on that thread
-  reads itself in a section and is held with no section end to run it. The corpus excuses both
-  shapes by reasons it derives, the `with` lines from the AST and the uncovered lines from
-  `dis.Bytecode(...).exception_entries`. **Closed by** a CPython fix for the class, or by stating
-  it in §13 as a constraint of interrupting Python code that holds a lock; no statement order
-  inside the library reaches it.
+- ~~**A signal handler that interrupts `_FactorySink`'s claim read inside `yielding()` and calls `shutdown()` still deadlocks**~~ → **recorded by SPEC-121** in §13 (the interrupt entry, case 2); struck and moved under *Resolved*.
+- ~~**`ConsoleWriter._lock` stays a plain lock, so a handler that echoes into a failing stream while inside that section still deadlocks**~~ → **recorded by SPEC-121** in §13 (the interrupt entry, case 3); struck and moved under *Resolved*.
+- ~~**A handler landing inside an `Event`'s own lock and setting that `Event` waits on its own thread**~~ → **recorded by SPEC-121** in §13 (the interrupt entry, case 4); struck and moved under *Resolved*.
+- ~~**An interrupt between `_swap_sink`'s `took` of a displaced sink and the `release` that starts its closer loses that sink's close**~~ → **recorded by SPEC-121** in §13 (the interrupt entry, case 5); struck and moved under *Resolved*.
+- ~~**An interrupt on the statements that release `config._sink_lock` or clear `_sink_holder` can leave one of them set**~~ → **recorded by SPEC-121** in §13 (the interrupt entry's case 1, folded with the skipped-`__exit__` item); struck and moved under *Resolved*.
+- ~~**An interrupt can skip a `with` statement's `__exit__` and leave a library lock owned**~~ → **recorded by SPEC-121** in §13 (the interrupt entry, case 1); struck and moved under *Resolved*.
 - ~~**An audit hook that refuses `sys._getframe` makes `configure(sink=...)` raise outside its documented `Raises:`**~~ → **closed by SPEC-112**; struck and moved under *Resolved*.
-- **A stop on a library thread deferred to a blocked first taker runs with timeout 0, its own
-  timeout discarded** (read from `run_deferred_stops` against FR-002's Deferred clause, not
-  reproduced; invariant 3). A `shutdown()` made on a `log-foundry-` thread defers to the
-  registered taker, the first change running, which need not be the change that thread's work
-  belongs to. FR-002 cuts a deferred stop's timeout at the end of the taker's swap budget, so when
-  that change was blocked until past its budget the stop runs with timeout 0 as it ends: its drain
-  and its closes get no wait, as a `shutdown(timeout=0)`'s would. **Closed by** a deferred stop
-  keeping its own deadline once the taker's budget is spent, still with every close detached so
-  `configure()` keeps its bound, or by a stop deferring only to the change its thread serves.
-- **A child forked while a sink change is in flight sends its spans to the old sink and its orphan
-  logs to the new one** (2026-11-14 audit, finding 6; invariants 12 and 6). `_clear_after_fork`
-  clears the swap token and re-arms the worker's sink (`_lifecycle.py:1749`, `:1764-1766`), and
-  nothing reconciles the worker's sink with the configuration.
-  `docs/audits/2026-11-14-probes/lifecycle/p6_fork_mid_swap.py`, with nothing patched: the child
-  reports `config.sink=B worker.sink=A state=RUNNING swaps_running=0`, its span landed in A and its
-  orphan log in B, and the parent ended with both on B. Nothing was lost in the probe; the events
-  went to a sink the configuration no longer names, and by the frame's reading they do for as long
-  as the child lives. The window is the whole of the swap's first drain, up to 5 s by the lifecycle
-  frame's reading. **Closed by** a forked child rebuilding its worker's sink from its configuration
-  rather than from the state it inherited mid-operation.
-- **A fork from inside a sink's `close()` during a no-worker `shutdown()` leaves the child's
-  `_shutdown_running` at −1** (2026-11-14 audit, finding 19; invariant 5's observable).
-  `_clear_after_fork` zeroes the count (`_lifecycle.py:1752`) on the premise that no such call
-  survived the fork (`:1680-1682`), and the forking thread's `shutdown()` then decrements it in the
-  child (`:5301`). `docs/audits/2026-11-14-probes/lifecycle/p7_fork_inside_close.py`: a later
-  `shutdown()` in that child returned with `state=RUNNING`, the worker and its drain thread alive
-  and the span undelivered, one event at the sink against three in the control row. The lifecycle
-  frame rates it unlikely; what it shows is that the premise is checked only for the setter case
-  SPEC-083 closed. **Closed by** the child rebuilding from its configuration, as in the item above,
-  or by the fork handler recording that the forking thread is inside a `shutdown()`.
+- ~~**A stop on a library thread deferred to a blocked first taker runs with timeout 0, its own timeout discarded**~~ → **recorded by SPEC-121** in §13 (a `shutdown()` deferred on a library thread during a sink change); struck and moved under *Resolved*.
+- ~~**A child forked while a sink change is in flight sends its spans to the old sink and its orphan logs to the new one**~~ → **recorded by SPEC-121** in §13 (a child forked mid-change splits its two paths across two sinks); struck and moved under *Resolved*.
+- ~~**A fork from inside a sink's `close()` during a no-worker `shutdown()` leaves the child's `_shutdown_running` at −1**~~ → **recorded by SPEC-121** in §13 (a fork from inside a sink's `close()` under a no-worker stop); struck and moved under *Resolved*.
 - ~~**A second `shutdown()` made from a stop-signal setter during a forked child's fork repair waits on a drain thread the repair has not started**~~ → **closed by SPEC-098**; struck and moved under *Resolved*.
-- **A child forked while another thread of the parent is writing to `sys.stderr` hangs on its
-  first diagnostic** (found while authoring SPEC-086, 2026-11-15; invariant 12's observable, "never
-  hangs on a parent's lock"). The library announces a loss by writing to `sys.stderr`
-  (`_diag.py`), and a buffered stream's lock that another thread held at the fork stays held in
-  the child. `docs/audits/2026-11-14-probes/lifecycle/p10_fork_with_stderr_lock_held.py`, with
-  nothing patched, at `5447d26a`, with a second thread writing to `sys.stderr` without pause and
-  the stream a `TextIOWrapper` over a `BufferedWriter`: 100 of 100 children that shut down and
-  then log, which the library announces with `_diag.lost`, hung until their alarm; with no writer
-  thread, 0 of 100. The probe's control matters as much: a child that runs no library code and
-  writes one line to `sys.stderr` itself also hung 100 of 100, so the lock is the interpreter's
-  stream's, not the library's, and this is the generic fork hazard §13 records for a lock the
-  caller's code owns, reached through the library's own diagnostic. The writer thread makes the
-  rate an upper bound; a spec review saw 4 to 10 of 200 forked children hang this way in a
-  concurrent prototype, and none once the run replaced `sys.stderr`. **Closed by** a recorded
-  constraint beside that hazard in §13, or by a diagnostic write in a forked child that does not
-  wait on the stream lock it inherited; the probe's `library` row reading 0 is the second.
+- ~~**A child forked while another thread of the parent is writing to `sys.stderr` hangs on its first diagnostic**~~ → **recorded by SPEC-121** in §13 (a child forked while another thread writes to `sys.stderr`); struck and moved under *Resolved*.
 - ~~**A TCP `SyslogSink` or `LogstashSink` counts a frame as accepted when `sendall` returns, so frames written after the peer closed vanish uncounted**~~ → **closed by SPEC-093**; struck and moved under *Resolved*.
 - ~~**A send whose reply is lost is sent again, and the resend is neither counted nor keyed**~~ → **closed by SPEC-095**; struck and moved under *Resolved*.
-- **An event a send may have landed is counted as lost when no later send lands it** (SPEC-095;
-  invariants 2 and 7). A round that marks an event as possibly landed leaves it `RETRYABLE`, so
-  when no later round lands it the event keeps that last round's fate: the run fails, `flush()`
-  is falsy and the event is counted lost although the destination may hold it. SPEC-095 counts
-  the resends in `losses().resent`, which says how many copies may exist, and leaves the fate as
-  it is. The every-reply-lost case, `docs/audits/2026-11-14-probes/sinks/probe_aws_more.py` case 1
-  re-run at `3da245a9`: an `SQSSink` through the real worker whose every call stores its messages
-  and then raises `TimeoutError` holds each of its 10 events 16 times, and reads
-  `SinkLosses(dropped=0, failed=10, resent=150)`, `flush()` falsy with reason `"abandoned"` and
-  `failed_batches=1`, with one resend line and two loss lines. 150 is the extra copies exactly.
-  The two rows `PostgresSink[borrowed]-reply-lost` and
-  `RabbitMQSink[borrowed]-taken-then-raised`, whose borrowed connection the sink may not reopen,
-  are the same shape in the conformance corpus and are held at `lost-but-held` by the
-  `reply-counted-lost` pin of `tests/test_conformance.py`. **The decision that keeps it open:**
-  asked on 2026-11-16 whether such an event should keep its fate or be read `UNKNOWN`, Andrew
-  answered "Lost, flush falsy (Recommended)". **Closed by** the engine reading such an event
-  `UNKNOWN`, at the cost that a destination which times out every reply no longer fails its
-  batches.
+- ~~**An event a send may have landed is counted as lost when no later send lands it**~~ → **closed by SPEC-121** as already ruled, in `docs/decisions/sink-delivery/a-resend-after-a-send-that-may-have-landed-is-counted-and-its-key-is-the-events-log-id.md`; struck and moved under *Resolved*.
 - ~~**`SNSSink` cannot write an SNS FIFO topic**~~ → **closed by SPEC-100** (2026-11-24); struck and moved under *Resolved*.
 - ~~**When the engine's own commit raises, a run's resends are neither counted nor announced**~~ → **closed by SPEC-095**; struck and moved under *Resolved*.
 - ~~**An AWS batch reply that names no failure is read as full delivery**~~ → **closed by SPEC-093**; struck and moved under *Resolved*.
@@ -1712,24 +1332,7 @@ an item leaves this list when a spec closes it, not because the arc names it.
 - ~~**Whether a full client queue is retried**~~ → **closed by SPEC-113**; struck and moved under *Resolved*.
 - ~~**An injected autocommit connection breaks the database sinks' all-or-nothing write**~~ → **closed by SPEC-113**; struck and moved under *Resolved*.
 - ~~**`RabbitMQSink` publishes without confirms, so an unroutable message or one written to a dead socket reads as accepted**~~ → **closed by SPEC-093**; struck and moved under *Resolved*.
-- **The one generative test cannot find the lifecycle defects it is cited as guarding** (2026-11-14
-  audit, finding 21; it breaks no invariant, and invariants 1, 2, 5, 6 and 12 name it under
-  *Guarded*). `tests/test_invariants_model.py` drives a passive sink: `Recorder` holds its
-  stop signal as a plain class attribute and never waits on it, calls back or forks. Its
-  concurrent half is scheduled by the operating system, ~~its time bound carries `BOUND_SLACK = 10.0`
-  (`:103`), and its close oracle sees a sink never closed and two closes that overlap (`:579-580`)
-  but not two closes with no write between them~~ — SPEC-086 holds every call in both halves to its
-  own timeout plus one second, and its sequential half to no close at the write count of the close
-  before it and no write after a sink's last close returned; under four callers that count is a
-  soak that reads the library's arms and takes, which SPEC-099 runs every night on `main` and
-  which stops the PR queue on a failed night until it is filed. The sink is still
-  passive, which is what this item is about. By the verification frame's calibration, none of
-  the twelve lifecycle and sink fixes from `95945c0f` to `717d0c68` was found by it, eight of the
-  twelve needed a sink that waits on its signal or calls back, and those fixes added no line to it.
-  **Closed by** sink personalities that wait on the stop signal, call back and fork, a bound of the
-  timeout plus a small epsilon, and a close-once-per-write oracle
-  (`tests/test_lifecycle_races.py:60` holds the idea), followed by a derived matrix of every
-  callback against every public call, with a fork and a signal handler as calls.
+- ~~**The one generative test cannot find the lifecycle defects it is cited as guarding**~~ → **recorded by SPEC-121** in `docs/decisions/working-rules/the-model-gates-its-close-count-only-where-one-caller-makes-it-exact-and-soaks-it-under-concurrency-on-request.md`; struck and moved under *Resolved*.
 - ~~**`NATSSink` leaves the events past a round's deadline unattempted and counts them in no per-event term**~~ → **closed by SPEC-088**; struck and moved under *Resolved*.
 - ~~**The model test's lost-line oracle does not read the two lines the exit drain has written since SPEC-090, so a run whose exit drain abandons more than one batch fails a gating assertion**~~ → **closed by #393**; struck and moved under *Resolved*.
 - ~~**No single fault script exists that every sink must pass**~~ → **closed by SPEC-092**; struck and
@@ -1775,48 +1378,8 @@ an item leaves this list when a spec closes it, not because the arc names it.
 
 - ~~**A `RabbitMQSink` publish whose channel never opened is counted as a resend that may have landed**~~ → **closed by SPEC-113**; struck and moved under *Resolved*.
 - ~~**The overlap SPEC-101's FR-002 removes returns in the swap's unlocked graph-read window**~~ → **closed by SPEC-119**; struck and moved under *Resolved*.
-- **`_CloseRegistry._written` and `_after` hold a sink strongly when its type cannot be weakly
-  referenced** (found by SPEC-101's build; invariant 5; measured at `e9cc6cac`; unfixed under the
-  audit scope freeze). Both of SPEC-101's records keep a sink by `id`, as a `weakref.ref` where the
-  sink's type allows one and as the sink itself where it does not (`_weak_or_strong`): `_written`
-  each sink the library armed, and `_after` each caller's wrapper with its attached members.
-  `_written` prunes only an entry whose weak reference has died, and `_after` only an entry whose
-  holder has died or whose persistent members all have, so a strong entry stays until the process
-  forks and `_clear_after_fork` clears both records, as the ownership record's `_Entry` holds such
-  a sink. A process that keeps configuring fresh written sinks of such a type, a `__slots__` class
-  with no `__weakref__` slot, grows both records without bound, and a displaced caller's wrapper of
-  that type over a live member stays pinned in `_after`. Reproduced with a scratch probe, not
-  committed: 200 rounds of `configure(A)`, a log, `configure(W(A))` with `W` such a wrapper, a log,
-  then `shutdown()`, print `after=200 written=201 A.closes=1`, each round's displaced `W` held
-  strongly by both records. No event is lost and A is closed once; the cost is memory. **Closed
-  by** no spec yet.
-- **A `KeyboardInterrupt` in `release()`'s preamble leaves a taken entry in flight for good**
-  (found by SPEC-101's last diff review; invariant 5; measured at `03a6e6b5` and at `8b509f97`,
-  identically, so not introduced by SPEC-101; unfixed under the audit scope freeze). A caller that
-  hands `release()` an entry it took has given up its own put-back before `release()` opens the
-  `try` that discharges that entry: `_close_owed` drops the sink from `undischarged` and then
-  calls `_close_taken`, or `release(..., detached=True)` for a `GRACED` entry, and
-  `_release_ordered` pops the member off its list. Between the hand-off and that `try`,
-  `release()` runs calls and a contended lock: `releasable()`, `_close_clock()` (which takes
-  `_state._owned_lock`), `_release_depth()` and `_active_keep()`. Measured with a real SIGINT: a
-  caller's wrapper whose `close()` has a helper thread hold `_owned_lock` for 1 s, and a timer
-  that sends SIGINT. In 3 of 3 runs the interrupt landed in `releasable()` under an ordered
-  member's `release()`, and the member ended neither owed nor closed, its entry in flight, so the
-  next `shutdown(timeout=1.0)` took 1.01 s. The holder's own release from `_close_owed` has the
-  same shape, so `_close_owed`'s docstring, which says its residual window "contains no call", is
-  wrong; it is left as is under the freeze. Two narrower windows are of the same class. On the
-  inline path with no taken entry, `release()` registers the `INLINE` entry before
-  `prior = _active_keep()`, a call, so an interrupt there leaves that entry in flight. And on the
-  refused and no-thread branches, from `release()`'s `finish` of the holder's entry through
-  `_release_ordered_alone`'s `take_ordered` to `_release_ordered`'s `try`, an interrupt leaves an
-  ordered member attached behind a holder that is neither owed nor in flight; that is reachable
-  only when a closer thread will not start or a forked child refuses the release. No event is
-  lost; the cost is a close never performed and a later exit that waits out its grace. **Closed
-  by** no spec yet: the structural closure makes the hand-off the first statement inside the
-  `try` that owns the discharge, with `release()` taking its pair off the caller's list once its
-  preamble is done and its `try` is open, for `_close_owed`'s `undischarged` too; the inline
-  path swaps the `register` and `_active_keep()` lines; and both refused and no-thread branches
-  put back `take_ordered(sink)` in an `except BaseException`.
+- ~~**`_CloseRegistry._written` and `_after` hold a sink strongly when its type cannot be weakly referenced**~~ → **recorded by SPEC-121** in §13 (the ownership record's residual 1, extended to `_written` and `_after`); struck and moved under *Resolved*.
+- ~~**A `KeyboardInterrupt` in `release()`'s preamble leaves a taken entry in flight for good**~~ → **recorded by SPEC-121** in §13 (the interrupt entry, case 6); struck and moved under *Resolved*.
 
 - ~~**`SQSSink`'s class docstring lists none of its three FIFO attributes**~~ → **closed by SPEC-111**; struck and moved under *Resolved*.
 
@@ -1830,216 +1393,31 @@ an item leaves this list when a spec closes it, not because the arc names it.
 
 - ~~**A FIFO group waits behind a message that will never be resent**~~ → **closed by SPEC-113**; struck and moved under *Resolved*.
 
-- **Two timing tests fail `test (py3.12)` on a loaded 4-CPU runner** (invariants 3 and 2, as below;
-  found by SPEC-100's session on 2026-11-24, watching `main` after Dependabot PR #419, whose diff
-  `git diff 5d0e7f68 96252937` touches only `poetry.lock`; unfixed under the audit scope freeze
-  until it was narrowed on 2026-11-27, as its last paragraphs say).
-  Release run 45469796270 at `96252937` failed `test (py3.12)` twice and passed on the third
-  attempt, with a different failure each time; `test (py3.13)` passed on every attempt, and the
-  previous Release run, at `5d0e7f68`, passed first time. `main` also had a failed Release at
-  `5170b023`, not examined here. Neither failure was reproduced locally. Line numbers are at
-  `96252937`.
-  The first attempt failed `tests/test_invariants_model.py::test_the_soak_is_wired[http]`
-  (invariant 3) at `:985`: `invariant 3 (within its timeout plus 1.0 s): Stalled:info, info: own
-  time 1.067 s against a budget of 0.000 s; load average 12.0 / 4.2 / 1.5 on 4 CPUs seed=2`. Its
-  assumption is that an `info()` given no timeout returns within `model_oracles.EPSILON`, one
-  second, of wall-clock own time whatever the runner's load (`check_call`,
-  `tests/model_oracles.py:320`), and `_machine`'s docstring records that the bound is deliberately
-  neither skipped nor widened under load, so that a real stall cannot pass as starvation; the
-  starvation that docstring measured failed at loads of 81 to 112 on 10 cores and passed at 50 to
-  55, and this run failed at 12.0 on 4.
-  The second attempt failed
-  `tests/test_lock_reentry.py::test_the_recording_run_sees_a_re_entry_only_where_one_is_made[clean]`
-  at its `returncode == 0` assertion (`:113`), because its nested `pytest -n 4` over
-  `tests/test_runtime_state.py` and `tests/test_worker.py`, started inside the outer `-n 12` run,
-  failed `tests/test_worker.py::test_the_fast_return_reports_an_abandoned_drain_as_failure` with
-  `answered is not delivered — the batch it carried was abandoned`. That test (SPEC-021's flush
-  verdict, the announced loss of invariant 2) assumes span `a` is still queued when `flush()`
-  stamps its marker with `failed_batches` (`src/log_foundry/worker.py:1726`), but the worker
-  runs at `flush_interval=0.01` (`tests/test_worker.py:2328`) and nothing holds its drain back,
-  so a drain that emits and abandons `a` before that stamp leaves a marker that
-  `_nothing_lost_since` answers delivered while `failed_batches == 1` still holds. The code
-  admits that interleaving and the failure matches it, the premise assertion having passed, but
-  it was not reproduced. The outer test fails on any red test in the two child modules, so it
-  inherits every timing assumption they make.
-  Since SPEC-099, `test_the_soak_is_wired[http]` is also one of the nine wiring items that
-  `model-soak.yml` runs every night on `main` (`WIRING` in `scripts/model-soak-report.py`), and
-  no known-shape row explains a wiring item. A night on a loaded runner can therefore go red on
-  this bound, and a red scheduled night stops the PR queue until a pull request files it in
-  `FILED_NIGHTS` (`scripts/pr-queue/PROTOCOL.md`). Filing such a night is the existing clearing
-  path, and this item is what the filing names.
-  **The scheduled night of 2026-11-27 failed on this bound, and not in a wiring item** (run
-  45975518690, attempt 1, at `35b2f55d`; filed as `45975518690-1` in `FILED_NIGHTS` on Andrew's
-  answer of that day, as the orchestrating session relayed it). Its one new finding was
-  `test_soak_the_close_count_under_concurrency[emit-seed32163]`, which failed in `_bounded` with
-  `invariant 3 (within its timeout plus 1.0 s): Stalled:span, span: own time 1.029 s against a
-  budget of 0.000 s; load average 21.7 / 9.5 / 3.6 on 4 CPUs`. The report read 15,000 of 15,000
-  soak items run, 14,700 clean, 299 known and 1 new, with 8 of 8 wiring items passed, and pytest
-  took 768.50 s where the night before, run 45793914793 at `eee6737d`, took 415.05 s with 62
-  known and none new. Re-run alone at `35b2f55d` on an idle ten-core macOS machine, that item
-  passed 6 of 6 times in 0.43 to 0.45 s. So every soak item is exposed to this bound on a loaded
-  runner, 15,000 a night. Of the nine wiring items the paragraph above names, only the three
-  `test_the_soak_is_wired` items make bounded calls; they run `_interleaving` with no soak
-  verdict, and the other six make none. Since SPEC-109 a soak item's small overrun is a known
-  shape, as the last paragraph of this item says; until then no row could excuse the gating
-  bound inside a soak item.
-  ~~**Closed by** two test changes. The soak's bound needs to hold on a loaded 4-CPU runner
-  without letting a real stall through, for instance by subtracting the time the calling thread
-  was not scheduled rather than widening `EPSILON`, which `_machine` rules out. The fast-return
-  test needs to hold span `a` in the queue until the marker is stamped, for instance with a sink
-  or a drain gated on an event the test sets after `flush()` has read `failed_batches`, in place
-  of the 0.01 s window.~~
-  **Narrowed on 2026-11-27, no spec: the fast-return test is fixed; the timing bound is
-  unchanged, because every remedy measured for it either does not bind or lets a real stall
-  pass.**
-  *The fast-return test.* Its sink now holds span `a` inside `emit` until the marker is on the
-  queue, which is after the stamp. With the race forced by a 0.3 s pause before `flush()` the old
-  test fails with the message above and the new one passes, and it still fails when the fast
-  return drops `and marker.delivered`; both diff reviews of the rejected change below re-ran that.
-  *The timing bound.* Three ways of excusing starvation from the kernel's per-thread count of
-  time spent runnable and waiting for a CPU (`schedstat`) were measured by the session that
-  wrote this, with `src` and the tests at `35b2f55d`, in a Linux container (kernel 6.12.54,
-  Python 3.12.16) held to two CPUs with twelve workers and 48 busy-loops, 908 soak items a run,
-  each beside `main`'s tests on the same seeds. None landed.
-  (1) *The calling thread's own wait*, the remedy named above, was read around the calls of
-  `main`'s tests and not built, because it does not bind: a reproduced failure of 1.263 s spent
-  0.8 ms of it waiting for a CPU on its own thread, since under the interpreter lock a caller
-  waits blocked behind a thread that is runnable and not running.
-  (2) *The longest any one thread of the process waited*, which is the kept patch below with its
-  excuse reduced to that wait and no ceiling, binds, failing 1 item over nine runs where `main`
-  failed 26 over seven, and excuses a real stall: its diff review passed a call that only sleeps
-  1.2 to 1.8 s while two sibling threads shared one CPU.
-  (3) *The lesser of (2) and the caller's own wait plus one switch interval for each time it was
-  given a CPU, capped at one `EPSILON`*, failed 69 items over 17 runs where `main` failed 110
-  over 14, about half, and its diff review found the count itself cannot be trusted: on that
-  kernel a thread that only sleeps sometimes has its whole sleep counted as waiting for a CPU,
-  between 7 and 33 of 360 sleeps of 1.3 s in five runs of the review's standalone probe, by two
-  reviews and this session
-  (`docs/audits/2026-11-14-probes/verification/timing_bound_schedstat_sleep.py`). By the
-  review's measurements a plain stall was then excused the full second, 14 of 5,400 planted
-  1.5 s sleeps passing, and two of the change's own tests failed 3 to 8 times in 300 under load;
-  and stalls that wake often or burn CPU passed up to the ceiling wherever the workers starve
-  each other, a planted 1.5 s busy spin 300 times of 300 at twelve workers on four CPUs. The
-  change is kept beside the probe as `timing_bound_own_time_rejected.patch`.
-  *Fewer workers for the soak* was measured once by the same session and says nothing either
-  way: on four CPUs under
-  96 busy-loops `main`'s tests failed 1 item in four runs at twelve workers and none in four at
-  six or eight, which took 102 to 119 s against 76 to 90 s.
-  ~~**Closed by** a decision about what this bound means on a loaded runner, which is a spec's to
-  make and Andrew asked for on 2026-11-27: no use of `schedstat`'s wait count measured here
-  separates a caller starved of a CPU from one that is stalled, and that count was not truthful
-  on the kernel measured. Until then a night that fails this bound on load is filed under this
-  item.~~
-  **Narrowed on 2026-11-29 by SPEC-109: the soak half is answered, and the gating half stays
-  open.** Andrew decided what the bound means in the soak on 2026-11-27: a small overrun is a
-  known shape under a nightly ceiling, so an isolated one no longer stops the PR queue and many
-  still do, and the 1.0 s bound stays as it is everywhere.
-  *The soak half.* A soak item whose only gating failure is calls given no timeout, each
-  returning at most `OVERRUN_LIMIT`, 0.5 s, past the bound (1.5 s in all, inclusive), with a
-  clean or wholly known close count, ends as the known shape `starved-instant-call`, whose row in
-  `tests/soak_known.py` names this item; the test itself is `explain_overrun` in
-  `tests/soak_verdict.py`. A call with a budget fails at any size, and so does a call given no
-  timeout past 1.5 s. The limit: the one overrun measured on an unburned runner went 0.029 s past
-  the bound (night 45975518690), two dispatches with artificial busy loops beyond any real night
-  went at most 0.439 s and 0.880 s past it, and the shortest stall the library can add to such a
-  call, the 2.0 s closer grace, lands at least 1.0 s past it, so 0.5 s leaves a gap of 0.5 s
-  below that. The ceiling is 2 items a night (`tests/soak_ceilings.py`): twelve unburned
-  15,000-item runs of the real runner, six nights and dispatches on `main` and six measurement
-  dispatches of the library at `72c5001f`, the slow-mode run 46279947238 among them, had at most
-  1 such item a night. Both burned runs would fail the night: in 46278694154 all 14 items were
-  within the limit, over the ceiling, and in 46279952211 15 of 28 were past it.
-  *The gating half.* `test (py3.12)` and `test (py3.13)` run the gating model items, and the
-  three `test_the_soak_is_wired` items run `_interleaving` in the soak's job with no soak
-  verdict. All of them still hold the 1.0 s bound strictly, by Andrew's choice, and can still
-  fail on a loaded runner; a night that fails a wiring item on load is still filed under this
-  item.
-  **A sighting on 2026-12-01, recorded by SPEC-120.** On PR #451, run 46719938352 attempt 1,
-  py3.13,
-  `tests/test_invariants_model.py::test_the_accounting_identity_holds_under_every_interleaving[emit-seed15]`
-  failed with `Stalled:span, own time 1.952 s` at load 10.2 / 4.3 / 1.6 on 4 CPUs. Measured on
-  2026-12-01 against `7974ffa3` (before SPEC-116 and SPEC-117) and `11508cdd`, on py3.13.1, the two
-  trees run together: alone, a maximum own time of 0.005 s against 0.011 s; under `-n 12` at load
-  17 to 23, 0.26 s against 0.34 s; at load up to 49, 0.40 s against 0.35 s. No run went over 1.0 s
-  and none came from a closer grace (seed 15 runs no shutdown during the mix, and the 2.0 s grace
-  predates both commits). So neither SPEC-116 nor SPEC-117 raised it; it was a starved run.
-  **CI runs these at four workers.** The two `test` legs, and the integration job's run
-  of the unit suite, now run at `-n 4`, one worker per CPU, where they ran at twelve, so their
-  gating items usually see a load near the runner's CPU count rather than two to three times it,
-  though a peak can still pass twice it (pyproject.toml's `addopts` comment carries the
-  measurement). That should make a failure rarer, but it neither keeps a real stall visible nor
-  records a decision, so the gating half stays open.
-  **Closed by** a remedy for those items that keeps a real stall visible, or a decision recorded
-  as a Known Constraint that the gating job may flake under load. Either way, the change that
-  closes it files the soak half as an item of its own under `### Open` and moves the
-  `starved-instant-call` row's `item` to that item's lead in the same change, because the soak's
-  own `-n 12` keeps the runner loaded every night, so a starved call stays possible whatever is
-  done about the gating half (SPEC-109 FR-002; `test_splitting_the_timing_item_keeps_the_row_open`
-  in `tests/test_soak_future_edits.py` applies that closure to a copy of the tree).
+- **The nightly soak's own load can starve a call past invariant 3's bound, a little in a soak
+  item and outright in a wiring item** (split from the timing item by SPEC-121, as SPEC-109 FR-002
+  designed; invariant 3). `model-soak.yml` runs the soak at `-n 12` on a 4-CPU runner every
+  night, so its own load can starve a call given no timeout past the 1.0 s bound. In a soak item a
+  small overrun is the known shape `starved-instant-call` (SPEC-109): its row in
+  `tests/soak_known.py` names this item and `explain_overrun` in `tests/soak_verdict.py` is its
+  test. A call given no timeout may return at most `OVERRUN_LIMIT`, 0.5 s, past the bound, a call
+  with a budget fails at any size, and the ceiling is 2 such items a night
+  (`tests/soak_ceilings.py`). The three `test_the_soak_is_wired` items run `_interleaving` with no
+  soak verdict and hold the bound strictly, so a night that fails a wiring item on load is red, and
+  the pull request that files it names this item. The measurements behind the limit and the
+  ceiling are in the timing item's *Resolved* entry; its gating half is a Known Constraint in §13.
+  **Closed by** a soak that does not starve its own calls, measured over a week of nights.
 
-- **The soak's ceiling check reads any run of 8 to 40 hex digits as the commit a ceiling was
-  measured at, so a run id alone passes as one** (no invariant: the soak's own record; found by
-  SPEC-109's plan on 2026-11-29, and not fixed with it). `ceiling_findings` in
-  `tests/test_soak_known.py` requires each entry of `tests/soak_ceilings.py` to name "the commit
-  it was measured at" by matching `\b[0-9a-f]{8,40}\b` in the entry's comment. A GitHub Actions
-  run id is 11 decimal digits, and every decimal digit is a hex digit, so a comment citing only
-  run ids, such as `run 45975518690`, passes the check with no commit at all. That matters
-  because the commit is what lets a later reader re-measure a ceiling: a ceiling anchored to
-  nothing reads as derived while no one can repeat its measurement, and a measurement-branch sha
-  that is never merged is as unreachable. Both comments in the file today do cite a real commit,
-  so nothing is wrong yet; the check just cannot tell. **Closed by** a commit pattern the check
-  can tell from a run id, for instance one that requires at least one letter `a` to `f`, or a
-  short sha resolved with `git cat-file -e` against the repository, with a row in the check's
-  corpus whose comment cites only a run id and must be refused.
+- ~~**Two timing tests fail `test (py3.12)` on a loaded 4-CPU runner**~~ → **recorded by SPEC-121** in §13 (the gating model items' strict bound on a loaded runner), its soak half filed above as an item of its own; struck and moved under *Resolved*.
 
-- **Seventeen tests assert a falsy `flush()` over a drain nothing holds back, the race the
-  fast-return test had** (invariant 2, the announced loss; no spec; found on 2026-11-27 by the
-  second diff review of the change that fixed that test, and not fixed with it). Each submits to
-  a live worker whose batch completes on arrival and then asserts `not worker.flush(...)`. If the
-  drain emits and abandons the batch before `flush()` stamps its marker, `flush()` answers true,
-  correctly, and the assertion fails with `assert not FlushResult(ok=True, ...)`. With a 1 ms
-  pause before the stamp ten fail:
-  `test_a_total_failure_reaches_failed_batches_and_flush` and
-  `test_a_dead_syslog_destination_now_reports_loss` in `tests/test_sink_losses.py`,
-  `test_a_callable_failing_for_every_event_reraises_its_own_exception` (both parameters) in
-  `tests/test_wrapper_failures.py`,
-  `test_the_worker_and_the_orphan_path_each_make_one_call_per_attempt` in
-  `tests/test_classify.py`, `test_a_retried_unrenderable_event_is_counted_once_or_never[down]`
-  in `tests/test_sinks_http_render.py`, and four reached through `_through_the_worker` in
-  `tests/test_http_rounds.py`. Seven more fail at a 0.15 s pause, once their retry backoff has
-  run: in `tests/test_multi_absorbed.py`, `tests/test_wrapper_failures.py`,
-  `tests/test_http_rounds.py` and `tests/test_sink_losses.py`. Unforced, in a Linux container on
-  two CPUs with twelve workers, the review saw 1 failure in 6,000 runs of four of them under 8
-  busy-loops and 1 in 6,000 under 24, where the old fast-return test failed 21 to 49 times in
-  500. The first was re-planted by the session that recorded this: a 5 ms pause before the
-  `flush()` of `test_a_total_failure_reaches_failed_batches_and_flush` fails it. No other test
-  in `tests/test_worker.py` has the shape, because those hold the batch with a large
-  `batch_size` and `flush_interval`. **Closed by** giving each call site a held batch, as
-  `tests/test_worker.py` does, with a test that derives the sites rather than listing them.
+- ~~**The soak's ceiling check reads any run of 8 to 40 hex digits as the commit a ceiling was measured at, so a run id alone passes as one**~~ → **recorded by SPEC-121** in `docs/decisions/working-rules/the-soaks-ceiling-check-reads-any-hex-run-as-a-commit-and-its-reviewer-checks-that-it-is-one.md`; struck and moved under *Resolved*.
 
-- **Nothing ties a `FILED_NIGHTS` value to a §12 lead** (no invariant: it concerns the queue's
-  record, not the library; found on 2026-11-27 by the second diff review of #425, the pull
-  request that filed that day's night). `tests/test_soak_known.py` holds a filing's one-line form
-  and the count of filings, and `scripts/pr-queue/queue.sh` reads only a filing's key, so a lead
-  reworded or misspelt leaves the filing naming nothing with every gate green and the night still
-  read as filed; the review ran both. **Closed by** a test that requires each value to be the
-  lead of a §12 bullet, open or struck under *Resolved*, because an item's closing change must
-  leave its filing in place: removing the line puts the night back to blocking while it is inside
-  the queue's window of 30 scheduled runs.
+- ~~**Seventeen tests assert a falsy `flush()` over a drain nothing holds back, the race the fast-return test had**~~ → **recorded by SPEC-121** in `docs/decisions/working-rules/a-test-failure-seen-only-locally-or-only-when-forced-is-recorded-and-one-seen-on-ci-stays-open-until-fixed.md`; struck and moved under *Resolved*.
+
+- ~~**Nothing ties a `FILED_NIGHTS` value to a §12 lead**~~ → **recorded by SPEC-121** in `docs/decisions/working-rules/a-filed-night-is-history-and-no-test-ties-its-value-to-a-section-12-lead.md`; struck and moved under *Resolved*.
 
 - ~~**zizmor's `self-repository` finding is open on five workflows**~~ → **closed by SPEC-115**; struck and moved under *Resolved*.
 
-- **No run here has shown what GitHub reports for a night its job timeout kills** (no invariant:
-  it concerns the PR queue; found by SPEC-099's follow-up review on 2026-11-26). `soak_verdict` in
-  `scripts/pr-queue/queue.sh` blocks the queue on a scheduled night whose conclusion is `failure`
-  or `timed_out` and passes over a `cancelled` one. `model-soak.yml` keys a night's concurrency
-  group on its own `run_id`, so nothing but the job's `timeout-minutes: 30` or a person cancels a
-  night, and no run in this repository has yet ended on that timeout. If GitHub reports such a
-  night `cancelled`, a night that met a hung item and ran slow enough to be killed is skipped by
-  the queue unseen. It takes a night more than a third slower than the slowest measured *and* a
-  hung item (FR-003's dispatch bound in SPEC-099). **Closed by** measuring the conclusion once,
-  with a throwaway workflow whose job sleeps past a one-minute `timeout-minutes`, and, if it reads
-  `cancelled`, a queue change, decided for the queue, that treats a cancelled scheduled night of
-  `model-soak.yml` as failed, with a plant in `scripts/pr-queue-soak-test.sh`.
+- ~~**No run here has shown what GitHub reports for a night its job timeout kills**~~ → **recorded by SPEC-121** in `docs/decisions/working-rules/what-github-reports-for-a-night-its-job-timeout-kills-stays-unmeasured-until-a-night-ends-that-way.md`; struck and moved under *Resolved*.
 
 - ~~**`AzureEventHubsSink` and `NATSSink` each close a client the caller passed in, against the README's *Ownership* sentence**~~ → **closed by SPEC-118**; struck and moved under *Resolved*.
 
@@ -2083,23 +1461,12 @@ an item leaves this list when a spec closes it, not because the arc names it.
 
 - ~~**`RabbitMQSink.close()` in a forked child closes the channel and the owned connection it inherited**~~ → **closed by SPEC-118**; struck and moved under *Resolved*.
 
-- **The integration harness probes RabbitMQ with a bare TCP connect, which a broker that has not
-  begun serving answers** (no invariant: it concerns the integration harness; seen once, by
-  SPEC-107's implementer on 2026-11-27). `tests/integration/conftest.py`
-  gives only Kafka and Logstash a probe that asks a real question (`_PROBES`, `:228` at
-  `71fb3b9c`); every other service, RabbitMQ among them, gets `_tcp_ready` (`:123`, chosen at
-  `:311`), and `_PROBES`' docstring says "Everything else answers a connect honestly enough"
-  (`:234`). In that one run, started right after `docker compose up`, every RabbitMQ test failed
-  with `ConnectionResetError`; they passed unchanged once
-  `rabbitmq-diagnostics check_port_connectivity` succeeded.
-  `docs/process/operational-traps.md` states the rule ("A service that has bound its port has not
-  necessarily begun serving") and records it for Logstash; it does not name RabbitMQ. **Closed by**
-  a RabbitMQ probe that opens an AMQP connection, the question the client asks, in place of the
-  connect, and a correction to that docstring sentence.
+- ~~**The integration harness probes RabbitMQ with a bare TCP connect, which a broker that has not begun serving answers**~~ → **recorded by SPEC-121** in `docs/process/operational-traps.md`; struck and moved under *Resolved*.
 
 - ~~**`MODULE_FLOORS`' docstring says its numbers are what each module ships, and four are below that**~~ → **closed by SPEC-115**; struck and moved under *Resolved*.
 
-- **Five tests failed under a loaded parallel run and were not reproduced, two of them `NATSSink`'s**
+- **Nine tests have each failed under a loaded run, at least three of them on CI, and seven are
+  still unfixed**
   (no invariant is claimed, since no failure was examined; reported to SPEC-107's
   orchestrating session on 2026-11-27, the first by SPEC-107's plan reviewer and the second by
   the session that landed SPEC-106's Draft, and measured by neither SPEC-107's session nor the
@@ -2123,7 +1490,8 @@ an item leaves this list when a spec closes it, not because the arc names it.
   test worker that ran the OTel mapping tests…*, now under *Resolved*, gave a mechanism for the
   `test_reentrant_flush` sighting and records the margin its closure leaves. The
   `test_the_fast_return…` test behind the `test_lock_reentry` sighting was fixed on 2026-11-27
-  (*Two timing tests fail…*, above). So two of the first four are answered.
+  (§13, *The gating model items hold invariant 3's 1.0 s bound…*). So two of the first four are
+  answered.
   **Two more sightings, from SPEC-115's runs of the CI step's coverage command** (`poetry run
   pytest` with coverage flags, statements through the `sys.monitoring` core). The `NATSSink`
   stall test above failed again, with its ledger reading 198 of 200 delivered (`sink_lost=2`),
@@ -2169,6 +1537,17 @@ an item leaves this list when a spec closes it, not because the arc names it.
   `_swap_sink` up to the token's add differs between the two trees only in its docstring.
   **Closed by** a test change that keeps a timer emit from sampling inside a configure bracket
   before its token, or that excludes worker emits of batches queued before the step.
+  **A ninth sighting, on CI, recorded by SPEC-121.** CI run 46746564511, `test (py3.12)` at
+  `-n 4`, failed
+  `tests/test_fork_heap_marking.py::test_a_tripped_childs_heap_write_replaces_a_dead_entry` once
+  with "no object landed on the dead entry's id within 10,000 builds", an allocator-placement miss
+  in the setup of the `dead_entry_and_lander` fixture (`tests/test_ownership_record.py`), which
+  `pyproject.toml`'s `addopts` comment records without the run id. So nine tests have failed under
+  load: the two `NATSSink` tests, the `test_reentrant_flush` and `test_lock_reentry` tests, both
+  answered, the socket ack and close-corpus tests, the runaway-container test, the sequential
+  driver's `seed3` cell and this one; at least three of them on CI, since three sightings do not
+  say where they ran. **This item stays open** under *A test failure seen only locally or only when forced is recorded, and one seen on CI stays open until fixed* (`docs/decisions/working-rules/`,
+  SPEC-121), the rule the triage recorded it under, since CI has shown three of its tests.
 
 - ~~**A sink that never receives an event is closed in some orders of calls and left unclosed in others**~~ → **closed by SPEC-112**; struck and moved under *Resolved*.
 
@@ -2240,45 +1619,13 @@ an item leaves this list when a spec closes it, not because the arc names it.
   reproduced by the reviewer's drop scripts for `RabbitMQSink`, `RedisListSink` and `SQSSink`.
   **Closed by** a dropped term on a failed run's raise, or a recorded decision that it stays.
 
-- **`tests/test_sanitize.py::test_the_finite_path_is_not_measurably_more_expensive` failed
-  once under load and was not investigated** (no invariant is claimed, since the failure was
-  not examined; seen in the third diff review of the 1.3.0 release preparation on 2026-11-29,
-  on a branch that changed only documents): in a full parallel run made while that review's
-  probes were running, the float path took 0.0805 s against the integer path's 0.0028 s, and
-  the test passed alone with `-n 0`. `docs/spec-delivery/SPEC-104-nats-abandoned-publish-latch-ages.md`
-  records one earlier failure of the same test in a full run. **Closed by** reproducing it
-  under a recorded load, and then by a change to the test or the library as that shows.
+- ~~**`tests/test_sanitize.py::test_the_finite_path_is_not_measurably_more_expensive` failed once under load and was not investigated**~~ → **recorded by SPEC-121** in `docs/decisions/working-rules/a-test-failure-seen-only-locally-or-only-when-forced-is-recorded-and-one-seen-on-ci-stays-open-until-fixed.md`; struck and moved under *Resolved*.
 
-- **A sink configured and logged to from an `atexit` handler that runs after the library's
-  exit drain is never closed** (invariant 5: a sink that received an event and has no
-  close; one row of the third diff review's corpus for the 1.3.0 release preparation,
-  2026-11-29, re-run for the preparation on `src/` at `a03c1fa9` and on a `git archive` of
-  `v1.2.0` with the same result; recorded and not fixed). An `atexit` handler registered
-  before the library registers its own runs after it. With such a handler calling
-  `configure(sink=b)` and then logging once, after `configure(a)` and a traced call: `a`
-  receives its three events and is closed once by the exit drain, and `b` then receives one
-  event and is closed zero times. With the handler logging to `a` instead, `a` receives
-  that fourth event after its one close and is not closed again. The README's paragraph
-  under *`configure(...)`* names the first of these as an exception, since no other section
-  described it. **Closed by** a decision on whether anything is owed to a sink written
-  after the library's exit drain, and then the code or that paragraph saying so.
+- ~~**A sink configured and logged to from an `atexit` handler that runs after the library's exit drain is never closed**~~ → **recorded by SPEC-121** in §13 (a sink configured and written from a late `atexit` handler); struck and moved under *Resolved*.
 
 - ~~**`tests/test_http_rounds.py`'s `_unadjudicated_writers` recognises a count of `dropped_unadjudicated` only when the counter's name is a positional argument**~~ → **closed by SPEC-115**; struck and moved under *Resolved*.
 
-- **`tests/test_numeric_door_roster.py` puts a source line number in its parametrised test
-  ids** (no invariant: test naming, with no behaviour behind it; no spec; found while SPEC-106
-  was built). `test_removing_a_helper_call_is_reported` is parametrised with
-  `ids=lambda call: f"{call.site or call.file}@{call.lineno}"`, so an edit above a
-  `floor_count` or `exact_int` call renames the collected test, and a comparison of test names
-  collected from the runner on two refs reports it as one test removed and another added. Between
-  `a03c1fa9` and `0af1a70a`, SPEC-106's base and its last code commit, four ids changed with no test touched,
-  because import lines moved in `sinks/clickhouse.py`, `sinks/eventhubs.py` and `sinks/http.py`:
-  `ClickHouseSink.max_retries@146` became `@140`, `AzureEventHubsSink.max_retries@91` became
-  `@85`, and `HTTPSink.max_retries@2319` and `HTTPSink.max_batch_count@2324` became `@2320` and
-  `@2325`. That is the noise the runner-level name diff exists to see through, and each such
-  rename has to be checked by hand to tell it from a deleted test. **Closed by** ids that name
-  the file, the function and the argument without a line number; at `0af1a70a` no two
-  calls share those three, so the line number disambiguates nothing.
+- ~~**`tests/test_numeric_door_roster.py` puts a source line number in its parametrised test ids**~~ → **recorded by SPEC-121** in `docs/decisions/working-rules/a-roster-tests-id-may-carry-a-source-line-number-and-a-name-diff-reads-its-renames-by-hand.md`; struck and moved under *Resolved*.
 
 - **A member a caller's wrapper closed itself is not marked released, so handing it back is
   accepted** (SPEC-112 FR-001's stated gap; invariants 2 and 13; recorded and not fixed).
@@ -2521,6 +1868,932 @@ an item leaves this list when a spec closes it, not because the arc names it.
 
 ### Resolved
 
+- ~~**Whether the predicate roster still earns its weight**~~ (SPEC-040 FR-005 AC-1).
+  `tests/test_worker_predicate_roster.py` polices what is now **three** methods, and roughly half
+  of it is the seam lint guarding the prose in its own data table rather than the rule. The case
+  for retiring it got *weaker* during SPEC-040: widening its scope immediately filed two sites
+  that had gone unfiled for two specs. It got weaker again in SPEC-054, which is what narrows this
+  item rather than closing it: the merge would have dropped `_worker_health`'s only retirement
+  guard out of the roster silently — `"retired"` is not a substring of `"retirements"`, and a
+  keyword argument is not a position the walker files — leaving the re-derived floor to bless the
+  shrink. So it caught, in one refactor, exactly the class of defect it exists for. What is still
+  open is the *cost*, not the value. **Closed by** evidence a year of maintenance provides —
+  whether any further defect is caught by it, or by nothing.
+  → **recorded by SPEC-121** (2026-12-01) in
+  `docs/decisions/pipeline/a-worker-guard-asks-one-of-three-questions-and-the-set-is-enforced-rather-than-remembered.md`.
+  The roster is kept on SPEC-054's catch, and its cost is no longer an open question. It serves no
+  invariant.
+- ~~**`worker.py` and `_lifecycle.py` are unsplit and unscheduled**~~ (SPEC-040 FR-005 AC-2).
+  They are the two largest modules in `src/log_foundry/`, and both still grow with the specs
+  that settle lifecycle questions. This entry deliberately carries no line counts:
+  `wc -l src/log_foundry/worker.py src/log_foundry/_lifecycle.py` is the answer. The pair this
+  entry used to carry were written by `dcb07c3` and were already one line stale in the commit
+  that carried them; `a58dfff`, the very next commit, moved one of the two outright, and by
+  `3c973b9` both were wrong. `Worker` owns the drain thread, the queue, the retry, the counters, the
+  swap and the shutdown; the questions *inside* it are one object's own state, which is why
+  SPEC-035 FR-002 drew the roster's module boundary where it did. Neither is a defect; both are
+  recorded so the next reader knows the split was considered. **Closed by** a spec that does it,
+  or by a decision that the shape is right.
+  → **recorded by SPEC-121** (2026-12-01) in
+  `docs/decisions/pipeline/worker-py-and-lifecycle-py-stay-unsplit-until-a-spec-needs-the-split.md`.
+  The split waits for a spec that needs it, and no line count is written down. It serves no
+  invariant.
+- ~~**A forked child's `NATSSink` refuses rather than reconnects**~~ (SPEC-061 FR-001; invariant 12).
+  The sink runs its loop on a thread the child does not inherit, and it acquired no connection of
+  its own, so in a child `emit` and `flush` raise `SinkDeliveryError` and `close()` returns without
+  touching the inherited client, loop or thread. A `reacquire_after_fork` hook would connect during
+  the fork handler, where a connect blocks for up to the driver's whole reconnect budget on the
+  child's first instruction. **Closed by** a hook that connects lazily on the child's first call,
+  under a bound of its own, and a decision on what the child does while that connect is pending.
+  → **recorded by SPEC-121** (2026-12-01) in §13, as the entry on a forked child's `NATSSink`, with
+  its remedy: a child that needs NATS builds its own sink with `sink_factory=`. Invariant 12's
+  existing exception for it now points at that entry.
+- ~~**A forked child's `SQLiteSink` refuses rather than reopens**~~ (invariant 12; no spec — a defect
+  fix). A SQLite connection cannot cross a fork, so the child refuses every `emit` with
+  `SinkDeliveryError` before taking any lock, `close()` returns having touched nothing, and the
+  inherited connection is stranded at the fork, never freed (§13). Unlike `NATSSink`'s `REJECTED`
+  verdict, the refusal reaches the worker as a raised `SinkDeliveryError` from an emit-only sink,
+  which it retries like any other failure before abandoning the batch, so a busy child's `flush()`
+  is slow — the same retry a closed emit-only sink's refusal gets. Reopening the database in the
+  child is what SQLite asks for and what Linux allows, and it was built and measured rather than
+  assumed: on macOS a fresh connection in the child faulted in `os_log` too, once the parent had
+  used SQLite, in anything from none to every child of a run depending on timing, because the
+  hazard is Apple's `libsqlite3` logging after a fork rather than the connection. Refusing is the
+  one answer that holds on both platforms. A child that wants a database of its own builds a sink
+  of its own with `configure(sink_factory=...)` — on Linux; on macOS that sink's fresh connection
+  carries the same `os_log` hazard, which no sink can remove. **Closed by** a way to tell, before the first
+  statement, that the `libsqlite3` in use does not log through `os_log`, and a decision that a
+  child on such a build reopens.
+  → **recorded by SPEC-121** (2026-12-01) in §13, as a paragraph of the entry on a forked child's
+  `SIGSEGV` on macOS: a child's `SQLiteSink` refuses; on Linux a child builds its own with
+  `sink_factory=`, and on macOS a child uses no SQLite, since a fresh connection there faulted too,
+  as measured above. Invariant 12's existing exception for it now points at that entry.
+- ~~**A driver reader that dies while the status stays CONNECTED is invisible to the probe**~~
+  (SPEC-061 FR-002, the residual; invariant 7). The driver still cancels PONG futures of its own
+  (`drain()`, `Subscription._drain`, and after a reconnect), and a reader task that ends while
+  `is_connected` stays true makes `flush()` return without a round trip. The sink's answer rule
+  cannot see that from the public API, and nothing it may call can. A `client.close()` cancelled
+  at the close deadline (FR-004 step 2) leaves the same shape from the other side: the driver's
+  transport may still be open, so the socket can outlive `close()` until the process exits.
+  **Closed by** the driver exposing whether its reader is alive, or a last-heard-from timestamp,
+  as public API.
+  → **recorded by SPEC-121** (2026-12-01) in §13, as the entry on a `NATSSink` that cannot see its
+  driver's dead reader. Nothing a caller does avoids it until nats-py exposes its reader's liveness
+  as public API. Invariant 7 records the exception: `flush()` can return truthy over a failing
+  destination with no round trip.
+- ~~**A `NATSSink` whose driver has spent its reconnect budget is closed for good**~~ (SPEC-061, Out of
+  Scope; invariant 7). Once `max_reconnect_attempts` is exhausted the driver closes the client and
+  the sink refuses every call, reported rather than silent, until the process restarts. **Closed
+  by** a sink that rebuilds its client after the budget is spent, under a bound, which is its own
+  spec because a rebuild during an outage is a reconnect loop of the sink's own.
+  → **recorded by SPEC-121** (2026-12-01) in §13, as the entry on a `NATSSink` whose driver has
+  spent its reconnect budget, with its remedy: size `max_reconnect_attempts` to the longest outage
+  the process must ride out. No invariant exception is owed: the refusal is counted and announced.
+- ~~**A `RotatingFileSink` whose rotation keeps failing retries it once per event**~~ (SPEC-048
+  FR-006). The absorbed failure re-seeds `_size` from a file already over `max_bytes`, so the size
+  trigger stays true and every later event attempts a close, a rename, a reopen and a `getsize` on
+  the drain thread — measured 598 attempts over 600 events. Nothing is lost or duplicated, and the
+  *diagnostic* is damped to one line per outage on `PostgresSink._reconnect_if_broken`'s rule, so
+  what remains is I/O rather than noise. The time trigger is already damped by its re-arm.
+  **Closed by** deferring the next attempt until the file has grown by another `max_bytes`, which
+  trades a rotation the caller asked for against the retry cost.
+  → **recorded by SPEC-121** (2026-12-01) in
+  `docs/decisions/sink-delivery/a-failing-rotation-is-retried-once-per-event-trading-io-for-the-rotation-the-caller-asked-for.md`.
+  The rotation is retried once per event by decision, and the closer above is that decision's
+  rejected alternative. No invariant exception is owed: nothing is lost or duplicated.
+- ~~**`MongoDBSink` bounds `pymongo`'s socket wait at 30 s; the server-selection wait stays the
+  driver's**~~ (SPEC-049 FR-005). `pymongo`'s `socketTimeoutMS` default is `None` — a read that
+  never returns holds the drain thread for good; SPEC-049's authoring measured `emit` at 60.66 s
+  for two attempts against a peer that accepts TCP and never replies, 3.12 s with a bound. The
+  library forwards `socketTimeoutMS=30000` (`DEFAULT_SOCKET_TIMEOUT`) only when neither
+  `socket_timeout=` nor the URI's query names one — the default never overrides a value the caller
+  wrote, an explicit keyword does (pika's precedence, not psycopg's, because the URI lets the two be
+  told apart). `serverSelectionTimeoutMS` (driver default 30 s, finite) is exposed as
+  `server_selection_timeout` and not overridden. **Closed by** a deployment measurement showing 30 s
+  is the wrong side of the line, which supersedes the number in place.
+  → **recorded by SPEC-121** (2026-12-01) in
+  `docs/decisions/sink-lifecycle/a-driver-wait-with-no-bound-gets-a-library-default-and-a-finite-driver-default-is-exposed-not-overridden.md`,
+  with SPEC-049 FR-005's rule; the closer above is the decision's trigger for revisiting the 30 s
+  default. No invariant exception is owed.
+- ~~**`RabbitMQSink` bounds `pika`'s blocked-connection wait at 30 s; `socket_timeout` and
+  `stack_timeout` stay the driver's**~~ (SPEC-049 FR-005). `pika`'s `blocked_connection_timeout`
+  default is `None`: a broker under a memory or disk alarm sends `Connection.Blocked` and every
+  publish then waits indefinitely on the drain thread. `DEFAULT_BLOCKED_CONNECTION_TIMEOUT` is set
+  on the parameters `_connect` builds — the URL and the no-URL constructor alike, and on every
+  reconnect — only when the URL's query named no `blocked_connection_timeout`; an explicit keyword
+  overrides the URL. **Recorded from the driver's documented default and not executed by
+  SPEC-049:** neither the blocking behaviour nor pika's parsing of `?blocked_connection_timeout=`
+  from the URL query into the attribute was measured against a broker here — both were re-read from
+  the installed package (pika 1.4.4), and the unit tests encode that premise through a stand-in.
+  `socket_timeout` (10 s) and `stack_timeout` (15 s) are finite and exposed on the same terms.
+  **Closed by** an integration run against a broker under a memory alarm, which supersedes this
+  entry in place rather than leaving it read as settled.
+  → **recorded by SPEC-121** (2026-12-01) in
+  `docs/decisions/sink-lifecycle/a-driver-wait-with-no-bound-gets-a-library-default-and-a-finite-driver-default-is-exposed-not-overridden.md`,
+  with SPEC-049 FR-005's rule, recorded from pika 1.4.4's documented default and not run against a
+  broker; the closer above is the decision's trigger for revisiting it. No invariant exception is
+  owed.
+- ~~**`ClickHouseSink` exposes `clickhouse-connect`'s 300 s `send_receive_timeout` rather than
+  overriding it**~~ (SPEC-049 FR-005). The driver's default is finite, so FR-001's rule leaves it with
+  the driver — SPEC-049's authoring measured one call at 300.01 s against a non-replying peer versus
+  3.00 s with an explicit bound, and `_insert` makes `max_retries + 1` such attempts per chunk on the
+  drain thread. `send_receive_timeout=` is forwarded to `get_client` only when given. **Closed by** a
+  library default, if a deployment shows 300 s per attempt is the wrong side of the line — the
+  decision `psycopg`'s `connect_timeout` took in SPEC-041.
+  → **recorded by SPEC-121** (2026-12-01) in
+  `docs/decisions/sink-lifecycle/a-driver-wait-with-no-bound-gets-a-library-default-and-a-finite-driver-default-is-exposed-not-overridden.md`,
+  with SPEC-049 FR-005's rule; the closer above is the decision's trigger for giving the timeout a
+  library default. No invariant exception is owed.
+- ~~**A `flush()` made inside the event ledger's registration lock waits on a drain that waits on
+  that lock, when the sink logs through the library**~~ (SPEC-089's execution-frame review;
+  invariant 3). A thread's first credit registers its ledger cell under the registration lock
+  (`_ledger._register`), and the drain thread's first credit comes from inside `sink.emit` when
+  the sink logs through the library. A `flush()` made while the calling thread holds that lock, as
+  a collector callback or a `__del__` run by the section's own allocations does, waits on the
+  drain to answer its marker while the drain waits on the lock. SPEC-089 made the drain's reading
+  when it answers a counted marker only *try* the lock, which closed the shape where that reading
+  was the waiter, but not this one, where the drain is still inside `emit`. The repro: a sink
+  whose `emit` calls a traced function, and a thread that takes `_ledger._registry.lock`, logs one
+  span and calls `flush()`. Measured at `96cd0480` and at `251a9321` (SPEC-089's In Progress
+  commit, before any of its code): `flush(2)` returns `timed-out` after 2.00 s, and `flush(None)`
+  does not return, with the drain thread's stack in `_ledger._register` under `Worker._emit`. It
+  predates SPEC-089. **Closed by** the drain's first credit not waiting on the lock, either by
+  taking it without blocking, with what a credit does when the lock is held decided by the spec
+  that closes this, or by a cell registered for the drain thread when its drain starts, before it
+  can reach a sink.
+  → **recorded by SPEC-121** (2026-12-01) in §13, as the entry on a `flush()` made while its thread
+  holds the ledger's registration lock, with its remedy: never call `flush()` from `__del__` or a
+  garbage-collector callback, and where one must, give it a timeout. No invariant exception is owed:
+  `flush(2)` returns timed out at its bound, `flush(None)` has no bound by contract, and an expired
+  `shutdown()` after it is already invariant 5's exception.
+- ~~**A `BaseException` raised while a span closes leaves that span current in the caller's
+  context**~~ (found while authoring SPEC-088, 2026-11-15; invariant 9; no spec yet). `_end` pops
+  the span and the baggage scope after a guard that catches `Exception` only
+  (`decorator.py:683-692`), so an interrupt in `_close_span` skips both. Measured at `ae0b7674` by forcing a
+  `KeyboardInterrupt` from `end_event`, with the caller catching it and carrying on in the same
+  context: the function's span was still current, a later traced call recorded it as its parent,
+  a later level call was appended to its buffer, and a `flush()` delivered that buffer with no
+  `span.end`. ~~The open half~~ — struck the same day: as first filed, this item also said an
+  interrupt while a span *opens* leaves a baggage scope pushed, from reading `_begin`. A spec
+  review measured it false: after an interrupted open the baggage variable held the same object
+  and the span stack was empty. Unlikely to matter where an interrupt ends the process. SPEC-088
+  counts the interrupted close's buffer as lost and marks the span closed and abandoned, so a later
+  level call there goes to the orphan path on the span's own trace and span ids, but the span stays
+  current. **Closed by** popping the span and
+  the scope whatever the guard lets through, in a spec of its own; that this closes it is
+  unmeasured.
+  → **recorded by SPEC-121** (2026-12-01) in §13, as the entry on a span whose close is interrupted,
+  with its remedy: after catching such an exception, run later work in a fresh context, since the
+  span is not popped. Invariant 9 gains its first recorded exception for it.
+- ~~**The exit drain sizes a batch from a rate it measured earlier, and predicts its next attempt
+  from the longest one it has seen, so an attempt the exit budget never saw can outrun the
+  `shutdown()` deadline and leave the sink open**~~ (SPEC-090 FR-001 rule 4 and FR-003, SPEC-062;
+  found by SPEC-103's spec review, SPEC-105's, and the review of this item, 2026-11-17;
+  invariants 3 and 5). `_set_target` (`src/log_foundry/worker.py:2868`; every line cited in this
+  item is at `6b9d50f6`) sizes each batch at `min(1000, events / elapsed * flush_interval / 2)`,
+  on the exit drain as in the steady one; `_retry_declined` (`:3192`) starts a later exit batch
+  when `now + _exit_longest + _JOIN_MARGIN` falls inside the deadline, and a retry when `now +` the
+  batch's own longest attempt `+ _JOIN_MARGIN` does (`:3435`); and the first exit batch is never
+  declined (SPEC-090 FR-003). The prediction is the longest attempt
+  *seen*, so a batch the rate rule has just grown, one that meets a sink that has just slowed, or
+  a retry predicted from a failure that came back fast, starts although its attempt is many times
+  that. Measured with `docs/audits/2026-11-14-probes/core-pipeline/spec105_exit_slowdown.py` at
+  `6b9d50f6`, at least two runs a cell across 3.13.1 and 3.12.12, 2,000 two-event spans queued at
+  the stop. The probe calls `Worker.stop(timeout)`, the join `shutdown()` makes, with no lifecycle
+  owner, so "the sink left open" here is the expiry line's own words rather than a counted close.
+  Three shapes:
+  - **A sink that recovers by exit** (`unmeasured healthy 2000 <t> 1 0.002`: nothing is measured
+    before the stop, so the target is zero; the steady batch in flight at the stop fails 0.2 s into
+    the budget, which keeps it zero and leaves the exit drain the timeout less about 0.2 s; then
+    every event costs 2 ms). The first exit batch is 20 events in 0.04 s, the rate rule grows the
+    next to about 250 events (220 to 248 observed), about 0.5 s, and at timeouts of 0.45 and 0.6 s,
+    exit budgets of about 0.25 and 0.4 s, the join expired in every run; the first review of this
+    item also saw it expire at 0.65 and complete at 0.8 (0.71 to 0.72 s, with 16 exit batches
+    declined). At 30 s it completes in 8.19 to 8.24 s with 3,982 events handed.
+    → **This shape is closed by SPEC-105**: once an exit batch is delivered, its rate is recorded,
+    and after every emitted exit batch that did not straddle a sink change the next is held to what
+    that rate fits in the time left less `_JOIN_MARGIN`, when the prediction would let it start
+    (`Worker._fit_exit_target`; *The exit drain declines a retry, or a later batch, predicted to
+    end past the shutdown deadline*, `docs/decisions/sink-lifecycle/`). Measured with
+    `docs/audits/2026-11-14-probes/core-pipeline/spec103_recovered_slow_exit.py 2 2000 <t>`, the
+    same shape from SPEC-103's probe (the pre-stop batch released 0.2 s into the budget, then 2 ms
+    an event), two runs a cell, before on 3.13.1 and after on 3.12.12 and 3.13.1 (figures are
+    observed ranges; the after runs shared the machine with other sessions, load average 27 to 61):
+
+    | `shutdown` timeout | Before, at `d9f2f097` | After, at `e46c367c` |
+    |---|---|---|
+    | 0.45 s | join expired; second exit batch 222 to 236 events | completes in 0.34 to 0.35 s; second batch 36 to 44 |
+    | 0.5 s | join expired; 224 to 248 | completes in 0.38 to 0.39 s; 56 to 62 |
+    | 0.6 s | join expired; 224 to 232 | completes in 0.47 to 0.51 s; 100 to 120 |
+    | 0.65 s | join expired; 228 to 240 | completes in 0.50 to 0.53 s; 116 to 128 |
+    | 2.0 s | 1.69 to 1.72 s; 738 to 750 events handed | 1.67 to 1.71 s; 708 to 734 |
+    | 30 s | 8.23 s; 3,982 handed | 8.30 to 8.32 s; 3,982 |
+
+    **A remainder of this shape stays open: an exit batch whose emit the clock cannot see**
+    (found by SPEC-105's second diff review, 2026-11-24; read from the code at `901b6690`, not
+    measured). A delivered exit batch records its rate only when `elapsed` is above zero; one
+    whose `elapsed` reads zero or below records none, and `_set_target` reads that as the cap.
+    On a monotonic clock coarser than a fast small exit batch's emit, that batch reads zero
+    elapsed, records no rate, and the next batch goes out at the cap with no bound, which is
+    this shape again for a fast sink. How coarse the clock is depends on the platform; a reader
+    can see it with `time.get_clock_info('monotonic').resolution`. A candidate closure is to keep
+    the previous rate when `elapsed <= 0`, which closes it for every exit batch but the first,
+    which stays unmeasured. No closer is named.
+
+  - **A sink that slows during the exit** (`<start> slowdown 2000 <t>`: ten events a request, each
+    request 0.5 ms for the first two exit calls and 0.3 s after). Fast requests grow the batches
+    to the 1,000-event cap, so the first slow one is 100 requests, about 30 s. With the target
+    measured before the stop (`measured`) the join expired at 0.5, 2 and 5 s in every run, the
+    first exit batch already 1,000 events; from a zero target (`unmeasured`) it expired at 2 and
+    5 s.
+  - **A retry predicted from a fast failure** (`<start> failslow 2000 <t>`: the first exit call
+    raises at once, every later call costs 0.3 s a request). The batch does not grow, but its
+    retry is predicted from a near-instant failure. From a measured target the retry carries 1,000
+    events and the join expired at 0.5, 2 and 5 s in every run; from a zero target it carries one
+    count-trigger batch of 20 events, about 0.6 s, and expired at 0.5 and 0.7 s and completed at
+    2 s (1.41 to 1.43 s). So the failing path shows it from either start. SPEC-103's probes for a
+    sink whose requests fail fast and then slowly make no retry at all, since both build the sink
+    and the worker with `max_retries=0`, and so do not show it: `spec103_sqs_slowdown_exit.py` and `spec103_http_slowdown_exit.py`
+    beside this one (copied unchanged from SPEC-103's branch), at `6b9d50f6` on both interpreters,
+    the SQS probe at `slow_at` 0.004, 0.01 and 0.02 with a 0.5 s budget ended 0.18 to 0.20 s inside
+    the deadline and closed the sink once, and the HTTP probe at a 1.0 s budget (`1.0 0.005`)
+    completed its join in 0.61 to 0.62 s and closed `HTTPSink` once.
+  Every event is counted and announced either way; what an expired join costs is the sink left
+  open and the events inside the attempt. The JetStream backlog-tail item, closed by SPEC-102 and
+  now under *Resolved*, had the same root, a batch sized at a rate measured earlier and sent
+  against a deadline, inside one sink's call, and its successor, "A JetStream `NATSSink`
+  backlog batch whose delivery outlasts the worker's rounds still loses its tail", was a live
+  instance of it until SPEC-114 closed it, for a sink that declares a per-call budget, by capping
+  the size target at half of what the sink delivers in one call (now under *Resolved*).
+  Two closures are measured, both as prototypes on `6b9d50f6`. **A fit bound** (after each exit
+  batch, cap the next target at the last delivered exit batch's rate times `deadline - now -
+  _JOIN_MARGIN`, applied when that room is at least `_exit_longest`) closes the first shape
+  (completes in 0.34 to 0.35 s at 0.45 and 0.48 to 0.50 s at 0.6, 3,982 handed at 30 s) and
+  leaves the second and third as they are, since it trusts a rate the slowdown falsifies and does
+  not touch the retry. **No growth at exit** (no exit batch above the target in force at the stop)
+  closes the first shape and, from a zero target, the second (completes in 1.40 to 1.42 s at 2 and
+  4.41 to 4.43 s at 5), but not from a measured target, where no growth inherits the 1,000 in force
+  at the stop, nor the third; and it slows a healthy exit that starts from a zero target, most for
+  a sink that sends one request a batch (`unmeasured healthy 2000 <t> 100000 0.02`: 4.36 to 5.03 s
+  against about 0.35 s at 30 s, and about 1,300 to 1,600 events handed by the return against
+  3,982 at 2 s). It also keeps the zero target the dead-sink item above would read as the cap, and
+  that item's cap closure is this item's first shape made worse: the first exit batch, never
+  declined, becomes 1,000 events. What this item shows false, for the closing spec to qualify: the
+  ~~`Worker` class docstring's~~ `Worker.__init__` docstring's (corrected by SPEC-105's build) "The
+  exit drain fits the caller's budget" (`worker.py:787`; every line number in this sentence is
+  at `6b9d50f6`, as the item's are), the
+  `_JOIN_MARGIN` docstring (`:82-85`), `_set_target`'s "an emit stays shorter than the time
+  trigger's interval" (`:2879-2881`), `_emit`'s "a retry fits the caller's budget or is not made"
+  (`:3288`), the headline of `NATSSink`'s module docstring, "The exit drain fits the join"
+  (`src/log_foundry/sinks/nats.py:47`), though not the arithmetic under it, which holds because
+  `NATSSink` already bounds a whole call by one `publish_timeout`, the bound this item lacks,
+  invariant 3's *Guarded* clause that the exit drain's retries fit the budget, the pipeline
+  decision *A backlog drains in larger batches, and capacity is not a setting*, whose emit stays
+  inside the interval, and the sink-lifecycle decision on the exit decline, whose trade names only
+  a prediction that runs long. The README and the release notes (`docs/release-notes/v1.3.0.md`,
+  pending as `v1.2.1.md` at the time) are qualified in the same
+  change that files this item. SPEC-105 added a qualification at each of these sites, since
+  none carried one, naming what can still overrun (a sink that slows during the exit, a retry
+  after a call that failed at once, a first exit batch longer than the budget) and pointing
+  here, and narrowed the README's and those notes' caveat to those, dropping "a batch the
+  exit has grown since". **Closed by**, for the first shape, SPEC-105 (landed: the fit bound,
+  marked closed above, except its remainder, and recorded under *Resolved*). The item stays open
+  for the first shape's remainder, the second and third shapes, and a sink slow from its very
+  first exit call, which have no closer yet; for the last three the candidate is a bound on the
+  whole call, a per-call deadline handed to the sink, not a per-request timeout,
+  since each request here is well inside any. ~~SPEC-105's text still names this item by the
+  title SPEC-103's growth branch gave it~~ — SPEC-105 was revised on 2026-11-24 and names this
+  item by this title.
+  → **recorded by SPEC-121** (2026-12-01) in §13, as the entry on the exit drain's prediction from
+  the longest attempt it has seen: nothing a caller does guarantees the close inside the deadline,
+  every event is still counted and announced, and a caller who needs the close inside it gives
+  `shutdown()` room for the sink's slowest attempt. Invariant 3's *Guarded* clause on
+  `tests/test_worker_exit_budget.py` now names that entry; no new exception is owed, since the
+  observable's "plus the sink's one in-flight call" and invariant 5's expired-`shutdown()` exception
+  cover it. The fourth shape, a destination's first good round after instant refusals near the
+  deadline, stays open in §12 beside this item's struck line.
+- ~~**A reinstall's clear can cut the interruption of a close still running from an expired stop**~~
+  (SPEC-098's plan review, Minor 3; invariant 3; reasoned from the code, not measured). SPEC-044
+  FR-003 refused to replace a signal while a close of the sink was in flight, so the close kept the
+  event its stop set. A `configure()` that installs a sink again clears that sink's own event in
+  place whenever no stop is running, and a stop that expired with its close of that sink still
+  running on a closer thread is no longer running, so the clear can unset the event that close is
+  waiting on, and the close then waits out its backoff. **Closed by** a measurement of the shape
+  (an expired `shutdown()` whose close backs off on its signal, then `configure()` of that sink),
+  and, if it reproduces, a clear that skips a sink whose close is in flight
+  (`_CloseRegistry.in_flight`) as the refresh did.
+  → **recorded by SPEC-121** (2026-12-01) in §13, as the entry on a sink a `sink_factory` returns
+  while the library is still closing it, after measuring the item. Python 3.13.1 at `68129652`, 84
+  runs, with the probes `spec-121-item32-*.py` kept outside the repository in the shared
+  side-session notes folder: the route the item names, `configure(sink=S)` while S's close is in
+  flight on a closer thread after an expired `shutdown()`, is refused since SPEC-112 FR-001, as is
+  the same sink behind a caller's wrapper (40 of 40 refused, 20 each); through
+  `configure(sink_factory=f)` with `f` returning S, `reinstall_built_signals` clears S's event, and
+  S's close waited its whole 3.0 s backoff in 23 of 23 runs, at swap budgets of 0.4 s (20) and 5.0 s
+  (3), where the control's close returned at once (21 of 21). The cost is a close that waits out its
+  own bounded backoff; nothing is lost. Invariant 3 records the exception beside the clear it
+  qualifies, and the route that remains is filed under *Open* after this item's struck line.
+- ~~**A child forked while a different parent thread is inside a sink's first setter call can run
+  that setter in its fork repair**~~ (SPEC-098's plan review, Minor 4; invariants 3 and 12; reasoned,
+  not measured). The seed marks handed only the offers on the forking thread's own record. A sink
+  another parent thread was offering for the first time at the fork is unhanded in the child, so
+  `Worker._reinit_after_fork`'s `offer_once` runs its setter inside the fork repair, which is sink
+  code there; a setter whose lock that parent thread held hangs the child. **A second window opens
+  the same way** (SPEC-098's first diff review, m-3; measured): a fork between a `configure()`'s
+  `reinstall_signals`, which clears and unhands the sink it installs again, and the offer the same
+  `configure()` then makes. The child inherits that sink unhanded, and the resume's `offer_once`
+  runs its setter inside the fork repair. The reviewer's `fork_after_reinstall.py`, which calls
+  `reinstall_signals` on the worker's sink and forks, reads `child: setter ran inside the fork
+  repair` and `setter calls in child=1` on SPEC-098's branch. **Closed by** the seed
+  marking every table entry whose sink is being offered on any thread at the fork, which needs a
+  process-wide record of offers in flight, or by the resume not offering a sink at all; for the
+  second window, by the resume treating an entry unhanded by a reinstall as handed in the child.
+  → **recorded by SPEC-121** (2026-12-01) in §13, as the entry on a child forked while another
+  parent thread is inside a sink's first setter, both windows, with its remedy: do not fork while
+  another thread may be making a newly installed sink's first delivery. `sink_factory=` is not
+  offered, since nothing measured shows it avoids either window. Invariant 12 records the hang on a
+  parent's lock and invariant 3 its lack of a bound.
+- ~~**Two comprehensions in `_swap_sink` iterate the live owed record**~~ (SPEC-098's first diff
+  review, m-7; invariant 5; read from the code, not reproduced). `_lifecycle.py:5945` (the first
+  section's `_Keep` remaining list) and `:6007` (the second `_Keep`'s, on the fenced branch) read
+  `_state._closes.owed.values()` directly rather than a snapshot. Neither calls `held()` or any other
+  function that enters a lock section, so no signal handler can land inside the comprehension and
+  arm a sink, which is what made the three `held()` comprehensions SPEC-098 fixed raise; the shape
+  predates SPEC-098. **Closed by** reading a snapshot there too, as the other reads now do, if a
+  later change puts a call inside either.
+  → **recorded by SPEC-121** (2026-12-01) in
+  `docs/decisions/sink-lifecycle/the-swaps-two-keep-comprehensions-read-the-live-owed-record-until-a-call-enters-them.md`.
+  A snapshot is read there only if a change puts a call inside either comprehension. Invariant 5's
+  observable is false nowhere: the comprehensions call nothing a handler can land in.
+- ~~**The command path's deletion half**~~ (SPEC-097, Out of Scope; invariant 5). SPEC-097 built the
+  lifecycle command path beside the mechanisms the 2026-11-14 audit's lifecycle frame expected it
+  to retire, `_await_swap_decisions`, `_take_declines`, `_shutdown_running`, `_late_worker`, and
+  `config._sink_lock` with `_sink_holder`, and deleted none of them: its prototype added the path
+  and did not delete them, so their deletion is unmeasured. SPEC-098 deletes the hand machinery,
+  which is a different set. It also removed `_take_declines`' stated reason: no hand delivers the
+  worker's unset event to a sink a stop's take is about to close, since each sink holds its own
+  event, which the stop set. What remains is the stop of a worker built since the stop's entry
+  before the take, so deleting it is now a simplification for that spec to measure, not a
+  correctness question. **Closed by** a lifecycle spec of this arc written after the
+  child-rebuild spec, which deletes them against the adversarial cells and rewrites in place, and
+  dated, every decision that `grep -l "_await_swap_decisions\|_take_declines\|_shutdown_running\|_late_worker\|_sink_holder" docs/decisions/*/*.md`
+  returns over what it deletes.
+  → **recorded by SPEC-121** (2026-12-01) in
+  `docs/decisions/sink-lifecycle/the-command-paths-deletion-half-waits-for-a-spec-that-needs-it.md`,
+  naming the five mechanisms and the `grep -l` for the decisions a deletion would rewrite. Invariant
+  5's observable is false nowhere: the mechanisms still run.
+- ~~**A signal handler that interrupts `_FactorySink`'s claim read inside `yielding()` and calls
+  `shutdown()` still deadlocks**~~ (SPEC-097's build; invariants 1 and 3; read from the code, not
+  reproduced). `flush()`, `shutdown()` and a sink-changing `configure()` wrap their wait in
+  `_lifecycle.yielding()`, which, on a thread running a `sink_factory`, takes that wrapper's
+  `_build_lock`, a plain `threading.Lock`, for one claim read as the block starts and one as it ends
+  (`_FactorySink._yield_start`, `_yield_end`). `shutdown()` enters `yielding()` before
+  `_shutdown_worker`'s ownership test, so a handler that interrupts the thread inside either read
+  and calls `shutdown()` waits on a lock its own thread holds. The lock is outside the ownership
+  oracle, and `tests/test_lock_oracle.py` records it with this residual as its reason. **Closed by**
+  `_build_lock` joining the oracle as an `RLock` with the ownership test made before `yielding()`,
+  or by `yielding()` not taking it on a thread that already holds it.
+  → **recorded by SPEC-121** (2026-12-01) in §13, as case 2 of the entry on an exception raised into
+  library code from a signal handler, a finalizer or an audit hook. Invariant 3 records the
+  exception: the handler's `shutdown()` waits on `_build_lock` for good. Invariant 1 owes none,
+  since a deadlock raises nothing to the caller.
+- ~~**`ConsoleWriter._lock` stays a plain lock, so a handler that echoes into a failing stream while
+  inside that section still deadlocks**~~ (SPEC-097's build; invariants 1 and 3; read from the code,
+  not reproduced). The console echo counts a failed write under `ConsoleWriter._lock`, a plain
+  `threading.Lock` (`console.py`). No lifecycle call takes it, so SPEC-097 left it out of the
+  ownership oracle with that reason, recorded in `tests/test_lock_oracle.py`: its section is one
+  counter increment on the echo stream's failure path, and only an echoing level call made inside
+  it waits on it. A signal handler or finalizer that interrupts a thread inside that section and
+  makes a level call whose echo also fails waits on the lock its own thread holds, for good.
+  **Closed by** the lock becoming an `RLock`, re-entered for the one increment, or the count taking
+  no lock.
+  → **recorded by SPEC-121** (2026-12-01) in §13, as case 3 of the entry on an exception raised into
+  library code from a signal handler, a finalizer or an audit hook. Invariant 3 records the
+  exception: the handler's level call waits on `ConsoleWriter._lock` for good. Invariant 1 owes
+  none.
+- ~~**A handler landing inside an `Event`'s own lock and setting that `Event` waits on its own
+  thread**~~ (SPEC-097's frame-2 diff review, m2; invariants 1 and 3; read from the code, not
+  reproduced). A `threading.Event` holds its internal lock, a plain `Lock`, for the few bytecodes
+  of its own `wait()`, `set()` or `clear()`, never across the wait itself. A signal handler or
+  finalizer that lands in those bytecodes and makes a lifecycle call that sets the same `Event`
+  waits on a lock its own thread holds, for good. The one site enumerated is a `flush()` inside a
+  flush marker's wait, which `_calls_here.flushing` holds (FR-004); no other `Event` is. Since
+  SPEC-098 a stop's entry sets every sink's own event, so a handler landing inside a sink's backoff
+  wait on its event and calling `shutdown()` has the same shape; it had it before too, on
+  `_state._stop`, which was then the sink's signal, so this is not a new class. The
+  ownership oracle exempts `Event` as a category rather than giving each a row, and
+  `EVENT_REASON` in `tests/test_lock_oracle.py` records why and points here. **Closed by** a roster
+  of the `Event`s a lifecycle call sets or waits on, each with the threads that can be inside its
+  lock, and a held call for each one a handler can reach, as the flush marker's is.
+  → **recorded by SPEC-121** (2026-12-01) in §13, as case 4 of the entry on an exception raised into
+  library code from a signal handler, a finalizer or an audit hook. Invariant 3 records the
+  exception: the handler waits on the `Event`'s own lock for good. Invariant 1 owes none.
+- ~~**An interrupt between `_swap_sink`'s `took` of a displaced sink and the `release` that starts
+  its closer loses that sink's close**~~ (found by SPEC-097's interrupt corpus; invariant 5). The
+  swap marks the sink it displaced as taken (`_Keep.took`) and takes it off the owed record in the
+  arguments of that `release`; a `KeyboardInterrupt` in that span once the take has run leaves the
+  sink off the record with no closer, so the exit never closes it, though it was given events. The code
+  predates SPEC-097, unchanged from `c9068a46`, whose run never reached the window because its
+  stop ran inline first. `tests/test_change_interrupts.py` excuses those rows by a span it derives
+  from `_swap_sink`'s AST, requiring each to fail that one check alone. **Closed by** the take and
+  the closer's start becoming one step an interrupt cannot split, or a take that puts the sink
+  back when its closer never started.
+  → **recorded by SPEC-121** (2026-12-01) in §13, as case 5 of the entry on an exception raised into
+  library code from a signal handler, a finalizer or an audit hook. Invariant 5 records the
+  exception: the displaced sink was given events and is never closed.
+- ~~**An interrupt on the statements that release `config._sink_lock` or clear `_sink_holder` can
+  leave one of them set**~~ (SPEC-097's final execution review; invariant 5). `_change_sink` releases
+  each in a `finally` of its own, outside the end section, so nothing else leaves either set, and
+  the corpus excuses only rows on those statements, read from the AST. An interrupt on the release
+  itself still leaves the lock held, so every later `configure(sink=...)` waits out its swap
+  budget and runs unserialized with a `pending` line; one on the holder's clear leaves the holder
+  set, so every later `configure(sink=...)` on that thread is read as re-entrant and leaves the
+  sink it displaced open for the exit. A real signal between `acquire` returning and its store
+  into `serialized`, on the same line, would leak the lock too, and no trace event lands there, so
+  the corpus cannot reach it. **Closed by** nothing a Python statement order offers; likely by the
+  lock and the holder being released by a context manager implemented in C, or by the deletion of
+  `_sink_lock` and `_sink_holder` that *The command path's deletion half* above owes.
+  → **recorded by SPEC-121** (2026-12-01) in §13, folded into case 1 of the entry on an exception
+  raised into library code from a signal handler, a finalizer or an audit hook, beside the skipped
+  `__exit__` it is a statement-level instance of. Its text supports invariant 5, not invariant 3
+  (the census corrected the triage): a lock left held makes later changes wait their budget, which
+  invariant 3 records with case 1, and a holder left set leaves the sinks later changes displace
+  open for the exit, which invariant 5 records.
+- ~~**An interrupt can skip a `with` statement's `__exit__` and leave a library lock owned**~~ (found
+  by SPEC-097's interrupt corpus; invariants 1 and 3). An exception raised on a `with` line as its
+  exit runs, before `__exit__` is called, leaves the lock owned (CPython gh-74174, the reason the
+  corpus cites), and CPython leaves some instructions inside a `with` body in no exception-table
+  range, an inlined comprehension's filter jump on 3.13, so an exception raised there leaves the
+  frame without running `__exit__`. Either way the interrupted thread owns a library lock it will
+  never release: every other thread that takes it waits, and every lifecycle call on that thread
+  reads itself in a section and is held with no section end to run it. The corpus excuses both
+  shapes by reasons it derives, the `with` lines from the AST and the uncovered lines from
+  `dis.Bytecode(...).exception_entries`. **Closed by** a CPython fix for the class, or by stating
+  it in §13 as a constraint of interrupting Python code that holds a lock; no statement order
+  inside the library reaches it.
+  → **recorded by SPEC-121** (2026-12-01) in §13, as case 1 of the entry on an exception raised into
+  library code from a signal handler, a finalizer or an audit hook, the item's own closer: no
+  statement order inside the library reaches it. Invariant 3 records the exception: every later
+  taker of the owned lock waits for good. Invariant 1 owes none, since a deadlock raises nothing to
+  the caller.
+- ~~**A stop on a library thread deferred to a blocked first taker runs with timeout 0, its own
+  timeout discarded**~~ (read from `run_deferred_stops` against FR-002's Deferred clause, not
+  reproduced; invariant 3). A `shutdown()` made on a `log-foundry-` thread defers to the
+  registered taker, the first change running, which need not be the change that thread's work
+  belongs to. FR-002 cuts a deferred stop's timeout at the end of the taker's swap budget, so when
+  that change was blocked until past its budget the stop runs with timeout 0 as it ends: its drain
+  and its closes get no wait, as a `shutdown(timeout=0)`'s would. **Closed by** a deferred stop
+  keeping its own deadline once the taker's budget is spent, still with every close detached so
+  `configure()` keeps its bound, or by a stop deferring only to the change its thread serves.
+  → **recorded by SPEC-121** (2026-12-01) in §13, as the entry on a `shutdown()` made on a library
+  thread during a sink change, with its remedy: call `shutdown()` from the application's own thread.
+  No invariant exception is owed: the stop returns within any bound and does the work a
+  `shutdown(timeout=0)` does.
+- ~~**A child forked while a sink change is in flight sends its spans to the old sink and its orphan
+  logs to the new one**~~ (2026-11-14 audit, finding 6; invariants 12 and 6). `_clear_after_fork`
+  clears the swap token and re-arms the worker's sink (`_lifecycle.py:1749`, `:1764-1766`), and
+  nothing reconciles the worker's sink with the configuration.
+  `docs/audits/2026-11-14-probes/lifecycle/p6_fork_mid_swap.py`, with nothing patched: the child
+  reports `config.sink=B worker.sink=A state=RUNNING swaps_running=0`, its span landed in A and its
+  orphan log in B, and the parent ended with both on B. Nothing was lost in the probe; the events
+  went to a sink the configuration no longer names, and by the frame's reading they do for as long
+  as the child lives. The window is the whole of the swap's first drain, up to 5 s by the lifecycle
+  frame's reading. **Closed by** a forked child rebuilding its worker's sink from its configuration
+  rather than from the state it inherited mid-operation.
+  → **recorded by SPEC-121** (2026-12-01) in §13, as the entry on a child forked during a sink
+  change, with its remedy: do not fork while another thread's `configure()` is changing the sink.
+  Invariant 12 records the exception (such a child's two events land in two sinks) and invariant 6
+  the difference between its two paths. The model cell `forker-swap-emit-worker-fork` stays a strict
+  expected failure at `ChildBroken:two-sinks`, now as the departure `fork-mid-swap` in
+  `tests/model_pins.py` whose record is that §13 entry, on Andrew's ruling of 2026-12-01, "Add a
+  departure form (Recommended)".
+- ~~**A fork from inside a sink's `close()` during a no-worker `shutdown()` leaves the child's
+  `_shutdown_running` at −1**~~ (2026-11-14 audit, finding 19; invariant 5's observable).
+  `_clear_after_fork` zeroes the count (`_lifecycle.py:1752`) on the premise that no such call
+  survived the fork (`:1680-1682`), and the forking thread's `shutdown()` then decrements it in the
+  child (`:5301`). `docs/audits/2026-11-14-probes/lifecycle/p7_fork_inside_close.py`: a later
+  `shutdown()` in that child returned with `state=RUNNING`, the worker and its drain thread alive
+  and the span undelivered, one event at the sink against three in the control row. The lifecycle
+  frame rates it unlikely; what it shows is that the premise is checked only for the setter case
+  SPEC-083 closed. **Closed by** the child rebuilding from its configuration, as in the item above,
+  or by the fork handler recording that the forking thread is inside a `shutdown()`.
+  → **recorded by SPEC-121** (2026-12-01) in §13, as the entry on a fork from inside a sink's
+  `close()` during a `shutdown()` that found no worker, with its remedy: do not fork from inside a
+  sink's `close()`. Invariant 5 records the exception (the child's later `shutdown()` returns
+  `RUNNING` and closes nothing), and invariant 12 too, since the probe's span was undelivered when
+  that `shutdown()` returned, one event at the sink against the control's three.
+- ~~**A child forked while another thread of the parent is writing to `sys.stderr` hangs on its
+  first diagnostic**~~ (found while authoring SPEC-086, 2026-11-15; invariant 12's observable, "never
+  hangs on a parent's lock"). The library announces a loss by writing to `sys.stderr`
+  (`_diag.py`), and a buffered stream's lock that another thread held at the fork stays held in
+  the child. `docs/audits/2026-11-14-probes/lifecycle/p10_fork_with_stderr_lock_held.py`, with
+  nothing patched, at `5447d26a`, with a second thread writing to `sys.stderr` without pause and
+  the stream a `TextIOWrapper` over a `BufferedWriter`: 100 of 100 children that shut down and
+  then log, which the library announces with `_diag.lost`, hung until their alarm; with no writer
+  thread, 0 of 100. The probe's control matters as much: a child that runs no library code and
+  writes one line to `sys.stderr` itself also hung 100 of 100, so the lock is the interpreter's
+  stream's, not the library's, and this is the generic fork hazard §13 records for a lock the
+  caller's code owns, reached through the library's own diagnostic. The writer thread makes the
+  rate an upper bound; a spec review saw 4 to 10 of 200 forked children hang this way in a
+  concurrent prototype, and none once the run replaced `sys.stderr`. **Closed by** a recorded
+  constraint beside that hazard in §13, or by a diagnostic write in a forked child that does not
+  wait on the stream lock it inherited; the probe's `library` row reading 0 is the second.
+  → **recorded by SPEC-121** (2026-12-01) in §13, as the entry on a child forked while another
+  parent thread is writing to `sys.stderr`, beside the generic fork hazard, with its remedy: fork
+  from a parent no other thread of which writes to `sys.stderr`, or use the `spawn` start method.
+  Invariant 12 records the hang on a parent's lock, the stream's, and invariant 3 its lack of a
+  bound.
+- ~~**An event a send may have landed is counted as lost when no later send lands it**~~ (SPEC-095;
+  invariants 2 and 7). A round that marks an event as possibly landed leaves it `RETRYABLE`, so
+  when no later round lands it the event keeps that last round's fate: the run fails, `flush()`
+  is falsy and the event is counted lost although the destination may hold it. SPEC-095 counts
+  the resends in `losses().resent`, which says how many copies may exist, and leaves the fate as
+  it is. The every-reply-lost case, `docs/audits/2026-11-14-probes/sinks/probe_aws_more.py` case 1
+  re-run at `3da245a9`: an `SQSSink` through the real worker whose every call stores its messages
+  and then raises `TimeoutError` holds each of its 10 events 16 times, and reads
+  `SinkLosses(dropped=0, failed=10, resent=150)`, `flush()` falsy with reason `"abandoned"` and
+  `failed_batches=1`, with one resend line and two loss lines. 150 is the extra copies exactly.
+  The two rows `PostgresSink[borrowed]-reply-lost` and
+  `RabbitMQSink[borrowed]-taken-then-raised`, whose borrowed connection the sink may not reopen,
+  are the same shape in the conformance corpus and are held at `lost-but-held` by the
+  `reply-counted-lost` pin of `tests/test_conformance.py`. **The decision that keeps it open:**
+  asked on 2026-11-16 whether such an event should keep its fate or be read `UNKNOWN`, Andrew
+  answered "Lost, flush falsy (Recommended)". **Closed by** the engine reading such an event
+  `UNKNOWN`, at the cost that a destination which times out every reply no longer fails its
+  batches.
+  → **closed by SPEC-121** (2026-12-01) as already ruled: Andrew's answer of 2026-11-16, "Lost,
+  flush falsy (Recommended)", is the settled behaviour, and the resend decision
+  (`docs/decisions/sink-delivery/a-resend-after-a-send-that-may-have-landed-is-counted-and-its-key-is-the-events-log-id.md`)
+  now states it as settled rather than as open here. The two borrowed rows are held at
+  `lost-but-held` as the departure `reply-counted-lost` in `tests/conformance_pins.py`, whose record
+  is that decision's quoted answer. No invariant exception is owed: invariant 2 already states that
+  a sink's `failed` is an upper bound.
+- ~~**The one generative test cannot find the lifecycle defects it is cited as guarding**~~ (2026-11-14
+  audit, finding 21; it breaks no invariant, and invariants 1, 2, 5, 6 and 12 name it under
+  *Guarded*). `tests/test_invariants_model.py` drives a passive sink: `Recorder` holds its
+  stop signal as a plain class attribute and never waits on it, calls back or forks. Its
+  concurrent half is scheduled by the operating system, ~~its time bound carries `BOUND_SLACK = 10.0`
+  (`:103`), and its close oracle sees a sink never closed and two closes that overlap (`:579-580`)
+  but not two closes with no write between them~~ — SPEC-086 holds every call in both halves to its
+  own timeout plus one second, and its sequential half to no close at the write count of the close
+  before it and no write after a sink's last close returned; under four callers that count is a
+  soak that reads the library's arms and takes, which SPEC-099 runs every night on `main` and
+  which stops the PR queue on a failed night until it is filed. The sink is still
+  passive, which is what this item is about. By the verification frame's calibration, none of
+  the twelve lifecycle and sink fixes from `95945c0f` to `717d0c68` was found by it, eight of the
+  twelve needed a sink that waits on its signal or calls back, and those fixes added no line to it.
+  **Closed by** sink personalities that wait on the stop signal, call back and fork, a bound of the
+  timeout plus a small epsilon, and a close-once-per-write oracle
+  (`tests/test_lifecycle_races.py:60` holds the idea), followed by a derived matrix of every
+  callback against every public call, with a fork and a signal handler as calls.
+  → **recorded by SPEC-121** (2026-12-01) in
+  `docs/decisions/working-rules/the-model-gates-its-close-count-only-where-one-caller-makes-it-exact-and-soaks-it-under-concurrency-on-request.md`.
+  The generative test keeps a passive sink by decision; the sinks that wait on their stop signal,
+  call back and fork are SPEC-085's cell table's, and signal handlers SPEC-097's. It breaks no
+  invariant.
+- ~~**`_CloseRegistry._written` and `_after` hold a sink strongly when its type cannot be weakly
+  referenced**~~ (found by SPEC-101's build; invariant 5; measured at `e9cc6cac`; unfixed under the
+  audit scope freeze). Both of SPEC-101's records keep a sink by `id`, as a `weakref.ref` where the
+  sink's type allows one and as the sink itself where it does not (`_weak_or_strong`): `_written`
+  each sink the library armed, and `_after` each caller's wrapper with its attached members.
+  `_written` prunes only an entry whose weak reference has died, and `_after` only an entry whose
+  holder has died or whose persistent members all have, so a strong entry stays until the process
+  forks and `_clear_after_fork` clears both records, as the ownership record's `_Entry` holds such
+  a sink. A process that keeps configuring fresh written sinks of such a type, a `__slots__` class
+  with no `__weakref__` slot, grows both records without bound, and a displaced caller's wrapper of
+  that type over a live member stays pinned in `_after`. Reproduced with a scratch probe, not
+  committed: 200 rounds of `configure(A)`, a log, `configure(W(A))` with `W` such a wrapper, a log,
+  then `shutdown()`, print `after=200 written=201 A.closes=1`, each round's displaced `W` held
+  strongly by both records. No event is lost and A is closed once; the cost is memory. **Closed
+  by** no spec yet.
+  → **recorded by SPEC-121** (2026-12-01) in §13, as an extension of residual 1 of the entry on the
+  bounded ownership record: `_CloseRegistry._written` and `_after` hold such a sink strongly too,
+  and a displaced caller's wrapper of that type stays pinned in `_after`, with its remedy: give a
+  sink class used with the library a `__weakref__` slot if it declares `__slots__`. No invariant
+  exception is owed: invariant 5 already says such a sink is held for life.
+- ~~**A `KeyboardInterrupt` in `release()`'s preamble leaves a taken entry in flight for good**~~
+  (found by SPEC-101's last diff review; invariant 5; measured at `03a6e6b5` and at `8b509f97`,
+  identically, so not introduced by SPEC-101; unfixed under the audit scope freeze). A caller that
+  hands `release()` an entry it took has given up its own put-back before `release()` opens the
+  `try` that discharges that entry: `_close_owed` drops the sink from `undischarged` and then
+  calls `_close_taken`, or `release(..., detached=True)` for a `GRACED` entry, and
+  `_release_ordered` pops the member off its list. Between the hand-off and that `try`,
+  `release()` runs calls and a contended lock: `releasable()`, `_close_clock()` (which takes
+  `_state._owned_lock`), `_release_depth()` and `_active_keep()`. Measured with a real SIGINT: a
+  caller's wrapper whose `close()` has a helper thread hold `_owned_lock` for 1 s, and a timer
+  that sends SIGINT. In 3 of 3 runs the interrupt landed in `releasable()` under an ordered
+  member's `release()`, and the member ended neither owed nor closed, its entry in flight, so the
+  next `shutdown(timeout=1.0)` took 1.01 s. The holder's own release from `_close_owed` has the
+  same shape, so `_close_owed`'s docstring, which says its residual window "contains no call", is
+  wrong; it is left as is under the freeze. Two narrower windows are of the same class. On the
+  inline path with no taken entry, `release()` registers the `INLINE` entry before
+  `prior = _active_keep()`, a call, so an interrupt there leaves that entry in flight. And on the
+  refused and no-thread branches, from `release()`'s `finish` of the holder's entry through
+  `_release_ordered_alone`'s `take_ordered` to `_release_ordered`'s `try`, an interrupt leaves an
+  ordered member attached behind a holder that is neither owed nor in flight; that is reachable
+  only when a closer thread will not start or a forked child refuses the release. No event is
+  lost; the cost is a close never performed and a later exit that waits out its grace. **Closed
+  by** no spec yet: the structural closure makes the hand-off the first statement inside the
+  `try` that owns the discharge, with `release()` taking its pair off the caller's list once its
+  preamble is done and its `try` is open, for `_close_owed`'s `undischarged` too; the inline
+  path swaps the `register` and `_active_keep()` lines; and both refused and no-thread branches
+  put back `take_ordered(sink)` in an `except BaseException`.
+  → **recorded by SPEC-121** (2026-12-01) in §13, as case 6 of the entry on an exception raised into
+  library code from a signal handler, a finalizer or an audit hook. Invariant 5 records the
+  exception: the member is neither owed nor closed, and a later exit waits out its grace.
+  `_close_owed`'s docstring no longer says its residual window contains no call.
+- ~~**Two timing tests fail `test (py3.12)` on a loaded 4-CPU runner**~~ (invariants 3 and 2, as below;
+  found by SPEC-100's session on 2026-11-24, watching `main` after Dependabot PR #419, whose diff
+  `git diff 5d0e7f68 96252937` touches only `poetry.lock`; unfixed under the audit scope freeze
+  until it was narrowed on 2026-11-27, as its last paragraphs say).
+  Release run 45469796270 at `96252937` failed `test (py3.12)` twice and passed on the third
+  attempt, with a different failure each time; `test (py3.13)` passed on every attempt, and the
+  previous Release run, at `5d0e7f68`, passed first time. `main` also had a failed Release at
+  `5170b023`, not examined here. Neither failure was reproduced locally. Line numbers are at
+  `96252937`.
+  The first attempt failed `tests/test_invariants_model.py::test_the_soak_is_wired[http]`
+  (invariant 3) at `:985`: `invariant 3 (within its timeout plus 1.0 s): Stalled:info, info: own
+  time 1.067 s against a budget of 0.000 s; load average 12.0 / 4.2 / 1.5 on 4 CPUs seed=2`. Its
+  assumption is that an `info()` given no timeout returns within `model_oracles.EPSILON`, one
+  second, of wall-clock own time whatever the runner's load (`check_call`,
+  `tests/model_oracles.py:320`), and `_machine`'s docstring records that the bound is deliberately
+  neither skipped nor widened under load, so that a real stall cannot pass as starvation; the
+  starvation that docstring measured failed at loads of 81 to 112 on 10 cores and passed at 50 to
+  55, and this run failed at 12.0 on 4.
+  The second attempt failed
+  `tests/test_lock_reentry.py::test_the_recording_run_sees_a_re_entry_only_where_one_is_made[clean]`
+  at its `returncode == 0` assertion (`:113`), because its nested `pytest -n 4` over
+  `tests/test_runtime_state.py` and `tests/test_worker.py`, started inside the outer `-n 12` run,
+  failed `tests/test_worker.py::test_the_fast_return_reports_an_abandoned_drain_as_failure` with
+  `answered is not delivered — the batch it carried was abandoned`. That test (SPEC-021's flush
+  verdict, the announced loss of invariant 2) assumes span `a` is still queued when `flush()`
+  stamps its marker with `failed_batches` (`src/log_foundry/worker.py:1726`), but the worker
+  runs at `flush_interval=0.01` (`tests/test_worker.py:2328`) and nothing holds its drain back,
+  so a drain that emits and abandons `a` before that stamp leaves a marker that
+  `_nothing_lost_since` answers delivered while `failed_batches == 1` still holds. The code
+  admits that interleaving and the failure matches it, the premise assertion having passed, but
+  it was not reproduced. The outer test fails on any red test in the two child modules, so it
+  inherits every timing assumption they make.
+  Since SPEC-099, `test_the_soak_is_wired[http]` is also one of the nine wiring items that
+  `model-soak.yml` runs every night on `main` (`WIRING` in `scripts/model-soak-report.py`), and
+  no known-shape row explains a wiring item. A night on a loaded runner can therefore go red on
+  this bound, and a red scheduled night stops the PR queue until a pull request files it in
+  `FILED_NIGHTS` (`scripts/pr-queue/PROTOCOL.md`). Filing such a night is the existing clearing
+  path, and this item is what the filing names.
+  **The scheduled night of 2026-11-27 failed on this bound, and not in a wiring item** (run
+  45975518690, attempt 1, at `35b2f55d`; filed as `45975518690-1` in `FILED_NIGHTS` on Andrew's
+  answer of that day, as the orchestrating session relayed it). Its one new finding was
+  `test_soak_the_close_count_under_concurrency[emit-seed32163]`, which failed in `_bounded` with
+  `invariant 3 (within its timeout plus 1.0 s): Stalled:span, span: own time 1.029 s against a
+  budget of 0.000 s; load average 21.7 / 9.5 / 3.6 on 4 CPUs`. The report read 15,000 of 15,000
+  soak items run, 14,700 clean, 299 known and 1 new, with 8 of 8 wiring items passed, and pytest
+  took 768.50 s where the night before, run 45793914793 at `eee6737d`, took 415.05 s with 62
+  known and none new. Re-run alone at `35b2f55d` on an idle ten-core macOS machine, that item
+  passed 6 of 6 times in 0.43 to 0.45 s. So every soak item is exposed to this bound on a loaded
+  runner, 15,000 a night. Of the nine wiring items the paragraph above names, only the three
+  `test_the_soak_is_wired` items make bounded calls; they run `_interleaving` with no soak
+  verdict, and the other six make none. Since SPEC-109 a soak item's small overrun is a known
+  shape, as the last paragraph of this item says; until then no row could excuse the gating
+  bound inside a soak item.
+  ~~**Closed by** two test changes. The soak's bound needs to hold on a loaded 4-CPU runner
+  without letting a real stall through, for instance by subtracting the time the calling thread
+  was not scheduled rather than widening `EPSILON`, which `_machine` rules out. The fast-return
+  test needs to hold span `a` in the queue until the marker is stamped, for instance with a sink
+  or a drain gated on an event the test sets after `flush()` has read `failed_batches`, in place
+  of the 0.01 s window.~~
+  **Narrowed on 2026-11-27, no spec: the fast-return test is fixed; the timing bound is
+  unchanged, because every remedy measured for it either does not bind or lets a real stall
+  pass.**
+  *The fast-return test.* Its sink now holds span `a` inside `emit` until the marker is on the
+  queue, which is after the stamp. With the race forced by a 0.3 s pause before `flush()` the old
+  test fails with the message above and the new one passes, and it still fails when the fast
+  return drops `and marker.delivered`; both diff reviews of the rejected change below re-ran that.
+  *The timing bound.* Three ways of excusing starvation from the kernel's per-thread count of
+  time spent runnable and waiting for a CPU (`schedstat`) were measured by the session that
+  wrote this, with `src` and the tests at `35b2f55d`, in a Linux container (kernel 6.12.54,
+  Python 3.12.16) held to two CPUs with twelve workers and 48 busy-loops, 908 soak items a run,
+  each beside `main`'s tests on the same seeds. None landed.
+  (1) *The calling thread's own wait*, the remedy named above, was read around the calls of
+  `main`'s tests and not built, because it does not bind: a reproduced failure of 1.263 s spent
+  0.8 ms of it waiting for a CPU on its own thread, since under the interpreter lock a caller
+  waits blocked behind a thread that is runnable and not running.
+  (2) *The longest any one thread of the process waited*, which is the kept patch below with its
+  excuse reduced to that wait and no ceiling, binds, failing 1 item over nine runs where `main`
+  failed 26 over seven, and excuses a real stall: its diff review passed a call that only sleeps
+  1.2 to 1.8 s while two sibling threads shared one CPU.
+  (3) *The lesser of (2) and the caller's own wait plus one switch interval for each time it was
+  given a CPU, capped at one `EPSILON`*, failed 69 items over 17 runs where `main` failed 110
+  over 14, about half, and its diff review found the count itself cannot be trusted: on that
+  kernel a thread that only sleeps sometimes has its whole sleep counted as waiting for a CPU,
+  between 7 and 33 of 360 sleeps of 1.3 s in five runs of the review's standalone probe, by two
+  reviews and this session
+  (`docs/audits/2026-11-14-probes/verification/timing_bound_schedstat_sleep.py`). By the
+  review's measurements a plain stall was then excused the full second, 14 of 5,400 planted
+  1.5 s sleeps passing, and two of the change's own tests failed 3 to 8 times in 300 under load;
+  and stalls that wake often or burn CPU passed up to the ceiling wherever the workers starve
+  each other, a planted 1.5 s busy spin 300 times of 300 at twelve workers on four CPUs. The
+  change is kept beside the probe as `timing_bound_own_time_rejected.patch`.
+  *Fewer workers for the soak* was measured once by the same session and says nothing either
+  way: on four CPUs under
+  96 busy-loops `main`'s tests failed 1 item in four runs at twelve workers and none in four at
+  six or eight, which took 102 to 119 s against 76 to 90 s.
+  ~~**Closed by** a decision about what this bound means on a loaded runner, which is a spec's to
+  make and Andrew asked for on 2026-11-27: no use of `schedstat`'s wait count measured here
+  separates a caller starved of a CPU from one that is stalled, and that count was not truthful
+  on the kernel measured. Until then a night that fails this bound on load is filed under this
+  item.~~
+  **Narrowed on 2026-11-29 by SPEC-109: the soak half is answered, and the gating half stays
+  open.** Andrew decided what the bound means in the soak on 2026-11-27: a small overrun is a
+  known shape under a nightly ceiling, so an isolated one no longer stops the PR queue and many
+  still do, and the 1.0 s bound stays as it is everywhere.
+  *The soak half.* A soak item whose only gating failure is calls given no timeout, each
+  returning at most `OVERRUN_LIMIT`, 0.5 s, past the bound (1.5 s in all, inclusive), with a
+  clean or wholly known close count, ends as the known shape `starved-instant-call`, whose row in
+  `tests/soak_known.py` names this item; the test itself is `explain_overrun` in
+  `tests/soak_verdict.py`. A call with a budget fails at any size, and so does a call given no
+  timeout past 1.5 s. The limit: the one overrun measured on an unburned runner went 0.029 s past
+  the bound (night 45975518690), two dispatches with artificial busy loops beyond any real night
+  went at most 0.439 s and 0.880 s past it, and the shortest stall the library can add to such a
+  call, the 2.0 s closer grace, lands at least 1.0 s past it, so 0.5 s leaves a gap of 0.5 s
+  below that. The ceiling is 2 items a night (`tests/soak_ceilings.py`): twelve unburned
+  15,000-item runs of the real runner, six nights and dispatches on `main` and six measurement
+  dispatches of the library at `72c5001f`, the slow-mode run 46279947238 among them, had at most
+  1 such item a night. Both burned runs would fail the night: in 46278694154 all 14 items were
+  within the limit, over the ceiling, and in 46279952211 15 of 28 were past it.
+  *The gating half.* `test (py3.12)` and `test (py3.13)` run the gating model items, and the
+  three `test_the_soak_is_wired` items run `_interleaving` in the soak's job with no soak
+  verdict. All of them still hold the 1.0 s bound strictly, by Andrew's choice, and can still
+  fail on a loaded runner; a night that fails a wiring item on load is still filed under this
+  item.
+  **A sighting on 2026-12-01, recorded by SPEC-120.** On PR #451, run 46719938352 attempt 1,
+  py3.13,
+  `tests/test_invariants_model.py::test_the_accounting_identity_holds_under_every_interleaving[emit-seed15]`
+  failed with `Stalled:span, own time 1.952 s` at load 10.2 / 4.3 / 1.6 on 4 CPUs. Measured on
+  2026-12-01 against `7974ffa3` (before SPEC-116 and SPEC-117) and `11508cdd`, on py3.13.1, the two
+  trees run together: alone, a maximum own time of 0.005 s against 0.011 s; under `-n 12` at load
+  17 to 23, 0.26 s against 0.34 s; at load up to 49, 0.40 s against 0.35 s. No run went over 1.0 s
+  and none came from a closer grace (seed 15 runs no shutdown during the mix, and the 2.0 s grace
+  predates both commits). So neither SPEC-116 nor SPEC-117 raised it; it was a starved run.
+  **CI runs these at four workers.** The two `test` legs, and the integration job's run
+  of the unit suite, now run at `-n 4`, one worker per CPU, where they ran at twelve, so their
+  gating items usually see a load near the runner's CPU count rather than two to three times it,
+  though a peak can still pass twice it (pyproject.toml's `addopts` comment carries the
+  measurement). That should make a failure rarer, but it neither keeps a real stall visible nor
+  records a decision, so the gating half stays open.
+  **Closed by** a remedy for those items that keeps a real stall visible, or a decision recorded
+  as a Known Constraint that the gating job may flake under load. Either way, the change that
+  closes it files the soak half as an item of its own under `### Open` and moves the
+  `starved-instant-call` row's `item` to that item's lead in the same change, because the soak's
+  own `-n 12` keeps the runner loaded every night, so a starved call stays possible whatever is
+  done about the gating half (SPEC-109 FR-002; `test_splitting_the_timing_item_keeps_the_row_open`
+  in `tests/test_soak_future_edits.py` applies that closure to a copy of the tree).
+  → **recorded by SPEC-121** (2026-12-01), split as SPEC-109 FR-002 designed. The gating half is a
+  Known Constraint in §13, the entry on the gating model items' strict bound: no caller of the
+  library is affected, and a maintainer re-runs a job that fails it. The soak half is filed under
+  *Open* as *The nightly soak's own load can starve a call past invariant 3's bound…*, and the
+  `starved-instant-call` row's item moved to it in the same change, its ceiling kept. `FILED_NIGHTS`
+  keeps `45975518690-1` filed against this lead, as history.
+  `test_splitting_the_timing_item_keeps_the_row_open`, which rehearsed this split on a copy of the
+  tree, was retired with it.
+- ~~**The soak's ceiling check reads any run of 8 to 40 hex digits as the commit a ceiling was
+  measured at, so a run id alone passes as one**~~ (no invariant: the soak's own record; found by
+  SPEC-109's plan on 2026-11-29, and not fixed with it). `ceiling_findings` in
+  `tests/test_soak_known.py` requires each entry of `tests/soak_ceilings.py` to name "the commit
+  it was measured at" by matching `\b[0-9a-f]{8,40}\b` in the entry's comment. A GitHub Actions
+  run id is 11 decimal digits, and every decimal digit is a hex digit, so a comment citing only
+  run ids, such as `run 45975518690`, passes the check with no commit at all. That matters
+  because the commit is what lets a later reader re-measure a ceiling: a ceiling anchored to
+  nothing reads as derived while no one can repeat its measurement, and a measurement-branch sha
+  that is never merged is as unreachable. Both comments in the file today do cite a real commit,
+  so nothing is wrong yet; the check just cannot tell. **Closed by** a commit pattern the check
+  can tell from a run id, for instance one that requires at least one letter `a` to `f`, or a
+  short sha resolved with `git cat-file -e` against the repository, with a row in the check's
+  corpus whose comment cites only a run id and must be refused.
+  → **recorded by SPEC-121** (2026-12-01) in
+  `docs/decisions/working-rules/the-soaks-ceiling-check-reads-any-hex-run-as-a-commit-and-its-reviewer-checks-that-it-is-one.md`.
+  A ceiling change's reviewer checks that the cited hex is a commit; the closer above is the
+  decision's rejected alternative. It serves no invariant.
+- ~~**Seventeen tests assert a falsy `flush()` over a drain nothing holds back, the race the
+  fast-return test had**~~ (invariant 2, the announced loss; no spec; found on 2026-11-27 by the
+  second diff review of the change that fixed that test, and not fixed with it). Each submits to
+  a live worker whose batch completes on arrival and then asserts `not worker.flush(...)`. If the
+  drain emits and abandons the batch before `flush()` stamps its marker, `flush()` answers true,
+  correctly, and the assertion fails with `assert not FlushResult(ok=True, ...)`. With a 1 ms
+  pause before the stamp ten fail:
+  `test_a_total_failure_reaches_failed_batches_and_flush` and
+  `test_a_dead_syslog_destination_now_reports_loss` in `tests/test_sink_losses.py`,
+  `test_a_callable_failing_for_every_event_reraises_its_own_exception` (both parameters) in
+  `tests/test_wrapper_failures.py`,
+  `test_the_worker_and_the_orphan_path_each_make_one_call_per_attempt` in
+  `tests/test_classify.py`, `test_a_retried_unrenderable_event_is_counted_once_or_never[down]`
+  in `tests/test_sinks_http_render.py`, and four reached through `_through_the_worker` in
+  `tests/test_http_rounds.py`. Seven more fail at a 0.15 s pause, once their retry backoff has
+  run: in `tests/test_multi_absorbed.py`, `tests/test_wrapper_failures.py`,
+  `tests/test_http_rounds.py` and `tests/test_sink_losses.py`. Unforced, in a Linux container on
+  two CPUs with twelve workers, the review saw 1 failure in 6,000 runs of four of them under 8
+  busy-loops and 1 in 6,000 under 24, where the old fast-return test failed 21 to 49 times in
+  500. The first was re-planted by the session that recorded this: a 5 ms pause before the
+  `flush()` of `test_a_total_failure_reaches_failed_batches_and_flush` fails it. No other test
+  in `tests/test_worker.py` has the shape, because those hold the batch with a large
+  `batch_size` and `flush_interval`. **Closed by** giving each call site a held batch, as
+  `tests/test_worker.py` does, with a test that derives the sites rather than listing them.
+  → **recorded by SPEC-121** (2026-12-01) in
+  `docs/decisions/working-rules/a-test-failure-seen-only-locally-or-only-when-forced-is-recorded-and-one-seen-on-ci-stays-open-until-fixed.md`.
+  None of the seventeen has failed on CI, so they are recorded with their forced and unforced rates
+  and not fixed; the closer above is what the first one CI shows will get. It serves no invariant.
+- ~~**Nothing ties a `FILED_NIGHTS` value to a §12 lead**~~ (no invariant: it concerns the queue's
+  record, not the library; found on 2026-11-27 by the second diff review of #425, the pull
+  request that filed that day's night). `tests/test_soak_known.py` holds a filing's one-line form
+  and the count of filings, and `scripts/pr-queue/queue.sh` reads only a filing's key, so a lead
+  reworded or misspelt leaves the filing naming nothing with every gate green and the night still
+  read as filed; the review ran both. **Closed by** a test that requires each value to be the
+  lead of a §12 bullet, open or struck under *Resolved*, because an item's closing change must
+  leave its filing in place: removing the line puts the night back to blocking while it is inside
+  the queue's window of 30 scheduled runs.
+  → **recorded by SPEC-121** (2026-12-01) in
+  `docs/decisions/working-rules/a-filed-night-is-history-and-no-test-ties-its-value-to-a-section-12-lead.md`.
+  A filing's value is history, and a filing stays when its item closes; the closer above is the
+  decision's rejected alternative. It serves no invariant.
+- ~~**No run here has shown what GitHub reports for a night its job timeout kills**~~ (no invariant:
+  it concerns the PR queue; found by SPEC-099's follow-up review on 2026-11-26). `soak_verdict` in
+  `scripts/pr-queue/queue.sh` blocks the queue on a scheduled night whose conclusion is `failure`
+  or `timed_out` and passes over a `cancelled` one. `model-soak.yml` keys a night's concurrency
+  group on its own `run_id`, so nothing but the job's `timeout-minutes: 30` or a person cancels a
+  night, and no run in this repository has yet ended on that timeout. If GitHub reports such a
+  night `cancelled`, a night that met a hung item and ran slow enough to be killed is skipped by
+  the queue unseen. It takes a night more than a third slower than the slowest measured *and* a
+  hung item (FR-003's dispatch bound in SPEC-099). **Closed by** measuring the conclusion once,
+  with a throwaway workflow whose job sleeps past a one-minute `timeout-minutes`, and, if it reads
+  `cancelled`, a queue change, decided for the queue, that treats a cancelled scheduled night of
+  `model-soak.yml` as failed, with a plant in `scripts/pr-queue-soak-test.sh`.
+  → **recorded by SPEC-121** (2026-12-01) in
+  `docs/decisions/working-rules/what-github-reports-for-a-night-its-job-timeout-kills-stays-unmeasured-until-a-night-ends-that-way.md`.
+  The conclusion is read from the first night that ends on the job's timeout; the closer above is
+  the decision's rejected alternative. It serves no invariant.
+- ~~**The integration harness probes RabbitMQ with a bare TCP connect, which a broker that has not
+  begun serving answers**~~ (no invariant: it concerns the integration harness; seen once, by
+  SPEC-107's implementer on 2026-11-27). `tests/integration/conftest.py`
+  gives only Kafka and Logstash a probe that asks a real question (`_PROBES`, `:228` at
+  `71fb3b9c`); every other service, RabbitMQ among them, gets `_tcp_ready` (`:123`, chosen at
+  `:311`), and `_PROBES`' docstring says "Everything else answers a connect honestly enough"
+  (`:234`). In that one run, started right after `docker compose up`, every RabbitMQ test failed
+  with `ConnectionResetError`; they passed unchanged once
+  `rabbitmq-diagnostics check_port_connectivity` succeeded.
+  `docs/process/operational-traps.md` states the rule ("A service that has bound its port has not
+  necessarily begun serving") and records it for Logstash; it does not name RabbitMQ. **Closed by**
+  a RabbitMQ probe that opens an AMQP connection, the question the client asks, in place of the
+  connect, and a correction to that docstring sentence.
+  → **recorded by SPEC-121** (2026-12-01) in `docs/process/operational-traps.md`, beside Logstash in
+  the trap *A service that has bound its port has not necessarily begun serving*, with the symptom
+  and the readiness command. `_PROBES`' docstring in `tests/integration/conftest.py` was corrected
+  to name RabbitMQ and point at the trap; the probe itself is unchanged. No invariant exception is
+  owed.
+- ~~**`tests/test_sanitize.py::test_the_finite_path_is_not_measurably_more_expensive` failed
+  once under load and was not investigated**~~ (no invariant is claimed, since the failure was
+  not examined; seen in the third diff review of the 1.3.0 release preparation on 2026-11-29,
+  on a branch that changed only documents): in a full parallel run made while that review's
+  probes were running, the float path took 0.0805 s against the integer path's 0.0028 s, and
+  the test passed alone with `-n 0`. `docs/spec-delivery/SPEC-104-nats-abandoned-publish-latch-ages.md`
+  records one earlier failure of the same test in a full run. **Closed by** reproducing it
+  under a recorded load, and then by a change to the test or the library as that shows.
+  → **recorded by SPEC-121** (2026-12-01) in
+  `docs/decisions/working-rules/a-test-failure-seen-only-locally-or-only-when-forced-is-recorded-and-one-seen-on-ci-stays-open-until-fixed.md`.
+  Both sightings were local, so it is recorded with its load and not fixed. It serves no invariant.
+- ~~**A sink configured and logged to from an `atexit` handler that runs after the library's
+  exit drain is never closed**~~ (invariant 5: a sink that received an event and has no
+  close; one row of the third diff review's corpus for the 1.3.0 release preparation,
+  2026-11-29, re-run for the preparation on `src/` at `a03c1fa9` and on a `git archive` of
+  `v1.2.0` with the same result; recorded and not fixed). An `atexit` handler registered
+  before the library registers its own runs after it. With such a handler calling
+  `configure(sink=b)` and then logging once, after `configure(a)` and a traced call: `a`
+  receives its three events and is closed once by the exit drain, and `b` then receives one
+  event and is closed zero times. With the handler logging to `a` instead, `a` receives
+  that fourth event after its one close and is not closed again. The README's paragraph
+  under *`configure(...)`* names the first of these as an exception, since no other section
+  described it. **Closed by** a decision on whether anything is owed to a sink written
+  after the library's exit drain, and then the code or that paragraph saying so.
+  → **recorded by SPEC-121** (2026-12-01) in §13, as the entry on a sink configured and written from
+  an `atexit` handler that runs after the library's exit drain, with its remedy: close such a sink
+  yourself, as the README's paragraph already says, which stays by ruling Q15. Invariant 5 records
+  the exception.
+- ~~**`tests/test_numeric_door_roster.py` puts a source line number in its parametrised test
+  ids**~~ (no invariant: test naming, with no behaviour behind it; no spec; found while SPEC-106
+  was built). `test_removing_a_helper_call_is_reported` is parametrised with
+  `ids=lambda call: f"{call.site or call.file}@{call.lineno}"`, so an edit above a
+  `floor_count` or `exact_int` call renames the collected test, and a comparison of test names
+  collected from the runner on two refs reports it as one test removed and another added. Between
+  `a03c1fa9` and `0af1a70a`, SPEC-106's base and its last code commit, four ids changed with no test touched,
+  because import lines moved in `sinks/clickhouse.py`, `sinks/eventhubs.py` and `sinks/http.py`:
+  `ClickHouseSink.max_retries@146` became `@140`, `AzureEventHubsSink.max_retries@91` became
+  `@85`, and `HTTPSink.max_retries@2319` and `HTTPSink.max_batch_count@2324` became `@2320` and
+  `@2325`. That is the noise the runner-level name diff exists to see through, and each such
+  rename has to be checked by hand to tell it from a deleted test. **Closed by** ids that name
+  the file, the function and the argument without a line number; at `0af1a70a` no two
+  calls share those three, so the line number disambiguates nothing.
+  → **recorded by SPEC-121** (2026-12-01) in
+  `docs/decisions/working-rules/a-roster-tests-id-may-carry-a-source-line-number-and-a-name-diff-reads-its-renames-by-hand.md`.
+  A rename between two refs is read by hand; the closer above is the decision's rejected
+  alternative. It serves no invariant.
 - ~~**A destination that refuses at once during the stop loses the whole exit backlog in
   milliseconds, even when it would be back long before the deadline**~~ (found while measuring the
   item above, 2026-11-17; invariants 2 and 3). The exit drain's waits between rounds are zero for
@@ -6404,7 +6677,8 @@ and a third copy is a fork with no merge.
   `SQLiteSink` and `PostgresSink` do not **commit** — for those two the child's inserts are left
   uncommitted on a connection the parent also holds, which is nonetheless the safer outcome,
   since committing there writes into a transaction the parent may be mid-way through. A child's
-  `SQLiteSink` no longer inserts anything to leave uncommitted: it refuses every `emit` (§12). A
+  `SQLiteSink` no longer inserts anything to leave uncommitted: it refuses every `emit` (below,
+  *On macOS a forked child dies of `SIGSEGV`…*). A
   flush-without-release hook **shipped in SPEC-036 FR-002**, which was handed this roster of five
   rather than the two its own FR named. Of the five, three implement it — `KafkaSink`,
   `GooglePubSubSink` and `NATSSink` — while `SQLiteSink` and `PostgresSink` do not, because both
@@ -6429,7 +6703,13 @@ and a third copy is a fork with no merge.
   1. **A sink that cannot be weakly referenced keeps a strong entry.** The record grows by one
      entry per such sink handed over or captured, as every entry grew before SPEC-081. A
      `weakref.proxy` is one, whether configured or captured, but it pins only the proxy. No
-     shipped sink is one.
+     shipped sink is one. SPEC-101's two records do the same (SPEC-121): `_CloseRegistry._written`
+     keeps each such sink the library armed, and `_after` each such caller's wrapper with its
+     members, strongly until a fork clears them, so a process that keeps configuring fresh written
+     sinks of such a type grows both without bound, and a displaced caller's wrapper of that type
+     over a live member stays pinned in `_after`. No event is lost; the cost is memory. *Remedy:*
+     give a sink class used with the library a `__weakref__` slot if it declares `__slots__`.
+     Measurements: §12 *Resolved*, *`_CloseRegistry._written` and `_after` hold a sink strongly…*.
   2. **What the capture does not reach stays unrecorded once its holder is gone.** A holder the
      application keeps is a seed, so this applies only after the holder is collected: the rest of
      a capture that tripped `_MARKING_CEILING` or raised, which its line names; a sink more than
@@ -6495,7 +6775,8 @@ and a third copy is a fork with no merge.
   AC-1). Beyond the buffer discard the library neither clones nor re-opens the inherited sink,
   so one socket or one file is now written by two processes — see §9 for the caller's remedy.
   A SQLite handle is the exception: a child's `SQLiteSink` refuses every `emit` rather than
-  write through it (§12). Two consequences are worth naming because they are not obvious from that
+  write through it (below, *On macOS a forked child dies of `SIGSEGV`…*). Two consequences are
+  worth naming because they are not obvious from that
   sentence. `RotatingFileSink` lets **both** processes rotate: a child can rename the file the
   parent is writing to, and each keeps its own `_size`, which is why the fork hook (it
   discarded a buffer until SPEC-082, and drops a pending tail now) leaves
@@ -6615,7 +6896,8 @@ and a third copy is a fork with no merge.
   to every live sink's inherited connection the moment the child exists, so it is never
   unreachable and never finalized; a `__del__` cannot do it, since the collector runs every
   finalizer in an unreachable set before it looks for resurrection. The same fix makes the child
-  refuse every `emit`, because the connection's *use* faulted in `os_log` as well (§12). A
+  refuse every `emit`, because the connection's *use* faulted in `os_log` as well (the last
+  paragraph of this entry). A
   connection the application itself leaked before the fork is still the caller's, as above.
 
   What the library **does** supply is the moment. `_reinit_after_fork` is the first *substantial*
@@ -6639,6 +6921,17 @@ and a third copy is a fork with no merge.
   the session exit code. The rates behind all of this are in the commit that closed it, measured
   against its parent, rather than restated here where nobody can re-run them.
   (No spec — a defect fix.)
+
+  **A child's `SQLiteSink` refuses rather than reopens** (SPEC-121, from §12). It refuses every
+  `emit` with `SinkDeliveryError` before taking any lock, and its `close()` returns having touched
+  nothing; the worker retries that refusal as it does any failure of an emit-only sink before
+  abandoning the batch, so a busy child's `flush()` is slow. Reopening the database in the child
+  was built and measured: on macOS a fresh connection in a child faulted in `os_log` too, once the
+  parent had used SQLite, because the hazard is the platform's `libsqlite3` logging after a fork
+  rather than the connection. *Remedy:* on Linux, a child that wants a database of its own builds
+  a sink of its own with `configure(sink_factory=...)`; on macOS, a child uses no SQLite, since no
+  sink can remove that hazard. Measurements: §12 *Resolved*, *A forked child's `SQLiteSink`
+  refuses rather than reopens*.
 
 - **A transform output nested deeper than the C stack allows can crash the process.** Measured
   by the SPEC-058 implementation planner on macOS at `7042810`: `json.dumps` on a 20,000-deep
@@ -6690,7 +6983,8 @@ and a third copy is a fork with no merge.
   > signal debt, the inherited record (`_fork_offers`, `_fork_inherited`) and `_stale_signals` are
   > deleted, so the sentences above naming them describe the mechanism before SPEC-098. The three
   > limits were measured against that mechanism and have not been re-measured. A different parent thread
-  > inside a first setter at the fork is a §12 item.
+  > inside a sink's first setter when the process forks is recorded below (*A child forked while
+  > another parent thread is inside a sink's first stop-signal setter…*).
 
   The decision lives in `docs/decisions/sink-lifecycle/` (*A child forked inside a stop-signal
   setter keeps its mark and the event it was offered, and its shutdown sets that event*).
@@ -6803,6 +7097,171 @@ and a third copy is a fork with no merge.
   Since SPEC-098 the signal is the sink's own and stays set after the `shutdown()` until a
   `configure()` installs the sink again, so a round delivered in that window waits one slice as
   well (*added 2026-11-22*, on the rebase onto SPEC-098). (SPEC-094)
+- **A child forked during a sink change can send its spans and its orphan logs to different sinks.**
+  `_clear_after_fork` clears the swap token and re-arms the worker's sink, and nothing reconciles
+  the worker's sink with the configuration. So a child forked while another thread's `configure()`
+  is inside the swap's first drain, up to 5 s, sends its spans to the sink it inherited and its
+  orphan logs to the newly configured one, for as long as it lives. Nothing is lost: the events
+  reach a sink the configuration no longer names. *Remedy:* do not fork while another thread's
+  `configure()` is changing the sink; a child forked once `configure()` has returned sees one sink.
+  The model cell that shows it is held at its exact verdict as the departure `fork-mid-swap`
+  (`tests/model_pins.py`, SPEC-121). Measurements: §12 *Resolved*, *A child forked while a sink
+  change is in flight…*.
+- **The gating model items hold invariant 3's 1.0 s bound strictly, so a loaded CI runner can fail
+  them.** The gating items of `tests/test_invariants_model.py` and the cells of
+  `tests/test_model_cells.py` hold every call given no timeout to its budget plus `EPSILON`, 1.0 s,
+  of its own time, whatever the runner's load, so a call starved of a CPU on a busy runner can read
+  as a stall and fail the `test (py3.12)` or `test (py3.13)` leg. By Andrew's choice (SPEC-109) the
+  bound is neither skipped nor widened under load, so that a real stall stays visible. No caller
+  of the library is affected: the bound is the test's, not a promise a caller's call breaks. A
+  maintainer re-runs a job that fails it, and a failure that repeats on a re-run is a finding. The
+  nightly soak's own exposure is still open in §12. Measurements: §12 *Resolved*, *Two timing tests
+  fail…*.
+- **An exception raised into library code from a signal handler, a finalizer or an audit hook can
+  leave a library lock held or a close never made.** Such an exception lands between two
+  bytecodes of whatever the interrupted thread was running, and when that is a library section,
+  no order of Python statements inside it makes it safe: CPython can raise on a `with` line before
+  `__exit__` is called, and some instructions inside a `with` body are covered by no
+  exception-table range. Six cases are recorded, each found by SPEC-097's interrupt corpus or
+  build, or by a later review:
+
+  1. **A lock left owned.** An exception raised as a `with` statement's exit runs (CPython
+     gh-74174), or on an instruction no exception-table range covers, such as an inlined
+     comprehension's filter jump on 3.13, leaves a library lock owned: every other thread that
+     takes it waits for good, and every lifecycle call on that thread reads itself in a section.
+     The same class, at the statement level: an interrupt on `_change_sink`'s release of
+     `config._sink_lock` leaves it held, so every later `configure(sink=...)` waits out its swap
+     budget and runs unserialized; one on the clear of `_sink_holder` leaves every later change on
+     that thread read as re-entrant, so the sink it displaces is left open for the exit rather
+     than closed by `shutdown()`.
+  2. **A factory's claim read.** A handler that interrupts `_FactorySink`'s claim read inside
+     `yielding()` and calls `shutdown()` waits for good on `_build_lock`, which its own thread
+     holds.
+  3. **The console echo's count.** A handler or finalizer that interrupts a thread inside
+     `ConsoleWriter._lock`'s one increment and makes a level call whose echo also fails waits for
+     good on that lock.
+  4. **An `Event`'s own lock.** A handler landing in the few bytecodes of an `Event`'s `wait()`,
+     `set()` or `clear()` that makes a lifecycle call setting that same `Event`, such as a
+     `shutdown()` from inside a sink's backoff wait, waits for good on the `Event`'s internal lock.
+  5. **A displaced sink's close.** An interrupt between `_swap_sink`'s `took` of a displaced sink
+     and the `release` that starts its closer takes the sink off the owed record with no closer,
+     so the exit never closes it, though it was given events.
+  6. **A taken entry in flight.** A `KeyboardInterrupt` in `release()`'s preamble, which runs calls
+     and can wait on a contended lock before the `try` that discharges the entry, leaves that entry
+     in flight for good: the member is neither owed nor closed, and a later exit waits out its
+     grace on it. `_close_owed`'s hand-off has the same shape.
+
+  Where the exception ends the process, as an unhandled Ctrl-C does, nothing is lost that the exit
+  would not lose. *Remedy:* a program that catches such an exception and carries on installs a
+  handler that records the signal and returns, and acts on it outside the library's calls; the
+  library's own held calls cover a `shutdown()` made from a handler, but not these windows.
+  `tests/test_change_interrupts.py` excuses cases 1 and 5 by reasons it derives from the code, and
+  `tests/test_lock_oracle.py` records cases 2 to 4 as the reasons its locks are outside the
+  ownership oracle. Measurements: §12 *Resolved*, under each case's item.
+- **A span whose close is interrupted by a `BaseException` stays current in the caller's context.** `_end` pops the span and its baggage scope after a guard that catches `Exception`
+  only, so a `BaseException` raised in `_close_span`, a `KeyboardInterrupt` for one, skips both.
+  A caller that catches it and carries on in the same context finds the span still current: a
+  later traced call records it as its parent, and a later level call takes the orphan path on the
+  span's own trace and span ids, since SPEC-088 marks the span closed and abandoned and counts its
+  buffer as lost. A new asyncio task does not escape it, since `create_task` copies the current
+  context, span included. *Remedy:* before a traced call whose interruption the caller means to
+  catch, capture `contextvars.copy_context()`; after catching the exception, run later work in a
+  copy of that context, with `ctx.run(...)` or `asyncio.create_task(..., context=ctx)`. Measured
+  at `1c391e0e` on Python 3.13.1: a traced call there starts a fresh trace and keeps the baggage set
+  before the call. A new thread or `contextvars.Context().run` escapes the span too, but drops that
+  baggage. Where the exception ends the process, nothing depends on it. Measurements: §12
+  *Resolved*, *A `BaseException` raised while a span closes…*.
+- **A forked child's `NATSSink` refuses every call; a child that needs NATS builds its own sink with `sink_factory=`.** The sink runs its loop on a thread the child does not inherit and acquired no
+  connection of its own, so in a child `emit` and `flush` raise `SinkDeliveryError`, counted and
+  announced, and `close()` returns without touching the inherited client, loop or thread.
+  `reacquire_after_fork` is not implemented: a hook that connects during the fork handler blocks
+  for up to the driver's whole reconnect budget on the child's first instruction. *Remedy:* a
+  child that needs NATS builds its own sink with `configure(sink_factory=...)`, which builds it on
+  the child's first call. Measurements: §12 *Resolved*, *A forked child's `NATSSink` refuses rather
+  than reconnects*.
+- **A child forked while another parent thread is inside a sink's first stop-signal setter can run that setter in its fork repair.** The fork seed marks handed only the offers on the forking thread's own record. A sink
+  another parent thread was offering for the first time at the fork is unhanded in the child, so
+  the resume's `offer_once` runs its setter inside the fork repair, which is sink code there; a
+  setter whose lock that parent thread held hangs the child, with no bound. A second window opens
+  the same way: a fork between a `configure()`'s `reinstall_signals`, which clears and unhands the
+  sink it installs again, and the offer that `configure()` then makes. *Remedy:* do not fork while
+  another thread may be making a newly installed sink's first delivery, or its first delivery
+  after a `configure()` that installs it again. Measurements: §12 *Resolved*, *A child forked while
+  a different parent thread is inside a sink's first setter call…*.
+- **A fork from inside a sink's `close()` during a `shutdown()` that found no worker leaves the child unable to stop.** `_clear_after_fork` zeroes the count of `shutdown()` calls running on the premise that
+  none survived the fork, and the forking thread's own `shutdown()` then decrements it in the
+  child, so the child's count stands at −1. A later `shutdown()` there returns with the state
+  `RUNNING`, the worker and its drain thread alive, nothing closed and the child's span still
+  undelivered. *Remedy:* do not fork from inside a sink's `close()`. Measurements: §12 *Resolved*,
+  *A fork from inside a sink's `close()` during a no-worker `shutdown()`…*.
+- **A child forked while another parent thread is writing to `sys.stderr` hangs on its first diagnostic.** The library announces a loss by writing to `sys.stderr`, and a buffered stream's lock
+  that another thread of the parent held at the fork stays held in the child, so the child's first
+  diagnostic hangs, with no bound. The lock is the interpreter's stream's, not the library's: a
+  child that writes one line itself hangs the same way. It is the generic hazard of forking while
+  another thread holds a lock (the stop-signal setter entry above), reached through the library's
+  own diagnostic. *Remedy:* fork from a parent no other thread of which writes to `sys.stderr`, or
+  use the `spawn` start method. Measurements: §12 *Resolved*, *A child forked while another thread
+  of the parent is writing to `sys.stderr`…*.
+- **A `flush()` made while its thread holds the event ledger's registration lock waits on a drain that waits on that lock, when the sink logs through the library.** A thread's first credit registers its ledger cell under the registration lock, and
+  the drain thread's first credit comes from inside `sink.emit` when the sink logs through the
+  library. A `flush()` made while the calling thread holds that lock, as a garbage-collector
+  callback or a `__del__` run by the section's own allocations does, waits on the drain to answer
+  its marker while the drain waits on the lock: `flush(2)` returns timed out at its bound, and
+  `flush(None)` never returns, which leaves the drain wedged and every later `shutdown()` expired.
+  *Remedy:* never call `flush()` from `__del__` or a garbage-collector callback; where one must,
+  give it a timeout, so the lock is released when it returns. Measurements: §12 *Resolved*, *A
+  `flush()` made inside the event ledger's registration lock…*.
+- **The exit drain predicts an attempt from the longest it has seen, so a longer one can outrun the `shutdown()` deadline and leave the sink open.** The exit drain sizes each batch from the rate it last measured and starts a retry, or
+  a later exit batch, only when the longest attempt it has seen, plus `_JOIN_MARGIN`, ends inside
+  the deadline. SPEC-105 holds a later exit batch to what that rate fits in the time left, so a
+  batch the exit has grown no longer outruns it, but an attempt the prediction never saw still
+  can: a sink that slows during the exit, a retry after a call that failed at once, a first exit
+  batch longer than the budget, and a sink slow from its very first exit call. The join then
+  expires, `shutdown()` returns at its timeout with `stopped_reason` `"ShutdownTimeout"`, and the
+  sink is left open, as invariant 5's expired-`shutdown()` exception says; every event is still
+  counted and announced. *Remedy:* nothing a caller does guarantees the close inside the deadline;
+  a caller who needs it there gives `shutdown()` room for the sink's slowest attempt. A further
+  shape, a destination's first good round after instant refusals near the deadline, is still open
+  in §12. Measurements: §12 *Resolved*, *The exit drain sizes a batch…*.
+- **A sink a `sink_factory` returns while the library is still closing it has that close's stop signal cleared, so the close waits out its backoff.** Since SPEC-112 `configure(sink=…)` refuses a sink whose close is finished or under
+  way, directly or beneath a caller's wrapper, so the route that once cleared a closing sink's
+  signal is closed. A `sink_factory` that returns such a sink is accepted, and
+  `reinstall_built_signals` clears that sink's event at the build, so the close still running on
+  a closer thread after an expired `shutdown()` waits out its whole backoff (3.0 s, measured).
+  Nothing is lost. *Remedy:* have a `sink_factory` build a new sink rather than return one the
+  library is closing. Its one remaining route is the §12 item on a `sink_factory` that returns a
+  sink the library is closing; if that item's closer refuses such a hand-back, this entry is struck
+  as unreachable. Measurements: §12 *Resolved*, *A reinstall's clear can cut the interruption…*.
+- **A `shutdown()` made on a library thread during a sink change can run with no time to drain or close.** A `shutdown()` made on a `log-foundry-` thread during a `configure()`, from a sink's
+  or a factory's code, defers to the change running first, which need not be the change that
+  thread's work belongs to, and its timeout is cut at the end of that change's swap budget. When
+  that change was blocked until past its budget, the stop runs with timeout 0: it returns at once
+  and does what a `shutdown(timeout=0)` does, its drain and closes given no wait. *Remedy:* call
+  `shutdown()` from the application's own thread, not from a sink's or a factory's code during a
+  `configure()`. Measurements: §12 *Resolved*, *A stop on a library thread deferred to a blocked
+  first taker…*.
+- **A sink configured and written from an `atexit` handler that runs after the library's exit drain is not closed at exit.** An `atexit` handler registered before the library's own runs after it, so a sink it
+  configures and logs to after the library's exit drain receives its events and is not closed at
+  exit: the drain that closes sinks has already run. A `shutdown()` the handler makes closes it.
+  *Remedy:* close a sink you configure in such a handler yourself, or call `shutdown()` there, as the README's paragraph under *`configure(...)`* says (Andrew's
+  ruling Q15 of 2026-11-30 keeps it). Measurements: §12 *Resolved*, *A sink configured and logged
+  to from an `atexit` handler…*.
+- **A `NATSSink` cannot see a driver reader that died while the client reads CONNECTED.** The driver still cancels PONG futures of its own (`drain()`, `Subscription._drain`,
+  and after a reconnect), and a reader task that ends while `is_connected` stays true makes
+  `flush()` return without a round trip, so a `flush()` over a destination that has stopped
+  answering can read truthy and a batch reads delivered: what the destination never received is
+  neither counted nor announced. The sink's answer rule cannot see that from the public API, and
+  nothing it may call can. A `client.close()` cancelled at the close deadline leaves the same shape
+  from the other side: the driver's transport may still be open, so the socket can outlive
+  `close()` until the process exits. *Remedy:* nothing a caller does avoids it until nats-py
+  exposes its reader's liveness, or a last-heard-from time, as public API. Measurements: §12
+  *Resolved*, *A driver reader that dies while the status stays CONNECTED…*.
+- **A `NATSSink` whose driver has spent its reconnect budget refuses every call until the process restarts.** Once `max_reconnect_attempts` is spent the driver closes the client, and the sink
+  refuses every call, counted and announced, never silent. A sink that rebuilt its client after the
+  budget would be a reconnect loop of its own during an outage, which no spec has taken.
+  *Remedy:* size `max_reconnect_attempts` to the longest outage the process must ride out.
+  Measurements: §12 *Resolved*, *A `NATSSink` whose driver has spent its reconnect budget is
+  closed for good*.
 
 ---
 

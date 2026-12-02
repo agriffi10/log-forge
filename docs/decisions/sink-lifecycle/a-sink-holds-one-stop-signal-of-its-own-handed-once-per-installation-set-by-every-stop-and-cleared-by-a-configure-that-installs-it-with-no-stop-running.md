@@ -92,9 +92,12 @@ Evidence).
 mark made before the setter returns; a clear while a stop is running; a factory build's clear
 that marks an entry unhanded.
 
-**What is left** (`architecture.md` §12): a reinstall's clear can cut the interruption of a close
-still running from an expired stop, reasoned and not measured; a child forked while a different
-parent thread is inside a sink's first setter can run that setter in its repair; a factory's sink
+**What is left**: a sink a `sink_factory` returns while the library is still closing it has that
+close's signal cleared at the build, so the close waits out its backoff, a recorded limit
+(`architecture.md` §13, *A sink a `sink_factory` returns while the library is still closing it has that close's stop signal cleared, so the close waits out its backoff*; SPEC-121 measured that the `configure(sink=…)` route first named
+here is refused since SPEC-112); a child forked while another
+parent thread is inside a sink's first stop-signal setter can run that setter in its repair, now a
+recorded limit (`architecture.md` §13, *A child forked while another parent thread is inside a sink's first stop-signal setter can run that setter in its fork repair*); a factory's sink
 built under a `MultiSink` configured after a stop, or after a `configure()` that names the factory
 already configured, leaves its event set (SPEC-117, `architecture.md` §12). ~~A late delivery,
 with no `configure()`, to a `GooglePubSubSink` a `shutdown()` left open is unmeasured.~~ *Measured
@@ -106,6 +109,10 @@ at `cfa42af1`, SPEC-093/094 rebased onto this, 2026-11-22:* such a delivery to a
 ## History
 
 ### 2026-12-01
+
+- **Re-pointed** by SPEC-121: what is left names the §13 entries that record it, a child forked
+  while another parent thread is inside a first setter and a sink a `sink_factory` returns while
+  the library is still closing it, rather than §12.
 
 - **Refined** by SPEC-117 FR-003: a sink a `sink_factory` builds is installed by the `configure()`
   that installed the factory, so the factory's first build clears what a stop left set when no

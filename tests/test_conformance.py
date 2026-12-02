@@ -15,15 +15,19 @@ import pytest
 
 from conformance_backend import run_row
 from conformance_classes import Row, rows
-from conformance_pins import pin_of, settle
+from conformance_pins import PINS, Pin, pin_of, settle
 from model_pins import PinnedVerdict
 
 
-def _params() -> list[object]:
+def _params(pins: tuple[Pin, ...] = PINS) -> list[object]:
     """One parameter per row, a pinned one carrying the strict mark.
 
+    The register is an argument, the live one by default, so a check can plant a pin: `pin_of`'s
+    own default is bound when the module is imported, and a monkeypatch of `PINS` never reaches
+    it (SPEC-121).
+
     Args:
-      None.
+      pins: The pins to mark by.
 
     Returns:
       The parameters, in row order.
@@ -33,7 +37,7 @@ def _params() -> list[object]:
     """
     params: list[object] = []
     for row in rows():
-        pin = pin_of(row.id)
+        pin = pin_of(row.id, pins)
         marks = (
             [
                 pytest.mark.xfail(

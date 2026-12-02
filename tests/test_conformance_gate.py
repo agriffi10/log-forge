@@ -1122,16 +1122,17 @@ def test_the_register_holds_the_totals_of_fr_004() -> None:
     the ``sqlite-failed-before-raise`` departure, so 2 pins over 4 rows and two items, 37
     departure rows, and 234 that must pass. SPEC-114 FR-002 retires ``jetstream-ack-lost``, whose
     two ``NATSSink`` JetStream ``reply-lost`` rows now pass: 1 pin over 2 rows, one item, 37
-    departure rows, and 236 that must pass.
+    departure rows, and 236 that must pass. SPEC-121 moves ``reply-counted-lost``'s two rows to a
+    departure at the same verdict, its ruling recorded as settled: 0 pins, 15 departures over 39
+    rows, and 236 that must pass.
     """
-    assert len(cp.PINS) == 1
-    assert len(cp.DEPARTURES) == 14
+    assert len(cp.PINS) == 0
+    assert len(cp.DEPARTURES) == 15
     pinned = [row for pin in cp.PINS for row in pin.rows]
     departing = [row for d in cp.DEPARTURES for row in d.rows]
-    assert len(pinned) == 2
-    assert len(departing) == 37
+    assert len(pinned) == 0
+    assert len(departing) == 39
     assert len(cc.rows()) - len(pinned) - len(departing) == 236
-    assert len({pin.item for pin in cp.PINS}) == 1
 
 
 def test_each_sns_fifo_row_reads_as_its_sqs_fifo_row() -> None:
@@ -1323,6 +1324,22 @@ _PHRASE = "a phrase that wraps here"
             [],
             id="a-wrapped-lead-and-a-differently-wrapped-phrase-are-found",
         ),
+        pytest.param(
+            [cp.Pin(name="p", rows=("A-clean",), verdict=(), item=_OPEN)],
+            [],
+            ["p holds its rows at an empty verdict, which a passing row has"],
+            id="a-pin-at-an-empty-verdict",
+        ),
+        pytest.param(
+            [],
+            [
+                cp.Departure(
+                    name="d", rows=("A-clean",), verdict=(), record=(_FIXTURE_RECORD, _PHRASE)
+                )
+            ],
+            ["d holds its rows at an empty verdict, which a passing row has"],
+            id="a-departure-at-an-empty-verdict",
+        ),
     ],
 )
 def test_register_faults_names_each_problem_and_only_those(
@@ -1372,23 +1389,52 @@ def test_settle_passes_an_unlisted_row_only_when_it_is_green() -> None:
         cp.settle("A-clean", ("ledger",), [], [])
 
 
-def test_every_pinned_row_and_only_those_carry_the_strict_mark() -> None:
-    """FR-004: each pinned row's parameter carries one strict `xfail` expecting `PinnedVerdict`."""
-    import test_conformance
+def _strictly_marked(params: list[object], pins: tuple[cp.Pin, ...]) -> list[str]:
+    """The rows carrying the strict mark, failing on a mark on an unpinned row or a loose one.
 
-    marked = 0
-    for param in test_conformance._params():
+    Args:
+      params: `test_conformance._params`'s parameters.
+      pins: The pins they were built from.
+
+    Returns:
+      The marked rows' ids, in row order.
+
+    Raises:
+      None.
+    """
+    marked = []
+    for param in params:
         (row,) = param.values  # type: ignore[attr-defined]
         marks = list(param.marks)  # type: ignore[attr-defined]
-        if cp.pin_of(row.id) is None:
+        if cp.pin_of(row.id, pins) is None:
             assert not marks, row.id
             continue
+        assert len(marks) == 1, f"pinned row {row.id} carries {len(marks)} marks"
         (mark,) = marks
         assert mark.name == "xfail", row.id
         assert mark.kwargs["strict"] is True, row.id
         assert mark.kwargs["raises"] is PinnedVerdict, row.id
-        marked += 1
-    assert marked == 2
+        marked.append(row.id)
+    return marked
+
+
+def test_every_pinned_row_and_only_those_carry_the_strict_mark() -> None:
+    """FR-004: each pinned row's parameter carries one strict `xfail` expecting `PinnedVerdict`.
+
+    Run over the live register and over a planted pin (SPEC-121), passed through `_params`'
+    argument rather than a monkeypatch of `PINS`, which `pin_of`'s default never sees; so the
+    check still has a row to hold when the live register has no pin.
+    """
+    import test_conformance
+
+    live = _strictly_marked(test_conformance._params(), cp.PINS)
+    assert live == [row for pin in cp.PINS for row in pin.rows], live
+    assert live == [], "SPEC-121 left the live register with no pin"
+    clean = next(
+        r.id for r in cc.rows() if cp.departure_of(r.id) is None and cp.pin_of(r.id) is None
+    )
+    plant = (cp.Pin(name="planted", rows=(clean,), verdict=("duplicate",), item="A fixture item"),)
+    assert _strictly_marked(test_conformance._params(plant), plant) == [clean]
 
 
 @pytest.mark.parametrize(

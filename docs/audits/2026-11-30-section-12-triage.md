@@ -266,7 +266,7 @@ touch the take and the swap; Spec D and Spec E both touch the exit drain; and Sp
 | G — sink-side delivery fixes | #52, #65, #53, #58, #60, #23, #1 | M; may split | Rulings Q6–Q8 and Q14 |
 | H — `NATSSink` under a stall and on retry | #9, #25, #27, #28, #29 | M–L | Ruling Q9 |
 | I — CI and gate hygiene | #55's part, #70, #75, #81 | S | Ruling Q11 |
-| R — record what §12 will not build | every RECORD and FOLD row | M–L; may split | Moves items to §13 and decision files, adds the invariant exceptions §4 lists, and re-points the test pins and docstrings that name a moved item; not docs only; after SPEC-111 and Spec A |
+| R — record what §12 will not build | every RECORD and FOLD row | M–L; may split | Moves items to §13 and decision files, adds the invariant exceptions §4 lists, and re-points the test pins and docstrings that name a moved item; not docs only; after SPEC-111 and Spec A. Landed as SPEC-121: every RECORD and FOLD row but #76 is under §12 *Resolved*, and three items stay open: #76, under the flake decision since CI has shown three of its tests; the soak half of the timing item, filed when #66 was split; and the item on a `sink_factory` that returns a sink the library is closing, which #32's measurement found |
 
 ## 4. Notes the specs inherit
 

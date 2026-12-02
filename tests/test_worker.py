@@ -2334,7 +2334,7 @@ def test_the_fast_return_reports_an_abandoned_drain_as_failure(capsys) -> None:
     `flush()` stamped it with `failed_batches`. Without that hold the worker's 0.01 s interval
     could emit and abandon `a` before the stamp, and a marker stamped after the loss is answered
     delivered while `failed_batches == 1` still holds: on a loaded runner this test failed that
-    way (`docs/architecture.md` §12, the two timing tests on a loaded 4-CPU runner).
+    way (`docs/architecture.md` §13, the gating model items' strict bound on a loaded runner).
     """
     stamped = threading.Event()
 

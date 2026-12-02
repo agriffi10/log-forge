@@ -35,6 +35,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 
+import conformance_pins
 import conftest
 import log_foundry
 import model_oracles
@@ -92,14 +93,16 @@ from model_oracles import (
     take_of_each_close,
 )
 from model_pins import (
+    DEPARTURES,
     PINS,
     Cell,
+    Departure,
     Pin,
     PinnedVerdict,
     cell_id,
     cells,
+    entry_of,
     judge,
-    pin_of,
     scheduled,
     withheld,
 )
@@ -107,7 +110,7 @@ from model_sinks import ChildRun, Forker, Reentrant, Waiter, factory, install_si
 from test_model_cells import CellHooks, cell_body
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Iterable, Mapping, Sequence
 
     from model_oracles import SinkEvent
 
@@ -1113,19 +1116,61 @@ def test_a_swap_emit_gate_that_runs_out_is_not_exercised() -> None:
     assert outcome.verdict == frozenset({"NotExercised:gate"}), outcome.text
 
 
+_HELD_PLANT = '''"""Plants a held cell for the margin-line test, so it needs no live entry."""
+
+import dataclasses
+
+import model_pins
+
+HELD = model_pins.Cell("reentrant", "emit", "worker", ("info",))
+VERDICT = frozenset({"Stalled:info"})
+model_pins.PINS = ()
+model_pins.DEPARTURES = (
+    model_pins.Departure("planted", (HELD,), VERDICT, ("docs/architecture.md", "planted")),
+)
+
+
+def pytest_collection_modifyitems(session, config, items):
+    """Makes the held cell read its entry's verdict, with the worst margin of the session."""
+    import test_model_cells
+
+    run = test_model_cells.run_cell
+
+    def run_cell(cell):
+        outcome = run(cell)
+        if cell == HELD:
+            return dataclasses.replace(outcome, verdict=VERDICT, margin=0.4)
+        return outcome
+
+    test_model_cells.run_cell = run_cell
+'''
+"""A plugin for the nested session: a planted departure whose cell reads its verdict (SPEC-121).
+
+Loaded with ``-p`` before ``tests/test_model_cells.py`` is imported, so its marks are built from
+the planted register, and the margin it reports is larger than any real cell's.
+"""
+
+
 @pytest.mark.parametrize("workers", [["-n", "0"], []], ids=["serial", "distributed"])
-def test_the_session_prints_the_worst_margin_line(workers: list[str]) -> None:
+def test_the_session_prints_the_worst_margin_line(
+    workers: list[str], tmp_path: pathlib.Path
+) -> None:
     """FR-003: one line names the worst margin over passing cells, under ``-n 0`` and ``-n 12``.
 
-    A nested session over one passing cell and one pinned cell, from the repo root with this
-    interpreter. The pinned cell's margin is not in the line. The nested session is a new
+    A nested session over one passing cell and one held cell, from the repo root with this
+    interpreter. The held cell's margin is not in the line, though it is the session's largest.
+    The held cell is planted by :data:`_HELD_PLANT` rather than read from the live register, so
+    the test does not depend on a red cell existing (SPEC-121). The nested session is a new
     interpreter started with ``subprocess``, not a fork of this process. SPEC-086 FR-001 adds one
     gating model run to the same session, whose own line names it and which the cells' line does
     not read; the model's switches are dropped from the nested environment so a developer's soak
     settings cannot rename that run.
     """
+    (tmp_path / "spec121_held_plant.py").write_text(_HELD_PLANT, encoding="utf-8")
     passing = "tests/test_model_cells.py::test_cell[reentrant-emit-orphan-info]"
-    pinned = "tests/test_model_cells.py::test_cell[forker-swap-emit-worker-fork]"
+    pinned = "tests/test_model_cells.py::test_cell[reentrant-emit-worker-info]"
+    env = _nested_env()
+    env["PYTHONPATH"] = os.pathsep.join([str(tmp_path), str(TESTS)])
     gating = (
         "tests/test_invariants_model.py::test_the_sequential_driver_holds_the_state_table[seed0]"
     )
@@ -1136,6 +1181,8 @@ def test_the_session_prints_the_worst_margin_line(workers: list[str]) -> None:
             "pytest",
             "-p",
             "no:cacheprovider",
+            "-p",
+            "spec121_held_plant",
             "-q",
             *workers,
             passing,
@@ -1143,7 +1190,7 @@ def test_the_session_prints_the_worst_margin_line(workers: list[str]) -> None:
             gating,
         ],
         cwd=TESTS.parent,
-        env=_nested_env(),
+        env=env,
         capture_output=True,
         text=True,
         timeout=600,
@@ -1155,7 +1202,7 @@ def test_the_session_prints_the_worst_margin_line(workers: list[str]) -> None:
     assert "2 passed, 1 xfailed" in result.stdout, result.stdout[-2000:]
     assert len(lines) == 1, result.stdout[-4000:]
     assert "reentrant-emit-orphan-info]" in lines[0]
-    assert "swap-emit-worker-fork" not in lines[0]
+    assert "reentrant-emit-worker-info]" not in lines[0]
     assert len(gate) == 1, result.stdout[-4000:]
     assert "::test_the_sequential_driver_holds_the_state_table[seed0] (" in gate[0], gate
 
@@ -1181,11 +1228,11 @@ def _nested_env(**switches: str) -> dict[str, str]:
     return env
 
 
-# -- the table and its pins ---------------------------------------------------------------
+# -- the table, its pins and its departures -----------------------------------------------
 
 
 def test_the_table_and_the_pins_hold_these_counts() -> None:
-    """FR-001 and FR-004: the generated table's size and the pins' arithmetic, as literals."""
+    """FR-001 and FR-004: the generated table's size and the register's arithmetic, as literals."""
     table = cells()
     by = {
         name: sum(1 for cell in table if cell.personality == name)
@@ -1193,13 +1240,17 @@ def test_the_table_and_the_pins_hold_these_counts() -> None:
     }
     assert by == {"reentrant": 504, "factory": 112, "forker": 9, "waiter": 12}
     assert len(table) == 637
-    assert [pin.name for pin in PINS] == ["fork-mid-swap"]
-    pinned = [cell for cell in table if pin_of(cell) is not None]
+    assert [pin.name for pin in PINS] == [], "SPEC-121 moved `fork-mid-swap` to a departure"
+    assert [departure.name for departure in DEPARTURES] == ["fork-mid-swap"], (
+        "the live departures changed: once a departing cell is fixed and its departure removed, "
+        "with its record struck, write the register's new counts here (SPEC-121)"
+    )
+    entered = [cell for cell in table if entry_of(cell) is not None]
     held = [cell for cell in table if withheld(cell)]
-    assert len(pinned) == 1, "SPEC-116 resolved the two orphan-arm-in-close cells (was 3)"
+    assert len(entered) == 1, "SPEC-116 resolved the two orphan-arm-in-close cells (was 3)"
     assert len(held) == 0, "and with `drain-flush` and `nested-shutdown` gone, nothing is withheld"
-    assert len(table) - len(pinned) - len(held) == 636, "every other cell runs unpinned"
-    assert len(scheduled()) == 637, "every cell is scheduled, a pinned one included"
+    assert len(table) - len(entered) - len(held) == 636, "every other cell runs in no entry"
+    assert len(scheduled()) == 637, "every cell is scheduled, an entered one included"
 
 
 def test_every_cell_id_is_unique_and_spells_its_cell() -> None:
@@ -1208,14 +1259,6 @@ def test_every_cell_id_is_unique_and_spells_its_cell() -> None:
     assert len(set(ids)) == len(ids)
     assert "reentrant-emit-worker-flush+shutdown" in ids
     assert "factory-factory-orphan-span+flush-none" in ids
-
-
-def test_every_pinned_cell_is_in_the_table_and_under_one_pin() -> None:
-    """FR-004: a pin names only cells of the table, and no cell has two pins."""
-    table = set(cells())
-    named = [cell for pin in PINS for cell in pin.cells]
-    assert set(named) <= table
-    assert len(named) == len(set(named))
 
 
 def open_item_leads(text: str | None = None) -> list[str]:
@@ -1242,40 +1285,390 @@ def open_item_leads(text: str | None = None) -> list[str]:
     return leads
 
 
-def test_every_pin_names_an_open_item() -> None:
-    """FR-004: each pin's item is the bold lead of an open bullet of ``docs/architecture.md`` §12."""
-    leads = open_item_leads()
-    assert len(leads) > 20, leads
-    missing = [pin.name for pin in PINS if " ".join(pin.item.split()) not in leads]
-    assert not missing, missing
+ARCHITECTURE = "docs/architecture.md"
+"""The file whose §12 holds every pin's item and whose §13 holds a departure's phrase."""
+
+
+def _section_13(text: str) -> str:
+    """Returns the text between ``## 13.`` and ``## 14.``, empty when ``## 13.`` is missing.
+
+    Args:
+      text: ``docs/architecture.md``'s text.
+
+    Returns:
+      Its §13.
+
+    Raises:
+      None.
+    """
+    if "\n## 13." not in text:
+        return ""
+    return text.split("\n## 13.", 1)[1].split("\n## 14.", 1)[0]
+
+
+def register_faults(
+    pins: Iterable[Pin],
+    departures: Iterable[Departure],
+    table: Iterable[Cell],
+    texts: Mapping[str, str],
+) -> list[str]:
+    """Returns one line per problem with the model register; empty when it is sound (SPEC-121).
+
+    Every pinned and departing cell is a cell of the table, in one entry only; every pin's item
+    is the bold lead of an open §12 bullet, neither struck nor absent; every departure's record
+    file was read and its phrase is in it once whitespace is collapsed, and a phrase whose file is
+    ``docs/architecture.md`` sits in its §13, between ``## 13.`` and ``## 14.``, so a struck
+    pointer or a *Resolved* paragraph in §12 cannot satisfy it; and no entry expects a crash or an
+    empty verdict, since a passing cell has an empty verdict and ``judge`` would read it as the
+    entry's, so a fixed cell would xfail for good. It
+    reads only ``texts``, a mapping of file to content, so a fixture never touches the repository.
+
+    Args:
+      pins: The pins.
+      departures: The departures.
+      table: The cells the table generates.
+      texts: File contents, by repository-relative path.
+
+    Returns:
+      The failure lines.
+
+    Raises:
+      None.
+    """
+    generated = set(table)
+    pin_list, departure_list = list(pins), list(departures)
+    entries: list[Pin | Departure] = [*pin_list, *departure_list]
+    lines: list[str] = []
+    owners: dict[str, list[str]] = {}
+    for entry in entries:
+        for cell in entry.cells:
+            owners.setdefault(cell_id(cell), []).append(entry.name)
+            if cell not in generated:
+                lines.append(f"{entry.name} names {cell_id(cell)}, which the table does not hold")
+    for name, names in sorted(owners.items()):
+        if len(names) > 1:
+            lines.append(f"{name} is in {len(names)} entries: {', '.join(names)}")
+    leads = conformance_pins.section_12_leads(texts.get(ARCHITECTURE, ""))
+    if leads is None:
+        lines.append(f"{ARCHITECTURE} has no §12 between `### Open` and `### Resolved`")
+    else:
+        open_leads, struck = leads
+        for pin in pin_list:
+            item = " ".join(pin.item.split())
+            if item in open_leads:
+                continue
+            if item in struck:
+                lines.append(f"{pin.name}'s item is struck through in §12: {pin.item}")
+            else:
+                lines.append(f"{pin.name}'s item is not the lead of an open §12 bullet: {pin.item}")
+    for departure in departure_list:
+        path, phrase = departure.record
+        wanted = " ".join(phrase.split())
+        if path not in texts:
+            lines.append(f"{departure.name}'s record {path} is not in the texts read")
+        elif wanted not in " ".join(texts[path].split()):
+            lines.append(f"{departure.name}'s phrase is not in {path}: {phrase}")
+        elif path == ARCHITECTURE and wanted not in " ".join(_section_13(texts[path]).split()):
+            lines.append(f"{departure.name}'s phrase is in {path} but not in its §13: {phrase}")
+    lines.extend(
+        f"{entry.name} expects a crash: {sorted(entry.verdict)}"
+        for entry in entries
+        if any(signature.startswith("ChildCrashed:") for signature in entry.verdict)
+    )
+    lines.extend(
+        f"{entry.name} expects an empty verdict, which a passing cell has"
+        for entry in entries
+        if not entry.verdict
+    )
+    return lines
+
+
+def test_the_model_register_is_sound_over_the_repository() -> None:
+    """SPEC-121 FR-008: the live register has no fault, read against the repository's own files.
+
+    The §12 reader is held here too: a reader that found no lead would leave a pin's check with
+    nothing to compare against, and the soak's tests import it.
+    """
+    assert len(open_item_leads()) > 20, open_item_leads()
+    paths = {ARCHITECTURE, *(departure.record[0] for departure in model_pins.DEPARTURES)}
+    texts = {path: (TESTS.parent / path).read_text(encoding="utf-8") for path in paths}
+    assert register_faults(model_pins.PINS, model_pins.DEPARTURES, cells(), texts) == []
+
+
+_MODEL_ARCH = """\
+## 12. Open items
+
+### Open
+
+- **An open item whose bold lead wraps
+  across two lines** (a finding). Its text.
+- ~~**A struck item**~~ closed by an earlier spec.
+
+### Resolved
+
+- ~~**A resolved item**~~ long ago. A phrase only section twelve holds.
+
+## 13. Non-goals
+
+### Known constraints
+
+- **A recorded limit whose lead
+  wraps.** And its text.
+
+## 14. Alignment
+
+A phrase past the end of thirteen.
+"""
+_MODEL_RECORD = "docs/record.md"
+_MODEL_TEXTS = {ARCHITECTURE: _MODEL_ARCH, _MODEL_RECORD: "It says a record's phrase that\nwraps."}
+_OPEN_LEAD = "An open item whose bold lead wraps across two lines"
+_LIMIT = "A recorded limit whose lead wraps"
+_A = Cell("reentrant", "setter", "orphan", ("info",))
+_B = Cell("reentrant", "setter", "orphan", ("span",))
+_GHOST = Cell("ghost", "x", "y", ("info",))
+_RED = frozenset({"Stalled:info"})
+_CRASH = frozenset({"ChildCrashed:SIGSEGV"})
+
+
+def _fixture_pin(
+    cell: Cell, item: str = _OPEN_LEAD, name: str = "p", verdict: object = _RED
+) -> Pin:
+    """Builds a fixture pin."""
+    return Pin(name, (cell,), verdict, item)  # type: ignore[arg-type]
+
+
+def _fixture_departure(
+    cell: Cell,
+    phrase: str = _LIMIT,
+    name: str = "d",
+    path: str = ARCHITECTURE,
+    verdict: object = _RED,
+) -> Departure:
+    """Builds a fixture departure."""
+    return Departure(name, (cell,), verdict, (path, phrase))  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(
+    ("pins", "departures", "lines"),
+    [
+        pytest.param([_fixture_pin(_A)], [_fixture_departure(_B)], [], id="silence"),
+        pytest.param(
+            [],
+            [_fixture_departure(_B, "a record's phrase that wraps", path=_MODEL_RECORD)],
+            [],
+            id="silence-other-record",
+        ),
+        pytest.param(
+            [_fixture_pin(_GHOST)],
+            [],
+            ["p names ghost-x-y-info, which the table does not hold"],
+            id="pin-cell-outside-table",
+        ),
+        pytest.param(
+            [],
+            [_fixture_departure(_GHOST)],
+            ["d names ghost-x-y-info, which the table does not hold"],
+            id="departure-cell-outside-table",
+        ),
+        pytest.param(
+            [_fixture_pin(_A, name="p"), _fixture_pin(_A, name="q")],
+            [],
+            ["reentrant-setter-orphan-info is in 2 entries: p, q"],
+            id="cell-under-two-pins",
+        ),
+        pytest.param(
+            [],
+            [_fixture_departure(_A, name="d"), _fixture_departure(_A, name="e")],
+            ["reentrant-setter-orphan-info is in 2 entries: d, e"],
+            id="cell-under-two-departures",
+        ),
+        pytest.param(
+            [_fixture_pin(_A)],
+            [_fixture_departure(_A)],
+            ["reentrant-setter-orphan-info is in 2 entries: p, d"],
+            id="cell-under-a-pin-and-a-departure",
+        ),
+        pytest.param(
+            [_fixture_pin(_A, "A struck item")],
+            [],
+            ["p's item is struck through in §12: A struck item"],
+            id="pin-item-struck",
+        ),
+        pytest.param(
+            [_fixture_pin(_A, "An open item whose bold lead wrapps across two lines")],
+            [],
+            [
+                (
+                    "p's item is not the lead of an open §12 bullet: "
+                    "An open item whose bold lead wrapps across two lines"
+                )
+            ],
+            id="pin-item-absent",
+        ),
+        pytest.param(
+            [_fixture_pin(_A, "A resolved item")],
+            [],
+            ["p's item is not the lead of an open §12 bullet: A resolved item"],
+            id="pin-item-only-resolved",
+        ),
+        pytest.param(
+            [],
+            [_fixture_departure(_A, path="docs/absent.md")],
+            ["d's record docs/absent.md is not in the texts read"],
+            id="record-file-not-read",
+        ),
+        pytest.param(
+            [],
+            [_fixture_departure(_A, "a phrase the file lacks")],
+            [f"d's phrase is not in {ARCHITECTURE}: a phrase the file lacks"],
+            id="phrase-absent",
+        ),
+        pytest.param(
+            [],
+            [_fixture_departure(_A, "A phrase only section twelve holds")],
+            [
+                (
+                    f"d's phrase is in {ARCHITECTURE} but not in its §13: "
+                    "A phrase only section twelve holds"
+                )
+            ],
+            id="phrase-only-in-section-12",
+        ),
+        pytest.param(
+            [],
+            [_fixture_departure(_A, "A phrase past the end of thirteen")],
+            [
+                (
+                    f"d's phrase is in {ARCHITECTURE} but not in its §13: "
+                    "A phrase past the end of thirteen"
+                )
+            ],
+            id="phrase-only-in-section-14",
+        ),
+        pytest.param(
+            [_fixture_pin(_A, verdict=_CRASH)],
+            [],
+            ["p expects a crash: ['ChildCrashed:SIGSEGV']"],
+            id="pin-at-a-crash",
+        ),
+        pytest.param(
+            [],
+            [_fixture_departure(_A, verdict=_CRASH)],
+            ["d expects a crash: ['ChildCrashed:SIGSEGV']"],
+            id="departure-at-a-crash",
+        ),
+        pytest.param(
+            [_fixture_pin(_A, verdict=frozenset())],
+            [],
+            ["p expects an empty verdict, which a passing cell has"],
+            id="pin-at-an-empty-verdict",
+        ),
+        pytest.param(
+            [],
+            [_fixture_departure(_A, verdict=frozenset())],
+            ["d expects an empty verdict, which a passing cell has"],
+            id="departure-at-an-empty-verdict",
+        ),
+    ],
+)
+def test_the_model_register_faults_name_each_problem_and_only_those(
+    pins: list[Pin], departures: list[Departure], lines: list[str]
+) -> None:
+    """SPEC-121 FR-008: each check's failure line, its reason asserted, and the register's silence.
+
+    A phrase found only in §12, or only past §13, is refused: a departure's record in
+    ``docs/architecture.md`` is the §13 entry, never the struck pointer or *Resolved* paragraph
+    that names it.
+    """
+    assert register_faults(pins, departures, cells(), _MODEL_TEXTS) == lines
+
+
+@pytest.mark.parametrize(
+    "texts",
+    [
+        pytest.param({ARCHITECTURE: "## 12. Open items\n\nnothing here\n"}, id="no-section-12"),
+    ],
+)
+def test_the_model_register_faults_name_a_missing_section_12(texts: dict[str, str]) -> None:
+    """SPEC-121 FR-008: an architecture text without §12's two headings is a line, not a pass."""
+    assert register_faults([_fixture_pin(_A)], [], cells(), texts) == [
+        f"{ARCHITECTURE} has no §12 between `### Open` and `### Resolved`"
+    ]
 
 
 def test_with_the_pins_emptied_nothing_is_withheld_and_every_cell_is_scheduled(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """FR-004: the withheld set is computed from ``PINS`` alone."""
+    """FR-004 and SPEC-121: the withheld set is computed from ``PINS`` and ``DEPARTURES`` alone."""
     monkeypatch.setattr(model_pins, "PINS", ())
+    monkeypatch.setattr(model_pins, "DEPARTURES", ())
     assert not any(withheld(cell) for cell in cells())
     assert scheduled() == cells()
 
 
 def test_everything_withheld_repeats_a_pinned_operation_or_its_sibling() -> None:
-    """FR-004: a withheld cell shares its place with a one-operation pinned cell and its operation."""
+    """FR-004: a withheld cell shares its place with a one-operation held cell and its operation."""
+    entries: tuple[Pin | Departure, ...] = (*model_pins.PINS, *model_pins.DEPARTURES)
     for cell in cells():
         if not withheld(cell):
             continue
-        assert pin_of(cell) is None
+        assert entry_of(cell) is None
         place = (cell.personality, cell.site, cell.path)
         reasons = [
-            pin
-            for pin in PINS
-            for held in pin.cells
+            entry
+            for entry in entries
+            for held in entry.cells
             if len(held.script) == 1
             and (held.personality, held.site, held.path) == place
             and len(cell.script) > 1
-            and (held.script[0] in cell.script or pin.sibling in cell.script)
+            and (held.script[0] in cell.script or entry.sibling in cell.script)
         ]
         assert reasons, cell_id(cell)
+
+
+def test_a_departing_cell_is_never_withheld_by_another_entry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """SPEC-121 FR-008: a cell a departure names runs, even where another entry would withhold it.
+
+    A pin on ``reentrant``/``emit``/``worker``/``flush-none`` withholds the two-operation scripts
+    holding ``flush-none`` there. A departure on one of them names it, so it is scheduled and
+    marked: read through ``pin_of`` alone, the guard would withhold it, and the departure's cell
+    would leave the run with nothing to say so.
+    """
+    held = Cell("reentrant", "emit", "worker", ("flush-none",))
+    departing = Cell("reentrant", "emit", "worker", ("flush-none", "info"))
+    pin = Pin("x", (held,), frozenset({"Stalled:flush-none"}), "an item")
+    departure = Departure("y", (departing,), frozenset({"Stalled:info"}), ("f", "phrase"))
+    monkeypatch.setattr(model_pins, "PINS", (pin,))
+    monkeypatch.setattr(model_pins, "DEPARTURES", (departure,))
+    assert withheld(Cell("reentrant", "emit", "worker", ("flush-none", "span")))
+    assert not withheld(departing)
+    assert departing in model_pins.scheduled()
+    assert departing in _marked(test_model_cells._params())
+
+
+def test_a_planted_departure_withholds_what_a_pin_would(monkeypatch: pytest.MonkeyPatch) -> None:
+    """SPEC-121 FR-008: a departure on a one-operation cell withholds exactly what a pin there does.
+
+    Planted with a sibling, so both of the rule's halves are exercised: 24 two-operation scripts
+    at ``reentrant``/``emit``/``worker`` hold ``flush-none`` or ``flush``.
+    """
+    held = Cell("reentrant", "emit", "worker", ("flush-none",))
+    pin = Pin("x", (held,), frozenset({"Stalled:flush-none"}), "an item", sibling="flush")
+    departure = Departure(
+        "x", (held,), frozenset({"Stalled:flush-none"}), ("f", "phrase"), sibling="flush"
+    )
+    monkeypatch.setattr(model_pins, "PINS", (pin,))
+    monkeypatch.setattr(model_pins, "DEPARTURES", ())
+    by_pin = {cell for cell in cells() if withheld(cell)}
+    monkeypatch.setattr(model_pins, "PINS", ())
+    monkeypatch.setattr(model_pins, "DEPARTURES", (departure,))
+    by_departure = {cell for cell in cells() if withheld(cell)}
+    assert len(by_pin) == 24, len(by_pin)
+    assert by_departure == by_pin
+    assert entry_of(held) is departure
+    assert len(model_pins.scheduled()) == 613
 
 
 def test_a_pins_one_operation_sibling_script_is_scheduled(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1333,14 +1726,9 @@ def test_a_pins_one_operation_sibling_script_is_scheduled(monkeypatch: pytest.Mo
     assert len(model_pins.scheduled()) == 469, "the planted pins withhold their 168 cells again"
 
 
-def test_no_pin_expects_a_crash() -> None:
-    """FR-002: a crash is never an expected failure."""
-    assert not [pin.name for pin in PINS if any(s.startswith("ChildCrashed:") for s in pin.verdict)]
-
-
 def test_a_pinned_cell_is_an_expected_failure_only_at_its_pins_verdict() -> None:
-    """FR-004: the pure decision behind the strict mark."""
-    pin = PINS[0]
+    """FR-004: the pure decision behind the strict mark, on a fixture pin, since PINS is empty."""
+    pin = Pin("p", (_A,), frozenset({"ChildBroken:two-sinks"}), "an item")
     with pytest.raises(PinnedVerdict):
         judge(pin, pin.verdict, "")
     for other in (frozenset(), frozenset({"Stalled:info"}), pin.verdict | {"Stalled:info"}):
@@ -1356,19 +1744,83 @@ def test_a_pinned_cell_is_an_expected_failure_only_at_its_pins_verdict() -> None
     assert not isinstance(caught.value, PinnedVerdict)
 
 
-def test_every_scheduled_pinned_cell_carries_the_strict_mark() -> None:
-    """FR-004: each pinned cell's parameter carries one strict ``xfail`` expecting the pin's raise."""
-    for param in test_model_cells._params():
+def test_a_departing_cell_is_an_expected_failure_only_at_its_departures_verdict() -> None:
+    """SPEC-121 FR-008: the departure twin of the judge test, on a fixture departure.
+
+    At its exact verdict it raises ``PinnedVerdict``; fixed, at another verdict, or at its verdict
+    and one more, it fails with text naming the departure; and a crash is never expected.
+    """
+    departure = Departure(
+        "d-fixture", (_A,), frozenset({"ChildBroken:two-sinks"}), (ARCHITECTURE, "a phrase")
+    )
+    with pytest.raises(PinnedVerdict, match=r"d-fixture: departs as docs/architecture\.md"):
+        judge(departure, departure.verdict, "")
+    for other in (
+        frozenset(),
+        frozenset({"Stalled:info"}),
+        departure.verdict | {"Stalled:info"},
+    ):
+        with pytest.raises(AssertionError) as caught:
+            judge(departure, other, "")
+        assert not isinstance(caught.value, PinnedVerdict), other
+        assert "the departure 'd-fixture'" in str(caught.value), caught.value
+    crashed = Departure("c", (_A,), _CRASH, (ARCHITECTURE, "a phrase"))
+    with pytest.raises(AssertionError) as caught:
+        judge(crashed, crashed.verdict, "")
+    assert not isinstance(caught.value, PinnedVerdict)
+
+
+def _marked(params: list[object]) -> dict[Cell, str]:
+    """Returns each marked cell's mark reason, failing on a mark that is not one strict ``xfail``.
+
+    Args:
+      params: ``test_model_cells._params()``'s parameters.
+
+    Returns:
+      The reason of each marked cell's one mark, by cell.
+
+    Raises:
+      None.
+    """
+    found: dict[Cell, str] = {}
+    for param in params:
         (cell,) = param.values  # type: ignore[attr-defined]
         marks = list(param.marks)  # type: ignore[attr-defined]
-        if pin_of(cell) is None:
-            assert not marks, cell_id(cell)
+        if not marks:
             continue
         assert len(marks) == 1, cell_id(cell)
         assert marks[0].name == "xfail"
         assert marks[0].kwargs["strict"] is True
         assert marks[0].kwargs["raises"] is PinnedVerdict
         assert "run" not in marks[0].kwargs, cell_id(cell)
+        found[cell] = marks[0].kwargs["reason"]
+    return found
+
+
+def test_every_scheduled_pinned_cell_carries_the_strict_mark(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """FR-004 and SPEC-121: each held cell carries one strict ``xfail``, and no other cell does.
+
+    Run twice: first over a planted pin and a planted departure, read by ``entry_of`` at the call,
+    so both of the mark builder's branches meet a cell whatever the live register holds; then over
+    the live register.
+    """
+    pin = Pin("planted-pin", (_A,), _RED, "A planted item")
+    departure = Departure("planted-departure", (_B,), _RED, (ARCHITECTURE, "A planted phrase"))
+    with monkeypatch.context() as patch:
+        patch.setattr(model_pins, "PINS", (pin,))
+        patch.setattr(model_pins, "DEPARTURES", (departure,))
+        planted = _marked(test_model_cells._params())
+    assert planted == {
+        _A: "pinned by planted-pin: A planted item",
+        _B: "held by departure planted-departure: docs/architecture.md: A planted phrase",
+    }, planted
+    live = _marked(test_model_cells._params())
+    assert set(live) == {cell for cell in cells() if entry_of(cell) is not None}
+    for cell, reason in live.items():
+        entry = entry_of(cell)
+        assert entry is not None and entry.name in reason, reason
 
 
 def _reproduction_findings(pins: tuple[Pin, ...], cells_file: object = None) -> list[str]:

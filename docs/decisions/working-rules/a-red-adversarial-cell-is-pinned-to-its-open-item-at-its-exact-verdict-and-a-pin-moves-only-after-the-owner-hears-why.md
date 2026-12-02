@@ -1,7 +1,7 @@
 ---
 type: Decision
 title: "A red adversarial cell is pinned to its open item at its exact verdict, and a pin moves only after the owner hears why"
-description: "a red adversarial cell is pinned to the `docs/architecture.md` §12 open item that records its defect, as a strict expected failure at its exact verdict, so a pass or any other verdict fails the suite; what a pin withholds is computed from the pin alone; no pin is added, changed or removed to make the suite pass before the differing verdict is reported to the owner; `EPSILON` changes only by revising the spec. (SPEC-085)"
+description: "a red adversarial cell is pinned to the `docs/architecture.md` §12 open item that records its defect, as a strict expected failure at its exact verdict, so a pass or any other verdict fails the suite; what a pin withholds is computed from the pin alone; a red cell the design accepts and §13 records is held instead as a departure at its exact verdict, its record a phrase quoted from §13; no pin is added, changed or removed, or turned into a departure, to make the suite pass before the differing verdict is reported to the owner; `EPSILON` changes only by revising the spec. (SPEC-085, SPEC-121)"
 ---
 
 `PINS` in `tests/model_pins.py` is the register of where the adversarial sink cells are red. A
@@ -12,6 +12,17 @@ the verdict equals the pin's exactly. A pass fails the suite with the instructio
 pin and move its item to *Resolved*, any other verdict fails it, and a crash is never an expected
 failure. Tests hold every pinned cell to the generated table, every item to an *Open* lead, and the
 model files to no `skip`, `skipif`, `importorskip` or non-strict `xfail`.
+
+**A red cell the design accepts is held as a departure** (SPEC-121). When a pinned cell's item is
+recorded in §13 as a limit rather than fixed, the cell leaves `PINS` for `DEPARTURES` in the same
+change: a departure names its cells, their exact verdict and a record, a file and a phrase quoted
+from it verbatim, as the conformance register's departure does. Its cell stays a strict expected
+failure at that verdict, so a cell that is fixed or whose verdict changes still fails the suite,
+and what it withholds is computed as a pin's is. A phrase in `docs/architecture.md` must sit in
+§13, between `## 13.` and `## 14.`: the item's struck pointer and its *Resolved* paragraph stay in
+§12 and name the entry, so a phrase met only there would hold a cell to a record that says nothing.
+`register_faults` in `tests/test_model_oracles.py` holds every check over a fixture corpus.
+Turning a pin into a departure is a pin move, and the owner hears why first.
 
 **Why the exact verdict and a strict mark.** A class alone is not a reason: any hang is a
 `HangFound`, so a pin at a class would let a second defect in the same cell pass as the first. A
@@ -53,6 +64,12 @@ pin.
 before the differing verdict has reached the owner.
 
 ## History
+
+### 2026-12-01
+
+- **Refined** by SPEC-121, on Andrew's ruling of 2026-12-01, "Add a departure form
+  (Recommended)": a red cell the design accepts, recorded in §13, is held as a departure at its
+  exact verdict with its record quoted, and `fork-mid-swap` became one when its item was recorded.
 
 ### 2026-11-29
 

@@ -87,8 +87,8 @@ return — qualified (SPEC-105): when the attempt is no longer than the predicti
 :meth:`Worker._fit_exit_target` subtracts the margin too, holding a batch the prediction lets
 start to what the recorded exit rate fits by the deadline less it, so a batch the exit has grown
 no longer outruns it; a sink that slows during the exit, a retry after a call that failed at
-once, and a first exit batch longer than the budget still can (``architecture.md`` §12, "The
-exit drain sizes a batch from a rate it measured earlier…"). It is that window and nothing
+once, and a first exit batch longer than the budget still can (``architecture.md`` §13, "The
+exit drain predicts an attempt from the longest it has seen…"). It is that window and nothing
 more: it reserves no time for ``close()``,
 which the lifecycle owner runs inline after the join whatever the budget, and it is a module
 constant rather than a parameter because a knob would let a caller recreate the overrun the
@@ -894,8 +894,8 @@ class Worker:
         delivered, each later one is held to what its rate fits in the time left
         (:meth:`_fit_exit_target`); a sink that slows during the exit, a retry after a call that
         failed at once, and a first exit batch longer than the budget can still overrun it
-        (``architecture.md`` §12, "The exit drain sizes a batch from a rate it measured
-        earlier…"). ``_exit_deadline`` is
+        (``architecture.md`` §13, "The exit drain predicts an attempt from the longest it has
+        seen…"). ``_exit_deadline`` is
         the ``shutdown()`` caller's deadline as a ``time.monotonic()`` instant, ``None`` for an
         unbounded one, and it is written by :meth:`claim_stop` in the same decision that wins
         the once-only gate — so the caller whose timeout the join uses is always the caller
@@ -3210,8 +3210,8 @@ class Worker:
         rate fits in the time left (:meth:`_fit_exit_target`, called by :meth:`_emit_pending`,
         also after a failed exit batch). A sink that slows during the exit, a retry after a
         call that failed at once, and a first exit batch longer than the budget can still
-        overrun (``architecture.md`` §12, "The exit drain sizes a batch from a rate it measured
-        earlier…").
+        overrun (``architecture.md`` §13, "The exit drain predicts an attempt from the longest it
+        has seen…").
 
         Args:
           events: The events the batch held.
@@ -3308,8 +3308,8 @@ class Worker:
 
         **Its limits.** It trusts the recorded rate, so a sink that slows during the exit, a
         retry predicted from a call that failed at once, and a first exit batch longer than the
-        budget can still overrun (``architecture.md`` §12, "The exit drain sizes a batch from a
-        rate it measured earlier…"). A batch is never fewer than ``batch_size`` submissions, so
+        budget can still overrun (``architecture.md`` §13, "The exit drain predicts an attempt
+        from the longest it has seen…"). A batch is never fewer than ``batch_size`` submissions, so
         when those carry more events than the bound allows, the batch is longer than it. In the
         last ``_JOIN_MARGIN`` before the deadline it trims a batch that would have been started
         and, by luck, delivered whole, and the prediction declines the tail, counted and
@@ -3884,8 +3884,8 @@ class Worker:
         budget exists to prevent. Qualified (SPEC-105): the retry fits only as far as it is no
         longer than the prediction from this batch's longest attempt, so a retry after a call
         that failed at once can still overrun, as can a sink that slows during the exit or a
-        first exit batch longer than the budget (``architecture.md`` §12, "The exit drain sizes
-        a batch from a rate it measured earlier…"); a later exit batch is held by its size to
+        first exit batch longer than the budget (``architecture.md`` §13, "The exit drain predicts
+        an attempt from the longest it has seen…"); a later exit batch is held by its size to
         the time left (:meth:`_fit_exit_target`). The deadline is read without the lock, as
         :attr:`draining` is read: it is written by :meth:`claim_stop` in the decision that wins
         the stop gate or takes an owed join over (SPEC-068 FR-006), and a stale read costs at

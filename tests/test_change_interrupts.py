@@ -55,6 +55,11 @@ and by the exit every sink that was given events has been closed, none twice.
   ``_change_sink``'s ``finally`` blocks that release the lock or clear the holder, read from the
   AST, and it must fail only those two checks.
 
+The excused rows are recorded limits, not open items: ``docs/architecture.md`` §13, "An
+exception raised into library code from a signal handler, a finalizer or an audit hook can leave a
+library lock held or a close never made", cases 1 (the ``with`` rows and the lock and holder rows)
+and 5 (the displaced sink), SPEC-121.
+
 Serves invariants 3 and 5.
 """
 

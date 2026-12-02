@@ -114,8 +114,7 @@ later event, a flush marker, a swap's fence or an exit's join waits behind it no
 interval already allowed — qualified: while the sink keeps the rate it was measured at. A sink that
 slows during the exit is handed a batch sized at its earlier rate and can still overrun the
 `shutdown()` budget, as can a retry after a call that failed at once and a first exit batch longer
-than the budget (`docs/architecture.md` §12, "The exit drain sizes a batch from a rate it measured
-earlier…"); a healthy sink's grown exit batch is held to the time left (SPEC-105, above). Prototyped at a whole interval, a sink costing 20 ms an event was handed
+than the budget (`docs/architecture.md` §13, *The exit drain predicts an attempt from the longest it has seen, so a longer one can outrun the `shutdown()` deadline and leave the sink open*); a healthy sink's grown exit batch is held to the time left (SPEC-105, above). Prototyped at a whole interval, a sink costing 20 ms an event was handed
 a single span in 22 of 65 batches; prototyped as a fixed cap with no rate, a JetStream `NATSSink`
 behind a 20 ms ack lost 976 of 2,000 events to its own 10 s `publish_timeout`, where under the rule
 it loses none (SPEC-090 Evidence).
@@ -170,6 +169,7 @@ later batch, predicted to end past the shutdown deadline* (`docs/decisions/sink-
 
 ### 2026-12-01
 
+- **Re-pointed** by SPEC-121: the overrun this decision names is a recorded limit, `architecture.md` §13's entry on the exit drain's prediction from the longest attempt seen, no longer a §12 item.
 - **Refined** by SPEC-120 FR-001, on Andrew's rulings Q5 and Q17 of 2026-11-30 and his ruling of
   2026-12-01: "at exit nothing waits for a failing sink to recover" now reads that no later batch
   waits, since an exit batch of a bare shipped engine sink waits within its own run until the

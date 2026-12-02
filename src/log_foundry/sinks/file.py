@@ -1631,8 +1631,10 @@ class RotatingFileSink:
         stderr write per event is not: ``PostgresSink._reconnect_if_broken`` records the same rule
         for the same reason, that a diagnostic which floods is one an operator stops reading. So
         the failure is announced **once per outage** and the flag clears on the next successful
-        rotation. The remaining per-event attempt is recorded in ``architecture.md`` §12 rather
-        than fixed here, because damping it means deferring a rotation the caller asked for.
+        rotation. The remaining per-event attempt is kept by decision rather than damped here,
+        because damping it means deferring a rotation the caller asked for
+        (``docs/decisions/sink-delivery/``, "A failing rotation is retried once per event, trading
+        I/O for the rotation the caller asked for").
 
         **The reopen can itself raise, and that is not absorbed; it is reported per event.** It
         is the same ``open(self._path, "ab")`` call ``_rotate`` ends with, so whatever defeats it

@@ -51,7 +51,8 @@ EVENT_REASON = (
     "Event; the one site where a handler landing in those bytecodes waited on its own thread, a "
     "flush() inside a flush marker's wait, is held by `_calls_here.flushing` (SPEC-097 FR-004). "
     "Rows for each Event would record that sentence a dozen times and decide nothing, so Events "
-    "are exempt as a category; the window that remains is in SPEC-097's report"
+    "are exempt as a category; the window that remains is in SPEC-097's report, and is a "
+    "recorded limit, case 4 of the interrupt entry in `docs/architecture.md` §13"
 )
 """Why an ``Event`` construction needs no row: recorded once, for the category."""
 
@@ -92,7 +93,8 @@ ROWS: dict[Key, str] = {
     _c("sinks/_factory.py", "_FactorySink.__init__", "self._build_lock", "Lock"): (
         "a factory build's claim: a lifecycle call takes it only through `_lifecycle.yielding`, "
         "for a flush() or shutdown() made inside a running `sink_factory`, for one claim read; "
-        "a handler interrupting that read is the one residual (SPEC-097's report)"
+        "a handler interrupting that read is the one residual (SPEC-097's report), a recorded "
+        "limit, case 2 of the interrupt entry in `docs/architecture.md` §13"
     ),
     _c("_fork.py", "<module>", "_RLOCK_TYPE", "RLock"): "a type probe, fed to type()",
     _c("_fork.py", "<module>", "_LOCK_TYPE", "Lock"): "a type probe, fed to type()",

@@ -62,7 +62,8 @@ class Known:
 
 STARVED_INSTANT_CALL = Known(
     "starved-instant-call",
-    "Two timing tests fail `test (py3.12)` on a loaded 4-CPU runner",
+    "The nightly soak's own load can starve a call past invariant 3's bound, a little in a soak "
+    "item and outright in a wiring item",
     "overrun",
 )
 

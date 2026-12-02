@@ -237,7 +237,10 @@ counted once per run in `failed` and announced as may-have-landed, never resent;
 `SNSSink` such an entry is also in `dropped_unadjudicated`, there a sub-count of `failed`. An event
 the Sentry SDK discarded at capture is counted in `SentrySink.discarded`, reported as `dropped`,
 through the `emit`'s `Deferral`. A Kafka or Pub/Sub report that arrives after its round settled moves
-no counter, so nothing about a batch is counted after its verdict.
+no counter, so nothing about a batch is counted after its verdict. A core `NATSSink` whose driver's
+reader died while the client still reads CONNECTED reads its batch as delivered with no round trip,
+so an event the destination never received is neither delivered nor counted and announced
+(`architecture.md` §13, *A `NATSSink` cannot see a driver reader that died while the client reads CONNECTED*; SPEC-121).
 *Guarded:* `tests/test_worker.py`, `tests/test_sink_losses.py`, `tests/test_deferral.py`,
 `tests/test_encode.py` and `tests/test_sinks_encode.py` (the encode step over a roster derived from
 the tree, SPEC-069), `tests/test_classify.py` (every retry loop counts once at the attempt that
@@ -267,7 +270,8 @@ sinks' counts once per run, a handed line's `UNKNOWN` or latched `REJECTED`, SPE
 holding each term to its exact share, and for an `HTTPSink` behind a scripted opener;
 `tests/test_model_cells.py` that both ledger identities balance, with a batch the worker abandoned
 counted, in every cell whose sink calls back from its own code, except the cells pinned to
-`architecture.md` §12 open items and the cells those pins withhold (SPEC-085);
+`architecture.md` §12 open items or held as departures, and the cells those entries withhold
+(SPEC-085, SPEC-121);
 `tests/test_resend_count.py` (each resend of an event a send may have landed counted once in
 `resent` on the worker, the orphan path and `emit_via_deliver` and through a wrapper, every
 `SinkLosses` in `src/` built with `resent=`, and no ledger term moved), `tests/test_resend_marks.py` (each shipped sink's marked and unmarked calls, over a
@@ -293,7 +297,9 @@ A sink's backoff waits on its own stop signal, never `time.sleep`: one event per
 every stop and cleared by a `configure()` that installs the sink again with no stop running, so a
 shutdown cuts it short (SPEC-027, SPEC-098); a sink a `sink_factory` builds is installed by the
 `configure()` that installed the factory, so its build clears what a stop left set when no stop
-has begun since that `configure()` (SPEC-117); a delivery after a stop with no `configure()` between
+has begun since that `configure()` (SPEC-117), except a sink the factory returns while the
+library is still closing it, whose close then waits out its backoff (`architecture.md` §13,
+*A sink a `sink_factory` returns while the library is still closing it has that close's stop signal cleared, so the close waits out its backoff*; SPEC-121); a delivery after a stop with no `configure()` between
 finds it set, and its waits collapse while every attempt is still made. The worker's own retry
 waits on the worker's stop event. A shutdown shortens a wait; it never skips work (SPEC-038): what the exit drain
 declines, a retry or a later exit batch predicted to end past `shutdown()`'s deadline, is not work
@@ -372,7 +378,16 @@ However, a setter that forks before it stores the event leaves that wait uncut. 
 backoffs do not wait until a `configure()` installs it again. A grandchild forked by another
 thread of such a child, while a lock-holding setter is still running, hangs on its first log. That
 is the generic hazard of forking while another thread holds a lock the caller's code owns
-(`architecture.md` §13).
+(`architecture.md` §13). A child forked while another parent thread is inside a sink's first
+stop-signal setter whose lock that thread holds, or is writing to `sys.stderr`, hangs the same way,
+with no bound
+(`architecture.md` §13, *A child forked while another parent thread is inside a sink's first stop-signal setter can run that setter in its fork repair*; *A child forked while another parent thread is writing to `sys.stderr` hangs on its first diagnostic*; SPEC-121). An exception raised into library code from a signal handler, a
+finalizer or an audit hook can leave a library lock owned, and a later call that takes it then
+waits its budget or, given none, for good: a `with` whose `__exit__` the exception skipped or an
+instruction no exception-table range covers, with `config._sink_lock` left held among them, a
+handler's `shutdown()` inside `_FactorySink`'s claim read, a handler's echo inside
+`ConsoleWriter._lock`, and a handler inside an `Event`'s own lock (`architecture.md` §13,
+*An exception raised into library code from a signal handler, a finalizer or an audit hook can leave a library lock held or a close never made*, cases 1 to 4; SPEC-121).
 *Guarded:* the wall-clock half by `tests/test_worker.py` (against a wedged sink),
 `tests/test_sink_retry.py` (only the engine waits, derived over `sinks/`, SPEC-074),
 `tests/test_sinks_db_engine.py`, `tests/test_sinks_broker_engine.py` and `tests/test_socket_engine.py`
@@ -381,9 +396,9 @@ backstop and the latch, SPEC-061), `tests/test_sinks_nats_matrix.py` (those wait
 as a mutation-gated corpus, including the next and the queued caller's latency), `tests/test_worker_exit_budget.py` (the exit drain's
 retries fit the `shutdown()` budget, SPEC-062 — qualified: as far as each attempt is no longer than
 predicted, so a retry after a call that failed at once, a sink that slows during the exit and a
-first exit batch longer than the budget can still overrun it, `architecture.md` §12, "The exit drain
-sizes a batch from a rate it measured earlier…", and so can the first good round of a destination
-that comes back near the deadline after instant refusals, the item beside it),
+first exit batch longer than the budget can still overrun it, `architecture.md` §13, *The exit drain predicts an attempt from the longest it has seen, so a longer one can outrun the `shutdown()` deadline and leave the sink open*,
+and so can the first good round of a destination that comes back near the deadline after instant
+refusals, `architecture.md` §12, *An exit run past its retry budget can outrun the deadline by one round when the destination comes back near it*),
 `tests/test_exit_to_deadline.py` (an exit run past its budget waits capped to the room, idly, ends
 declined by the deadline, and is woken by a takeover; every route outside it keeps the budget,
 SPEC-120), `tests/test_exit_drain_batches.py` (a later exit
@@ -426,7 +441,7 @@ resumed drain thread through a factory wrapper, and, during a retarget, in the p
 `close` or factory, on both paths, to its budget plus one second of its own time, and a waiting
 sink's wait to ending within a second of the stop that should cut it, for a wait in `emit` or
 `close` in the parent and in `emit` in a forked child, except in the cells pinned to `architecture.md` §12
-open items and the cells those pins withhold (SPEC-085).
+open items or held as departures, and the cells those entries withhold (SPEC-085, SPEC-121).
 `tests/test_signal_handler_calls.py` ports `spec097_signal_in_section.py`: each of its eleven rows
 raises `SIGTERM` at the first line run inside a library lock section, in a fresh interpreter
 under a watchdog, and holds the handler's call to returning at once and, once the interrupted call
@@ -615,7 +630,10 @@ reads of the handed sinks' graphs share one visit budget, and past it, or on a f
 holder that is not one of them, the exit closes none of them and says so on one line; and a caller's `atexit` handler that runs after the library's exit handler
 finds a handed sink the exit closed already closed, as it finds a written one the drain closed,
 so what it logs there may be refused, counted and announced, and nothing closes that sink again
-(SPEC-112; Andrew's ruling Q15 of 2026-11-30).
+(SPEC-112; Andrew's ruling Q15 of 2026-11-30). A sink a caller's `atexit` handler configures and
+writes after the library's exit drain has run is not closed at exit, by that same ruling, though
+a `shutdown()` the handler makes closes it
+(`architecture.md` §13, *A sink configured and written from an `atexit` handler that runs after the library's exit drain is not closed at exit*; SPEC-121).
 Since SPEC-116 a log outside a span, or a sink flush `flush()` makes on the caller's thread, marks
 the sink it is inside, and no take hands off a sink a mark names when it reads the marks after its
 withdrawal; a late writer whose log marks after that read misses the owed record, arms the sink
@@ -646,6 +664,18 @@ close after its write. The observable above is false in five more cases, each re
    has unwound by then, so the exit ignores marks on its own thread; after its grace for a mark
    leaked on another thread. Nothing a caller does avoids it, short of not interrupting the
    library with an exception raised from a signal handler.
+
+The observable is false in three more cases, where an exception raised into library code from a
+signal handler, a finalizer or an audit hook lands inside a section, each recorded in
+`architecture.md` §13, *An exception raised into library code from a signal handler, a finalizer or an audit hook can leave a library lock held or a close never made*: an interrupt between `_swap_sink`'s `took` of a displaced sink and
+the `release` that starts its closer leaves that sink, though it was given events, never closed
+(case 5); an interrupt on the clear of `config._sink_holder` leaves later changes on that thread
+read as re-entrant, so the sinks they displace are left open for the exit rather than closed by
+`shutdown()` (case 1); and a `KeyboardInterrupt` in `release()`'s preamble leaves a member neither
+owed nor closed, its entry in flight, so a later exit waits out its grace (case 6) (SPEC-121).
+A child forked from inside a sink's `close()` during a `shutdown()` that found no worker cannot
+stop: its later `shutdown()` returns `RUNNING` and closes nothing (`architecture.md` §13, *A fork from inside a sink's `close()` during a `shutdown()` that found no worker leaves the child unable to stop*;
+SPEC-121).
 *Guarded:* `tests/test_handed_sink_exit_close.py` that each handed sink nothing wrote to is closed
 once at exit by its owner, row by row of SPEC-112's table, never by `shutdown()`, within the
 exit's one closer grace, and not in a forked child that inherited it (SPEC-112);
@@ -688,8 +718,8 @@ owner, and `tests/test_fork_heap_marking.py` that a last-resort child closes the
 built and no `sink=` (SPEC-081); `tests/test_model_cells.py` that, with a sink that calls back
 from its own code, every sink written to has had a close when the `shutdown()` returns, no two closes enter at one
 count unless two sink changes overlapped, and no write enters after the last close once the exit
-drain has run, except in the cells pinned to `architecture.md` §12 open items
-and the cells those pins withhold (SPEC-085);
+drain has run, except in the cells pinned to `architecture.md` §12 open items or held as
+departures, and the cells those entries withhold (SPEC-085, SPEC-121);
 `tests/test_shared_sink_swap.py` that a sink both graphs hold is closed once, after its last event, for every shipped wrapper in each direction and on every
 twin path, and that each recorded exception above for a caller's wrapper holds as stated
 (SPEC-087); and `tests/test_after_holder_close.py` that a written sink beneath a caller's wrapper
@@ -776,6 +806,10 @@ call made from the sink's own code on the thread inside it leaves it to a later 
 `Worker.may_be_inside` on the drain thread and the caller's own mark on the orphan path.
 
 *Observable:* a probe run against one twin and its sibling produces the same ledger.
+*Recorded exceptions:* in a child forked during a sink change the worker path reaches the sink the
+child inherited and the orphan path the newly configured one, so the two twins deliver to different
+sinks for as long as that child lives (`architecture.md` §13, *A child forked during a sink change can send its spans and its orphan logs to different sinks*;
+SPEC-121).
 *Guarded:* `tests/test_worker_predicate_roster.py` derives the guard sites from the AST rather
 than a hand list; `tests/test_invariants_model.py` drives both delivery paths in one run and
 catches the races reached at an unforced rate — a window a few instructions wide needs an
@@ -954,7 +988,9 @@ writer's fault on the same stream can make the text layer drop this sink's pendi
 its returned flush then calls `ACCEPTED`: 67 lines in the review's probe, as in 1.x. (7) A forked
 child's flush writes the parent's kept bytes too (`architecture.md`'s fork-hazard paragraph). The
 closure is *A stream sink reports what the stream took and never resends it*
-(`docs/decisions/sink-delivery/`).
+(`docs/decisions/sink-delivery/`). A `NATSSink` whose driver's reader died while the client still
+reads CONNECTED returns from `flush()` with no round trip, so `flush()` can be truthy over a
+failing destination and its batch reads delivered, with no counter moved (`architecture.md` §13, *A `NATSSink` cannot see a driver reader that died while the client reads CONNECTED*; SPEC-121).
 *Guarded:* `tests/test_sink_losses.py` (a roster over the remote transports), the per-sink tests,
 `tests/test_sinks_encode.py` (an all-unencodable batch settles on every record-building sink,
 SPEC-069), `tests/test_classify.py` and `tests/test_sinks_sns.py` (a batch lost only to sender
@@ -1100,6 +1136,11 @@ malformed `traceparent` never reaches the event stream; adopting one grants no a
 
 *Observable:* the next root span after a released one starts a fresh trace with the prior
 baggage; a task's events carry its own `span_id`.
+*Recorded exceptions:* a `BaseException` raised while a span closes leaves that span current in
+the caller's context, so in that context, and in an asyncio task created from it, the next traced
+call is a child of that span rather than a fresh trace; a copy of the context captured before the
+call still starts one with the prior baggage
+(`architecture.md` §13, *A span whose close is interrupted by a `BaseException` stays current in the caller's context*; SPEC-121).
 *Guarded:* `tests/test_context.py`, `tests/test_trace_continuation.py`,
 `tests/test_decorator_async.py`.
 
@@ -1168,13 +1209,13 @@ child, under the same thread ident, until the child's `finally` clears it.
 and closes no transport the parent opened.
 *Recorded exceptions:* a forked child's `NATSSink` refuses every `emit` and `flush` and its
 `close()` returns without touching anything, because the child acquired no thread, loop or
-connection and `reacquire_after_fork` is not implemented (SPEC-061 FR-001; `architecture.md` §12
-names what would close it). The pid is compared before the sink's lock, since a lock a caller
+connection and `reacquire_after_fork` is not implemented (SPEC-061 FR-001; `architecture.md` §13,
+*A forked child's `NATSSink` refuses every call; a child that needs NATS builds its own sink with `sink_factory=`*). The pid is compared before the sink's lock, since a lock a caller
 held at fork time stays held in the child. A forked child's `SQLiteSink` refuses every `emit` and
 its `close()` returns without touching the connection, for the same reason and with the pid read
 before the lock, and a fork handler strands every live sink's inherited connection so the child
 never finalizes it, because on macOS both using and freeing it fault inside `os_log`
-(`architecture.md` §12 names what would close it). The walk replaces locks only on this package's
+(`architecture.md` §13, *On macOS a forked child dies of `SIGSEGV` if it finalizes an inherited, unclosed `sqlite3.Connection`*, whose last paragraph is the child's `SQLiteSink`). The walk replaces locks only on this package's
 objects, so a sink of your own is repaired only if it subclasses `Sink` or a shipped sink. Since
 SPEC-079 a package object behind a third-party holder, or two containers down, is reached from what
 the walk's repair frontier forwards to its marking frontier and is repaired and re-acquired
@@ -1195,7 +1236,14 @@ record of its own and that the library did not build, while one the repair reach
 sink's closed guard
 (SPEC-076) is on the walk at `self._guard`, so its locks and its event are replaced, and its state
 is adopted lazily by pid: the child counts no parent section inside, turns a `CLOSING` it
-inherited back to `OPEN`, since no parent closer runs there, and keeps `CLOSED`.
+inherited back to `OPEN`, since no parent closer runs there, and keeps `CLOSED`. A child forked
+during a sink change sends its spans and its orphan logs to different sinks, so its two events do
+not land in one sink (`architecture.md` §13, *A child forked during a sink change can send its spans and its orphan logs to different sinks*; SPEC-121).
+Three more children break the observable, each recorded in `architecture.md` §13: a child forked
+while another parent thread is inside a sink's first stop-signal setter, or is writing to
+`sys.stderr`, can hang on that thread's lock (*A child forked while another parent thread is inside a sink's first stop-signal setter can run that setter in its fork repair*; *A child forked while another parent thread is writing to `sys.stderr` hangs on its first diagnostic*), and a child forked from inside a
+sink's `close()` during a `shutdown()` that found no worker has its span undelivered when its own
+later `shutdown()` returns (*A fork from inside a sink's `close()` during a `shutdown()` that found no worker leaves the child unable to stop*) (SPEC-121).
 *Guarded:* `tests/test_fork_lifecycle.py` (including an engine sink's counters, SPEC-072, and
 the closed guard driven through `configure()`, SPEC-076), `tests/test_fork_roster.py`,
 `tests/test_fork_one_walk.py`, `tests/test_fork_static_reads.py` and
@@ -1222,8 +1270,9 @@ under a real `os.fork`, SPEC-082),
 from each lifecycle state, SPEC-077),
 `tests/test_model_cells.py` (a child forked from inside a sink's setter, `emit` or `close`, on
 both paths and during a sink change: it closes nothing it inherited, its two events land in one
-sink or move a counter, and it ends `CLOSED`, except in the cell pinned to an `architecture.md`
-§12 open item, SPEC-085).
+sink or move a counter, and it ends `CLOSED`, except in the cell held as the departure
+`fork-mid-swap`, whose record is `architecture.md` §13, *A child forked during a sink change can send its spans and its orphan logs to different sinks*, SPEC-085,
+SPEC-121).
 
 ## 13. A bad argument is refused where it is written, never later on the drain thread
 

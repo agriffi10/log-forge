@@ -231,8 +231,11 @@ _PROBES: dict[str, Callable[[Endpoint], bool]] = {
 }
 """Per-service readiness probes, where a TCP connect is not the right question.
 
-Everything else answers a connect honestly enough: the client's own first call is the real test,
-and a fixture that reached this point has a service listening.
+The other services get a bare TCP connect, and the client's own first call is the real test. That
+is not enough for RabbitMQ: a broker that has not begun serving still accepts the connect, and
+every test then fails with ``ConnectionResetError``. Its probe is unchanged, so wait for
+``rabbitmq-diagnostics check_port_connectivity`` first (``docs/process/operational-traps.md``,
+"A service that has bound its port has not necessarily begun serving").
 """
 
 
