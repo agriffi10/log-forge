@@ -1251,7 +1251,11 @@ an item leaves this list when a spec closes it, not because the arc names it.
   and `configure(sink=W(S))` were refused in 40 of 40 runs, while `configure(sink_factory=f)` with
   `f` returning S accepted it in 23 of 23, and `reinstall_built_signals` cleared S's event, so the
   close waited its whole 3.0 s backoff (Python 3.13.1 at `68129652`; the probes
-  `spec-121-item32-*.py` are in the shared side-session notes folder). That cost is recorded in
+  `spec-121-item32-*.py` are in the shared side-session notes folder). A wrapped hand-back
+  differs by wrapper (five runs each at `1c391e0e`, `spec-121-item32-run-wrapped.py`):
+  `configure(sink=MultiSink(S))` is refused, while `sink_factory=lambda: MultiSink(S)` is accepted,
+  clears S's event and waits the 3.0 s, and `sink_factory=lambda: W(S)`, with `W` a caller's
+  wrapper, is accepted with no clear. The closer is tested against all three. That cost is recorded in
   §13 (*A sink a `sink_factory` returns while the library is still closing it…*) and as invariant
   3's exception beside the clear; this item is the one route that remains to it. **Closed by** the
   factory's build refusing such a sink as `configure(sink=…)` does, with what the build then does
@@ -7159,10 +7163,14 @@ and a third copy is a fork with no merge.
   A caller that catches it and carries on in the same context finds the span still current: a
   later traced call records it as its parent, and a later level call takes the orphan path on the
   span's own trace and span ids, since SPEC-088 marks the span closed and abandoned and counts its
-  buffer as lost. *Remedy:* after catching such an exception, run later work in a fresh context
-  (a new thread or task, or `contextvars.Context().run`), since the span is not popped. Where the
-  exception ends the process, nothing depends on it. Measurements: §12 *Resolved*, *A
-  `BaseException` raised while a span closes…*.
+  buffer as lost. A new asyncio task does not escape it, since `create_task` copies the current
+  context, span included. *Remedy:* before a traced call whose interruption the caller means to
+  catch, capture `contextvars.copy_context()`; after catching the exception, run later work in a
+  copy of that context, with `ctx.run(...)` or `asyncio.create_task(..., context=ctx)`. Measured
+  at `1c391e0e` on Python 3.13.1: a traced call there starts a fresh trace and keeps the baggage set
+  before the call. A new thread or `contextvars.Context().run` escapes the span too, but drops that
+  baggage. Where the exception ends the process, nothing depends on it. Measurements: §12
+  *Resolved*, *A `BaseException` raised while a span closes…*.
 - **A forked child's `NATSSink` refuses every call; a child that needs NATS builds its own sink with `sink_factory=`.** The sink runs its loop on a thread the child does not inherit and acquired no
   connection of its own, so in a child `emit` and `flush` raise `SinkDeliveryError`, counted and
   announced, and `close()` returns without touching the inherited client, loop or thread.
@@ -7233,15 +7241,17 @@ and a third copy is a fork with no merge.
   `configure()`. Measurements: §12 *Resolved*, *A stop on a library thread deferred to a blocked
   first taker…*.
 - **A sink configured and written from an `atexit` handler that runs after the library's exit drain is never closed.** An `atexit` handler registered before the library's own runs after it, so a sink it
-  configures and logs to after the library's exit drain receives its events and is closed by
-  nothing: the drain that closes sinks has already run. *Remedy:* close a sink you configure in
+  configures and logs to after the library's exit drain receives its events and is not closed at
+  exit: the drain that closes sinks has already run. A `shutdown()` the handler makes closes it.
+  *Remedy:* close a sink you configure in
   such a handler yourself, as the README's paragraph under *`configure(...)`* says (Andrew's
   ruling Q15 of 2026-11-30 keeps it). Measurements: §12 *Resolved*, *A sink configured and logged
   to from an `atexit` handler…*.
 - **A `NATSSink` cannot see a driver reader that died while the client reads CONNECTED.** The driver still cancels PONG futures of its own (`drain()`, `Subscription._drain`,
   and after a reconnect), and a reader task that ends while `is_connected` stays true makes
   `flush()` return without a round trip, so a `flush()` over a destination that has stopped
-  answering can read truthy. The sink's answer rule cannot see that from the public API, and
+  answering can read truthy and a batch reads delivered: what the destination never received is
+  neither counted nor announced. The sink's answer rule cannot see that from the public API, and
   nothing it may call can. A `client.close()` cancelled at the close deadline leaves the same shape
   from the other side: the driver's transport may still be open, so the socket can outlive
   `close()` until the process exits. *Remedy:* nothing a caller does avoids it until nats-py

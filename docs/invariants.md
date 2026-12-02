@@ -237,7 +237,10 @@ counted once per run in `failed` and announced as may-have-landed, never resent;
 `SNSSink` such an entry is also in `dropped_unadjudicated`, there a sub-count of `failed`. An event
 the Sentry SDK discarded at capture is counted in `SentrySink.discarded`, reported as `dropped`,
 through the `emit`'s `Deferral`. A Kafka or Pub/Sub report that arrives after its round settled moves
-no counter, so nothing about a batch is counted after its verdict.
+no counter, so nothing about a batch is counted after its verdict. A core `NATSSink` whose driver's
+reader died while the client still reads CONNECTED reads its batch as delivered with no round trip,
+so an event the destination never received is neither delivered nor counted and announced
+(`architecture.md` §13, *A `NATSSink` cannot see a driver reader that died while the client reads CONNECTED*; SPEC-121).
 *Guarded:* `tests/test_worker.py`, `tests/test_sink_losses.py`, `tests/test_deferral.py`,
 `tests/test_encode.py` and `tests/test_sinks_encode.py` (the encode step over a roster derived from
 the tree, SPEC-069), `tests/test_classify.py` (every retry loop counts once at the attempt that
@@ -376,7 +379,8 @@ backoffs do not wait until a `configure()` installs it again. A grandchild forke
 thread of such a child, while a lock-holding setter is still running, hangs on its first log. That
 is the generic hazard of forking while another thread holds a lock the caller's code owns
 (`architecture.md` §13). A child forked while another parent thread is inside a sink's first
-stop-signal setter, or is writing to `sys.stderr`, hangs the same way, with no bound
+stop-signal setter whose lock that thread holds, or is writing to `sys.stderr`, hangs the same way,
+with no bound
 (`architecture.md` §13, *A child forked while another parent thread is inside a sink's first stop-signal setter can run that setter in its fork repair*; *A child forked while another parent thread is writing to `sys.stderr` hangs on its first diagnostic*; SPEC-121). An exception raised into library code from a signal handler, a
 finalizer or an audit hook can leave a library lock owned, and a later call that takes it then
 waits its budget or, given none, for good: a `with` whose `__exit__` the exception skipped or an
@@ -627,7 +631,8 @@ holder that is not one of them, the exit closes none of them and says so on one 
 finds a handed sink the exit closed already closed, as it finds a written one the drain closed,
 so what it logs there may be refused, counted and announced, and nothing closes that sink again
 (SPEC-112; Andrew's ruling Q15 of 2026-11-30). A sink a caller's `atexit` handler configures and
-writes after the library's exit drain has run is never closed, by that same ruling
+writes after the library's exit drain has run is not closed at exit, by that same ruling, though
+a `shutdown()` the handler makes closes it
 (`architecture.md` §13, *A sink configured and written from an `atexit` handler that runs after the library's exit drain is never closed*; SPEC-121).
 Since SPEC-116 a log outside a span, or a sink flush `flush()` makes on the caller's thread, marks
 the sink it is inside, and no take hands off a sink a mark names when it reads the marks after its
@@ -985,7 +990,7 @@ child's flush writes the parent's kept bytes too (`architecture.md`'s fork-hazar
 closure is *A stream sink reports what the stream took and never resends it*
 (`docs/decisions/sink-delivery/`). A `NATSSink` whose driver's reader died while the client still
 reads CONNECTED returns from `flush()` with no round trip, so `flush()` can be truthy over a
-failing destination (`architecture.md` §13, *A `NATSSink` cannot see a driver reader that died while the client reads CONNECTED*; SPEC-121).
+failing destination and its batch reads delivered, with no counter moved (`architecture.md` §13, *A `NATSSink` cannot see a driver reader that died while the client reads CONNECTED*; SPEC-121).
 *Guarded:* `tests/test_sink_losses.py` (a roster over the remote transports), the per-sink tests,
 `tests/test_sinks_encode.py` (an all-unencodable batch settles on every record-building sink,
 SPEC-069), `tests/test_classify.py` and `tests/test_sinks_sns.py` (a batch lost only to sender
@@ -1132,7 +1137,9 @@ malformed `traceparent` never reaches the event stream; adopting one grants no a
 *Observable:* the next root span after a released one starts a fresh trace with the prior
 baggage; a task's events carry its own `span_id`.
 *Recorded exceptions:* a `BaseException` raised while a span closes leaves that span current in
-the caller's context, so in that context the next root span is not a fresh trace
+the caller's context, so in that context, and in an asyncio task created from it, the next traced
+call is a child of that span rather than a fresh trace; a copy of the context captured before the
+call still starts one with the prior baggage
 (`architecture.md` §13, *A span whose close is interrupted by a `BaseException` stays current in the caller's context*; SPEC-121).
 *Guarded:* `tests/test_context.py`, `tests/test_trace_continuation.py`,
 `tests/test_decorator_async.py`.

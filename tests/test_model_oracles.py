@@ -1116,19 +1116,61 @@ def test_a_swap_emit_gate_that_runs_out_is_not_exercised() -> None:
     assert outcome.verdict == frozenset({"NotExercised:gate"}), outcome.text
 
 
+_HELD_PLANT = '''"""Plants a held cell for the margin-line test, so it needs no live entry."""
+
+import dataclasses
+
+import model_pins
+
+HELD = model_pins.Cell("reentrant", "emit", "worker", ("info",))
+VERDICT = frozenset({"Stalled:info"})
+model_pins.PINS = ()
+model_pins.DEPARTURES = (
+    model_pins.Departure("planted", (HELD,), VERDICT, ("docs/architecture.md", "planted")),
+)
+
+
+def pytest_collection_modifyitems(session, config, items):
+    """Makes the held cell read its entry's verdict, with the worst margin of the session."""
+    import test_model_cells
+
+    run = test_model_cells.run_cell
+
+    def run_cell(cell):
+        outcome = run(cell)
+        if cell == HELD:
+            return dataclasses.replace(outcome, verdict=VERDICT, margin=0.4)
+        return outcome
+
+    test_model_cells.run_cell = run_cell
+'''
+"""A plugin for the nested session: a planted departure whose cell reads its verdict (SPEC-121).
+
+Loaded with ``-p`` before ``tests/test_model_cells.py`` is imported, so its marks are built from
+the planted register, and the margin it reports is larger than any real cell's.
+"""
+
+
 @pytest.mark.parametrize("workers", [["-n", "0"], []], ids=["serial", "distributed"])
-def test_the_session_prints_the_worst_margin_line(workers: list[str]) -> None:
+def test_the_session_prints_the_worst_margin_line(
+    workers: list[str], tmp_path: pathlib.Path
+) -> None:
     """FR-003: one line names the worst margin over passing cells, under ``-n 0`` and ``-n 12``.
 
-    A nested session over one passing cell and one pinned cell, from the repo root with this
-    interpreter. The pinned cell's margin is not in the line. The nested session is a new
+    A nested session over one passing cell and one held cell, from the repo root with this
+    interpreter. The held cell's margin is not in the line, though it is the session's largest.
+    The held cell is planted by :data:`_HELD_PLANT` rather than read from the live register, so
+    the test does not depend on a red cell existing (SPEC-121). The nested session is a new
     interpreter started with ``subprocess``, not a fork of this process. SPEC-086 FR-001 adds one
     gating model run to the same session, whose own line names it and which the cells' line does
     not read; the model's switches are dropped from the nested environment so a developer's soak
     settings cannot rename that run.
     """
+    (tmp_path / "spec121_held_plant.py").write_text(_HELD_PLANT, encoding="utf-8")
     passing = "tests/test_model_cells.py::test_cell[reentrant-emit-orphan-info]"
-    pinned = "tests/test_model_cells.py::test_cell[forker-swap-emit-worker-fork]"
+    pinned = "tests/test_model_cells.py::test_cell[reentrant-emit-worker-info]"
+    env = _nested_env()
+    env["PYTHONPATH"] = os.pathsep.join([str(tmp_path), str(TESTS)])
     gating = (
         "tests/test_invariants_model.py::test_the_sequential_driver_holds_the_state_table[seed0]"
     )
@@ -1139,6 +1181,8 @@ def test_the_session_prints_the_worst_margin_line(workers: list[str]) -> None:
             "pytest",
             "-p",
             "no:cacheprovider",
+            "-p",
+            "spec121_held_plant",
             "-q",
             *workers,
             passing,
@@ -1146,7 +1190,7 @@ def test_the_session_prints_the_worst_margin_line(workers: list[str]) -> None:
             gating,
         ],
         cwd=TESTS.parent,
-        env=_nested_env(),
+        env=env,
         capture_output=True,
         text=True,
         timeout=600,
@@ -1158,7 +1202,7 @@ def test_the_session_prints_the_worst_margin_line(workers: list[str]) -> None:
     assert "2 passed, 1 xfailed" in result.stdout, result.stdout[-2000:]
     assert len(lines) == 1, result.stdout[-4000:]
     assert "reentrant-emit-orphan-info]" in lines[0]
-    assert "swap-emit-worker-fork" not in lines[0]
+    assert "reentrant-emit-worker-info]" not in lines[0]
     assert len(gate) == 1, result.stdout[-4000:]
     assert "::test_the_sequential_driver_holds_the_state_table[seed0] (" in gate[0], gate
 
@@ -1197,7 +1241,10 @@ def test_the_table_and_the_pins_hold_these_counts() -> None:
     assert by == {"reentrant": 504, "factory": 112, "forker": 9, "waiter": 12}
     assert len(table) == 637
     assert [pin.name for pin in PINS] == [], "SPEC-121 moved `fork-mid-swap` to a departure"
-    assert [departure.name for departure in DEPARTURES] == ["fork-mid-swap"]
+    assert [departure.name for departure in DEPARTURES] == ["fork-mid-swap"], (
+        "the live departures changed: once a departing cell is fixed and its departure removed, "
+        "with its record struck, write the register's new counts here (SPEC-121)"
+    )
     entered = [cell for cell in table if entry_of(cell) is not None]
     held = [cell for cell in table if withheld(cell)]
     assert len(entered) == 1, "SPEC-116 resolved the two orphan-arm-in-close cells (was 3)"
@@ -1771,7 +1818,6 @@ def test_every_scheduled_pinned_cell_carries_the_strict_mark(
     }, planted
     live = _marked(test_model_cells._params())
     assert set(live) == {cell for cell in cells() if entry_of(cell) is not None}
-    assert len(live) == 1, live
     for cell, reason in live.items():
         entry = entry_of(cell)
         assert entry is not None and entry.name in reason, reason
