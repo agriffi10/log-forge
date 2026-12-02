@@ -1294,8 +1294,9 @@ def _abandon(span: Span) -> int:
     counted, and in the review's unforced race 3 events were both counted and delivered. The take
     is the detach :func:`_flush` and the sweep make, under the same lock. The span is marked
     closed, so a later append takes the orphan route, and abandoned, so that orphan keeps this
-    span's ids (:func:`log_foundry.api._log`). Popping the span from its context is out of scope
-    (``architecture.md`` §12), so it stays current there.
+    span's ids (:func:`log_foundry.api._log`). Popping the span from its context is out of scope,
+    so it stays current there: a recorded limit (``architecture.md`` §13, "A span whose close is
+    interrupted by a ``BaseException`` stays current in the caller's context").
 
     The span also leaves the registry (SPEC-091), so no sweep copies it again. On a thread that
     already holds the sweep hold, which a collector callback inside one does, the take is deferred

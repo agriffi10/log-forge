@@ -373,7 +373,13 @@ However, a setter that forks before it stores the event leaves that wait uncut. 
 backoffs do not wait until a `configure()` installs it again. A grandchild forked by another
 thread of such a child, while a lock-holding setter is still running, hangs on its first log. That
 is the generic hazard of forking while another thread holds a lock the caller's code owns
-(`architecture.md` §13).
+(`architecture.md` §13). An exception raised into library code from a signal handler, a
+finalizer or an audit hook can leave a library lock owned, and a later call that takes it then
+waits its budget or, given none, for good: a `with` whose `__exit__` the exception skipped or an
+instruction no exception-table range covers, with `config._sink_lock` left held among them, a
+handler's `shutdown()` inside `_FactorySink`'s claim read, a handler's echo inside
+`ConsoleWriter._lock`, and a handler inside an `Event`'s own lock (`architecture.md` §13,
+*An exception raised into library code from a signal handler, a finalizer or an audit hook can leave a library lock held or a close never made*, cases 1 to 4; SPEC-121).
 *Guarded:* the wall-clock half by `tests/test_worker.py` (against a wedged sink),
 `tests/test_sink_retry.py` (only the engine waits, derived over `sinks/`, SPEC-074),
 `tests/test_sinks_db_engine.py`, `tests/test_sinks_broker_engine.py` and `tests/test_socket_engine.py`
@@ -647,6 +653,15 @@ close after its write. The observable above is false in five more cases, each re
    has unwound by then, so the exit ignores marks on its own thread; after its grace for a mark
    leaked on another thread. Nothing a caller does avoids it, short of not interrupting the
    library with an exception raised from a signal handler.
+
+The observable is false in three more cases, where an exception raised into library code from a
+signal handler, a finalizer or an audit hook lands inside a section, each recorded in
+`architecture.md` §13, *An exception raised into library code from a signal handler, a finalizer or an audit hook can leave a library lock held or a close never made*: an interrupt between `_swap_sink`'s `took` of a displaced sink and
+the `release` that starts its closer leaves that sink, though it was given events, never closed
+(case 5); an interrupt on the clear of `config._sink_holder` leaves later changes on that thread
+read as re-entrant, so the sinks they displace are left open for the exit rather than closed by
+`shutdown()` (case 1); and a `KeyboardInterrupt` in `release()`'s preamble leaves a member neither
+owed nor closed, its entry in flight, so a later exit waits out its grace (case 6) (SPEC-121).
 *Guarded:* `tests/test_handed_sink_exit_close.py` that each handed sink nothing wrote to is closed
 once at exit by its owner, row by row of SPEC-112's table, never by `shutdown()`, within the
 exit's one closer grace, and not in a forked child that inherited it (SPEC-112);
@@ -1105,6 +1120,9 @@ malformed `traceparent` never reaches the event stream; adopting one grants no a
 
 *Observable:* the next root span after a released one starts a fresh trace with the prior
 baggage; a task's events carry its own `span_id`.
+*Recorded exceptions:* a `BaseException` raised while a span closes leaves that span current in
+the caller's context, so in that context the next root span is not a fresh trace
+(`architecture.md` §13, *A span whose close is interrupted by a `BaseException` stays current in the caller's context*; SPEC-121).
 *Guarded:* `tests/test_context.py`, `tests/test_trace_continuation.py`,
 `tests/test_decorator_async.py`.
 

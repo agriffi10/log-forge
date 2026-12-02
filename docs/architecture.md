@@ -1319,22 +1319,7 @@ an item leaves this list when a spec closes it, not because the arc names it.
 - ~~**A `span.end` built while another thread sweeps the span lands on a buffer already handed over, and is lost uncounted once the drain has taken it**~~ → **closed by SPEC-088**; struck and moved under *Resolved*.
 - ~~**A forked child's `health()` reports the parent's `orphan_lost` and `in_span_lost` as its own**~~ → **closed by SPEC-088**; struck and moved under *Resolved*.
 - ~~**The events of a call a `BaseException` cuts short are in no counter**~~ → **closed by SPEC-088**; struck and moved under *Resolved*.
-- **A `BaseException` raised while a span closes leaves that span current in the caller's
-  context** (found while authoring SPEC-088, 2026-11-15; invariant 9; no spec yet). `_end` pops
-  the span and the baggage scope after a guard that catches `Exception` only
-  (`decorator.py:683-692`), so an interrupt in `_close_span` skips both. Measured at `ae0b7674` by forcing a
-  `KeyboardInterrupt` from `end_event`, with the caller catching it and carrying on in the same
-  context: the function's span was still current, a later traced call recorded it as its parent,
-  a later level call was appended to its buffer, and a `flush()` delivered that buffer with no
-  `span.end`. ~~The open half~~ — struck the same day: as first filed, this item also said an
-  interrupt while a span *opens* leaves a baggage scope pushed, from reading `_begin`. A spec
-  review measured it false: after an interrupted open the baggage variable held the same object
-  and the span stack was empty. Unlikely to matter where an interrupt ends the process. SPEC-088
-  counts the interrupted close's buffer as lost and marks the span closed and abandoned, so a later
-  level call there goes to the orphan path on the span's own trace and span ids, but the span stays
-  current. **Closed by** popping the span and
-  the scope whatever the guard lets through, in a spec of its own; that this closes it is
-  unmeasured.
+- ~~**A `BaseException` raised while a span closes leaves that span current in the caller's context**~~ → **recorded by SPEC-121** in §13 (an interrupted span close leaves the span current); struck and moved under *Resolved*.
 - ~~**A JetStream `NATSSink` whose `publish_timeout` is shorter than half the flush interval loses the tail of a backlog batch**~~ → **closed by SPEC-102**; struck and moved under *Resolved*.
 - ~~**A JetStream `NATSSink` backlog batch whose delivery outlasts the worker's rounds still loses its tail**~~ → **closed by SPEC-114**; struck and moved under *Resolved*.
 - ~~**A dead sink whose target is already zero at the stop is handed the exit backlog in `batch_size` submissions, and its own per-batch lines are not aggregated**~~ → **closed by SPEC-103**; struck and moved under *Resolved*.
@@ -1569,75 +1554,12 @@ an item leaves this list when a spec closes it, not because the arc names it.
   cede order cannot be read at the announce, because the change has not yet decided; it needs the
   new line to say the installed sink may be armed again when the change keeps a sink, or a line
   written by the change itself once it cedes.
-- **A signal handler that interrupts `_FactorySink`'s claim read inside `yielding()` and calls
-  `shutdown()` still deadlocks** (SPEC-097's build; invariants 1 and 3; read from the code, not
-  reproduced). `flush()`, `shutdown()` and a sink-changing `configure()` wrap their wait in
-  `_lifecycle.yielding()`, which, on a thread running a `sink_factory`, takes that wrapper's
-  `_build_lock`, a plain `threading.Lock`, for one claim read as the block starts and one as it ends
-  (`_FactorySink._yield_start`, `_yield_end`). `shutdown()` enters `yielding()` before
-  `_shutdown_worker`'s ownership test, so a handler that interrupts the thread inside either read
-  and calls `shutdown()` waits on a lock its own thread holds. The lock is outside the ownership
-  oracle, and `tests/test_lock_oracle.py` records it with this residual as its reason. **Closed by**
-  `_build_lock` joining the oracle as an `RLock` with the ownership test made before `yielding()`,
-  or by `yielding()` not taking it on a thread that already holds it.
-- **`ConsoleWriter._lock` stays a plain lock, so a handler that echoes into a failing stream while
-  inside that section still deadlocks** (SPEC-097's build; invariants 1 and 3; read from the code,
-  not reproduced). The console echo counts a failed write under `ConsoleWriter._lock`, a plain
-  `threading.Lock` (`console.py`). No lifecycle call takes it, so SPEC-097 left it out of the
-  ownership oracle with that reason, recorded in `tests/test_lock_oracle.py`: its section is one
-  counter increment on the echo stream's failure path, and only an echoing level call made inside
-  it waits on it. A signal handler or finalizer that interrupts a thread inside that section and
-  makes a level call whose echo also fails waits on the lock its own thread holds, for good.
-  **Closed by** the lock becoming an `RLock`, re-entered for the one increment, or the count taking
-  no lock.
-- **A handler landing inside an `Event`'s own lock and setting that `Event` waits on its own
-  thread** (SPEC-097's frame-2 diff review, m2; invariants 1 and 3; read from the code, not
-  reproduced). A `threading.Event` holds its internal lock, a plain `Lock`, for the few bytecodes
-  of its own `wait()`, `set()` or `clear()`, never across the wait itself. A signal handler or
-  finalizer that lands in those bytecodes and makes a lifecycle call that sets the same `Event`
-  waits on a lock its own thread holds, for good. The one site enumerated is a `flush()` inside a
-  flush marker's wait, which `_calls_here.flushing` holds (FR-004); no other `Event` is. Since
-  SPEC-098 a stop's entry sets every sink's own event, so a handler landing inside a sink's backoff
-  wait on its event and calling `shutdown()` has the same shape; it had it before too, on
-  `_state._stop`, which was then the sink's signal, so this is not a new class. The
-  ownership oracle exempts `Event` as a category rather than giving each a row, and
-  `EVENT_REASON` in `tests/test_lock_oracle.py` records why and points here. **Closed by** a roster
-  of the `Event`s a lifecycle call sets or waits on, each with the threads that can be inside its
-  lock, and a held call for each one a handler can reach, as the flush marker's is.
-- **An interrupt between `_swap_sink`'s `took` of a displaced sink and the `release` that starts
-  its closer loses that sink's close** (found by SPEC-097's interrupt corpus; invariant 5). The
-  swap marks the sink it displaced as taken (`_Keep.took`) and takes it off the owed record in the
-  arguments of that `release`; a `KeyboardInterrupt` in that span once the take has run leaves the
-  sink off the record with no closer, so the exit never closes it, though it was given events. The code
-  predates SPEC-097, unchanged from `c9068a46`, whose run never reached the window because its
-  stop ran inline first. `tests/test_change_interrupts.py` excuses those rows by a span it derives
-  from `_swap_sink`'s AST, requiring each to fail that one check alone. **Closed by** the take and
-  the closer's start becoming one step an interrupt cannot split, or a take that puts the sink
-  back when its closer never started.
-- **An interrupt on the statements that release `config._sink_lock` or clear `_sink_holder` can
-  leave one of them set** (SPEC-097's final execution review; invariant 5). `_change_sink` releases
-  each in a `finally` of its own, outside the end section, so nothing else leaves either set, and
-  the corpus excuses only rows on those statements, read from the AST. An interrupt on the release
-  itself still leaves the lock held, so every later `configure(sink=...)` waits out its swap
-  budget and runs unserialized with a `pending` line; one on the holder's clear leaves the holder
-  set, so every later `configure(sink=...)` on that thread is read as re-entrant and leaves the
-  sink it displaced open for the exit. A real signal between `acquire` returning and its store
-  into `serialized`, on the same line, would leak the lock too, and no trace event lands there, so
-  the corpus cannot reach it. **Closed by** nothing a Python statement order offers; likely by the
-  lock and the holder being released by a context manager implemented in C, or by the deletion of
-  `_sink_lock` and `_sink_holder` that *The command path's deletion half* above owes.
-- **An interrupt can skip a `with` statement's `__exit__` and leave a library lock owned** (found
-  by SPEC-097's interrupt corpus; invariants 1 and 3). An exception raised on a `with` line as its
-  exit runs, before `__exit__` is called, leaves the lock owned (CPython gh-74174, the reason the
-  corpus cites), and CPython leaves some instructions inside a `with` body in no exception-table
-  range, an inlined comprehension's filter jump on 3.13, so an exception raised there leaves the
-  frame without running `__exit__`. Either way the interrupted thread owns a library lock it will
-  never release: every other thread that takes it waits, and every lifecycle call on that thread
-  reads itself in a section and is held with no section end to run it. The corpus excuses both
-  shapes by reasons it derives, the `with` lines from the AST and the uncovered lines from
-  `dis.Bytecode(...).exception_entries`. **Closed by** a CPython fix for the class, or by stating
-  it in §13 as a constraint of interrupting Python code that holds a lock; no statement order
-  inside the library reaches it.
+- ~~**A signal handler that interrupts `_FactorySink`'s claim read inside `yielding()` and calls `shutdown()` still deadlocks**~~ → **recorded by SPEC-121** in §13 (the interrupt entry, case 2); struck and moved under *Resolved*.
+- ~~**`ConsoleWriter._lock` stays a plain lock, so a handler that echoes into a failing stream while inside that section still deadlocks**~~ → **recorded by SPEC-121** in §13 (the interrupt entry, case 3); struck and moved under *Resolved*.
+- ~~**A handler landing inside an `Event`'s own lock and setting that `Event` waits on its own thread**~~ → **recorded by SPEC-121** in §13 (the interrupt entry, case 4); struck and moved under *Resolved*.
+- ~~**An interrupt between `_swap_sink`'s `took` of a displaced sink and the `release` that starts its closer loses that sink's close**~~ → **recorded by SPEC-121** in §13 (the interrupt entry, case 5); struck and moved under *Resolved*.
+- ~~**An interrupt on the statements that release `config._sink_lock` or clear `_sink_holder` can leave one of them set**~~ → **recorded by SPEC-121** in §13 (the interrupt entry's case 1, folded with the skipped-`__exit__` item); struck and moved under *Resolved*.
+- ~~**An interrupt can skip a `with` statement's `__exit__` and leave a library lock owned**~~ → **recorded by SPEC-121** in §13 (the interrupt entry, case 1); struck and moved under *Resolved*.
 - ~~**An audit hook that refuses `sys._getframe` makes `configure(sink=...)` raise outside its documented `Raises:`**~~ → **closed by SPEC-112**; struck and moved under *Resolved*.
 - **A stop on a library thread deferred to a blocked first taker runs with timeout 0, its own
   timeout discarded** (read from `run_deferred_stops` against FR-002's Deferred clause, not
@@ -1765,33 +1687,7 @@ an item leaves this list when a spec closes it, not because the arc names it.
   then `shutdown()`, print `after=200 written=201 A.closes=1`, each round's displaced `W` held
   strongly by both records. No event is lost and A is closed once; the cost is memory. **Closed
   by** no spec yet.
-- **A `KeyboardInterrupt` in `release()`'s preamble leaves a taken entry in flight for good**
-  (found by SPEC-101's last diff review; invariant 5; measured at `03a6e6b5` and at `8b509f97`,
-  identically, so not introduced by SPEC-101; unfixed under the audit scope freeze). A caller that
-  hands `release()` an entry it took has given up its own put-back before `release()` opens the
-  `try` that discharges that entry: `_close_owed` drops the sink from `undischarged` and then
-  calls `_close_taken`, or `release(..., detached=True)` for a `GRACED` entry, and
-  `_release_ordered` pops the member off its list. Between the hand-off and that `try`,
-  `release()` runs calls and a contended lock: `releasable()`, `_close_clock()` (which takes
-  `_state._owned_lock`), `_release_depth()` and `_active_keep()`. Measured with a real SIGINT: a
-  caller's wrapper whose `close()` has a helper thread hold `_owned_lock` for 1 s, and a timer
-  that sends SIGINT. In 3 of 3 runs the interrupt landed in `releasable()` under an ordered
-  member's `release()`, and the member ended neither owed nor closed, its entry in flight, so the
-  next `shutdown(timeout=1.0)` took 1.01 s. The holder's own release from `_close_owed` has the
-  same shape, so `_close_owed`'s docstring, which says its residual window "contains no call", is
-  wrong; it is left as is under the freeze. Two narrower windows are of the same class. On the
-  inline path with no taken entry, `release()` registers the `INLINE` entry before
-  `prior = _active_keep()`, a call, so an interrupt there leaves that entry in flight. And on the
-  refused and no-thread branches, from `release()`'s `finish` of the holder's entry through
-  `_release_ordered_alone`'s `take_ordered` to `_release_ordered`'s `try`, an interrupt leaves an
-  ordered member attached behind a holder that is neither owed nor in flight; that is reachable
-  only when a closer thread will not start or a forked child refuses the release. No event is
-  lost; the cost is a close never performed and a later exit that waits out its grace. **Closed
-  by** no spec yet: the structural closure makes the hand-off the first statement inside the
-  `try` that owns the discharge, with `release()` taking its pair off the caller's list once its
-  preamble is done and its `try` is open, for `_close_owed`'s `undischarged` too; the inline
-  path swaps the `register` and `_active_keep()` lines; and both refused and no-thread branches
-  put back `take_ordered(sink)` in an `except BaseException`.
+- ~~**A `KeyboardInterrupt` in `release()`'s preamble leaves a taken entry in flight for good**~~ → **recorded by SPEC-121** in §13 (the interrupt entry, case 6); struck and moved under *Resolved*.
 
 - ~~**`SQSSink`'s class docstring lists none of its three FIFO attributes**~~ → **closed by SPEC-111**; struck and moved under *Resolved*.
 
@@ -2367,6 +2263,119 @@ an item leaves this list when a spec closes it, not because the arc names it.
 
 ### Resolved
 
+- ~~**A `BaseException` raised while a span closes leaves that span current in the caller's
+  context**~~ (found while authoring SPEC-088, 2026-11-15; invariant 9; no spec yet). `_end` pops
+  the span and the baggage scope after a guard that catches `Exception` only
+  (`decorator.py:683-692`), so an interrupt in `_close_span` skips both. Measured at `ae0b7674` by forcing a
+  `KeyboardInterrupt` from `end_event`, with the caller catching it and carrying on in the same
+  context: the function's span was still current, a later traced call recorded it as its parent,
+  a later level call was appended to its buffer, and a `flush()` delivered that buffer with no
+  `span.end`. ~~The open half~~ — struck the same day: as first filed, this item also said an
+  interrupt while a span *opens* leaves a baggage scope pushed, from reading `_begin`. A spec
+  review measured it false: after an interrupted open the baggage variable held the same object
+  and the span stack was empty. Unlikely to matter where an interrupt ends the process. SPEC-088
+  counts the interrupted close's buffer as lost and marks the span closed and abandoned, so a later
+  level call there goes to the orphan path on the span's own trace and span ids, but the span stays
+  current. **Closed by** popping the span and
+  the scope whatever the guard lets through, in a spec of its own; that this closes it is
+  unmeasured.
+  → **recorded by SPEC-121** (2026-12-01) in §13, as the entry on a span whose close is interrupted,
+  with its remedy: after catching such an exception, run later work in a fresh context, since the
+  span is not popped. Invariant 9 gains its first recorded exception for it.
+- ~~**A signal handler that interrupts `_FactorySink`'s claim read inside `yielding()` and calls
+  `shutdown()` still deadlocks**~~ (SPEC-097's build; invariants 1 and 3; read from the code, not
+  reproduced). `flush()`, `shutdown()` and a sink-changing `configure()` wrap their wait in
+  `_lifecycle.yielding()`, which, on a thread running a `sink_factory`, takes that wrapper's
+  `_build_lock`, a plain `threading.Lock`, for one claim read as the block starts and one as it ends
+  (`_FactorySink._yield_start`, `_yield_end`). `shutdown()` enters `yielding()` before
+  `_shutdown_worker`'s ownership test, so a handler that interrupts the thread inside either read
+  and calls `shutdown()` waits on a lock its own thread holds. The lock is outside the ownership
+  oracle, and `tests/test_lock_oracle.py` records it with this residual as its reason. **Closed by**
+  `_build_lock` joining the oracle as an `RLock` with the ownership test made before `yielding()`,
+  or by `yielding()` not taking it on a thread that already holds it.
+  → **recorded by SPEC-121** (2026-12-01) in §13, as case 2 of the entry on an exception raised into
+  library code from a signal handler, a finalizer or an audit hook. Invariant 3 records the
+  exception: the handler's `shutdown()` waits on `_build_lock` for good. Invariant 1 owes none,
+  since a deadlock raises nothing to the caller.
+- ~~**`ConsoleWriter._lock` stays a plain lock, so a handler that echoes into a failing stream while
+  inside that section still deadlocks**~~ (SPEC-097's build; invariants 1 and 3; read from the code,
+  not reproduced). The console echo counts a failed write under `ConsoleWriter._lock`, a plain
+  `threading.Lock` (`console.py`). No lifecycle call takes it, so SPEC-097 left it out of the
+  ownership oracle with that reason, recorded in `tests/test_lock_oracle.py`: its section is one
+  counter increment on the echo stream's failure path, and only an echoing level call made inside
+  it waits on it. A signal handler or finalizer that interrupts a thread inside that section and
+  makes a level call whose echo also fails waits on the lock its own thread holds, for good.
+  **Closed by** the lock becoming an `RLock`, re-entered for the one increment, or the count taking
+  no lock.
+  → **recorded by SPEC-121** (2026-12-01) in §13, as case 3 of the entry on an exception raised into
+  library code from a signal handler, a finalizer or an audit hook. Invariant 3 records the
+  exception: the handler's level call waits on `ConsoleWriter._lock` for good. Invariant 1 owes
+  none.
+- ~~**A handler landing inside an `Event`'s own lock and setting that `Event` waits on its own
+  thread**~~ (SPEC-097's frame-2 diff review, m2; invariants 1 and 3; read from the code, not
+  reproduced). A `threading.Event` holds its internal lock, a plain `Lock`, for the few bytecodes
+  of its own `wait()`, `set()` or `clear()`, never across the wait itself. A signal handler or
+  finalizer that lands in those bytecodes and makes a lifecycle call that sets the same `Event`
+  waits on a lock its own thread holds, for good. The one site enumerated is a `flush()` inside a
+  flush marker's wait, which `_calls_here.flushing` holds (FR-004); no other `Event` is. Since
+  SPEC-098 a stop's entry sets every sink's own event, so a handler landing inside a sink's backoff
+  wait on its event and calling `shutdown()` has the same shape; it had it before too, on
+  `_state._stop`, which was then the sink's signal, so this is not a new class. The
+  ownership oracle exempts `Event` as a category rather than giving each a row, and
+  `EVENT_REASON` in `tests/test_lock_oracle.py` records why and points here. **Closed by** a roster
+  of the `Event`s a lifecycle call sets or waits on, each with the threads that can be inside its
+  lock, and a held call for each one a handler can reach, as the flush marker's is.
+  → **recorded by SPEC-121** (2026-12-01) in §13, as case 4 of the entry on an exception raised into
+  library code from a signal handler, a finalizer or an audit hook. Invariant 3 records the
+  exception: the handler waits on the `Event`'s own lock for good. Invariant 1 owes none.
+- ~~**An interrupt between `_swap_sink`'s `took` of a displaced sink and the `release` that starts
+  its closer loses that sink's close**~~ (found by SPEC-097's interrupt corpus; invariant 5). The
+  swap marks the sink it displaced as taken (`_Keep.took`) and takes it off the owed record in the
+  arguments of that `release`; a `KeyboardInterrupt` in that span once the take has run leaves the
+  sink off the record with no closer, so the exit never closes it, though it was given events. The code
+  predates SPEC-097, unchanged from `c9068a46`, whose run never reached the window because its
+  stop ran inline first. `tests/test_change_interrupts.py` excuses those rows by a span it derives
+  from `_swap_sink`'s AST, requiring each to fail that one check alone. **Closed by** the take and
+  the closer's start becoming one step an interrupt cannot split, or a take that puts the sink
+  back when its closer never started.
+  → **recorded by SPEC-121** (2026-12-01) in §13, as case 5 of the entry on an exception raised into
+  library code from a signal handler, a finalizer or an audit hook. Invariant 5 records the
+  exception: the displaced sink was given events and is never closed.
+- ~~**An interrupt on the statements that release `config._sink_lock` or clear `_sink_holder` can
+  leave one of them set**~~ (SPEC-097's final execution review; invariant 5). `_change_sink` releases
+  each in a `finally` of its own, outside the end section, so nothing else leaves either set, and
+  the corpus excuses only rows on those statements, read from the AST. An interrupt on the release
+  itself still leaves the lock held, so every later `configure(sink=...)` waits out its swap
+  budget and runs unserialized with a `pending` line; one on the holder's clear leaves the holder
+  set, so every later `configure(sink=...)` on that thread is read as re-entrant and leaves the
+  sink it displaced open for the exit. A real signal between `acquire` returning and its store
+  into `serialized`, on the same line, would leak the lock too, and no trace event lands there, so
+  the corpus cannot reach it. **Closed by** nothing a Python statement order offers; likely by the
+  lock and the holder being released by a context manager implemented in C, or by the deletion of
+  `_sink_lock` and `_sink_holder` that *The command path's deletion half* above owes.
+  → **recorded by SPEC-121** (2026-12-01) in §13, folded into case 1 of the entry on an exception
+  raised into library code from a signal handler, a finalizer or an audit hook, beside the skipped
+  `__exit__` it is a statement-level instance of. Its text supports invariant 5, not invariant 3
+  (the census corrected the triage): a lock left held makes later changes wait their budget, which
+  invariant 3 records with case 1, and a holder left set leaves the sinks later changes displace
+  open for the exit, which invariant 5 records.
+- ~~**An interrupt can skip a `with` statement's `__exit__` and leave a library lock owned**~~ (found
+  by SPEC-097's interrupt corpus; invariants 1 and 3). An exception raised on a `with` line as its
+  exit runs, before `__exit__` is called, leaves the lock owned (CPython gh-74174, the reason the
+  corpus cites), and CPython leaves some instructions inside a `with` body in no exception-table
+  range, an inlined comprehension's filter jump on 3.13, so an exception raised there leaves the
+  frame without running `__exit__`. Either way the interrupted thread owns a library lock it will
+  never release: every other thread that takes it waits, and every lifecycle call on that thread
+  reads itself in a section and is held with no section end to run it. The corpus excuses both
+  shapes by reasons it derives, the `with` lines from the AST and the uncovered lines from
+  `dis.Bytecode(...).exception_entries`. **Closed by** a CPython fix for the class, or by stating
+  it in §13 as a constraint of interrupting Python code that holds a lock; no statement order
+  inside the library reaches it.
+  → **recorded by SPEC-121** (2026-12-01) in §13, as case 1 of the entry on an exception raised into
+  library code from a signal handler, a finalizer or an audit hook, the item's own closer: no
+  statement order inside the library reaches it. Invariant 3 records the exception: every later
+  taker of the owned lock waits for good. Invariant 1 owes none, since a deadlock raises nothing to
+  the caller.
 - ~~**A child forked while a sink change is in flight sends its spans to the old sink and its orphan
   logs to the new one**~~ (2026-11-14 audit, finding 6; invariants 12 and 6). `_clear_after_fork`
   clears the swap token and re-arms the worker's sink (`_lifecycle.py:1749`, `:1764-1766`), and
@@ -2410,6 +2419,37 @@ an item leaves this list when a spec closes it, not because the arc names it.
   `lost-but-held` as the departure `reply-counted-lost` in `tests/conformance_pins.py`, whose record
   is that decision's quoted answer. No invariant exception is owed: invariant 2 already states that
   a sink's `failed` is an upper bound.
+- ~~**A `KeyboardInterrupt` in `release()`'s preamble leaves a taken entry in flight for good**~~
+  (found by SPEC-101's last diff review; invariant 5; measured at `03a6e6b5` and at `8b509f97`,
+  identically, so not introduced by SPEC-101; unfixed under the audit scope freeze). A caller that
+  hands `release()` an entry it took has given up its own put-back before `release()` opens the
+  `try` that discharges that entry: `_close_owed` drops the sink from `undischarged` and then
+  calls `_close_taken`, or `release(..., detached=True)` for a `GRACED` entry, and
+  `_release_ordered` pops the member off its list. Between the hand-off and that `try`,
+  `release()` runs calls and a contended lock: `releasable()`, `_close_clock()` (which takes
+  `_state._owned_lock`), `_release_depth()` and `_active_keep()`. Measured with a real SIGINT: a
+  caller's wrapper whose `close()` has a helper thread hold `_owned_lock` for 1 s, and a timer
+  that sends SIGINT. In 3 of 3 runs the interrupt landed in `releasable()` under an ordered
+  member's `release()`, and the member ended neither owed nor closed, its entry in flight, so the
+  next `shutdown(timeout=1.0)` took 1.01 s. The holder's own release from `_close_owed` has the
+  same shape, so `_close_owed`'s docstring, which says its residual window "contains no call", is
+  wrong; it is left as is under the freeze. Two narrower windows are of the same class. On the
+  inline path with no taken entry, `release()` registers the `INLINE` entry before
+  `prior = _active_keep()`, a call, so an interrupt there leaves that entry in flight. And on the
+  refused and no-thread branches, from `release()`'s `finish` of the holder's entry through
+  `_release_ordered_alone`'s `take_ordered` to `_release_ordered`'s `try`, an interrupt leaves an
+  ordered member attached behind a holder that is neither owed nor in flight; that is reachable
+  only when a closer thread will not start or a forked child refuses the release. No event is
+  lost; the cost is a close never performed and a later exit that waits out its grace. **Closed
+  by** no spec yet: the structural closure makes the hand-off the first statement inside the
+  `try` that owns the discharge, with `release()` taking its pair off the caller's list once its
+  preamble is done and its `try` is open, for `_close_owed`'s `undischarged` too; the inline
+  path swaps the `register` and `_active_keep()` lines; and both refused and no-thread branches
+  put back `take_ordered(sink)` in an `except BaseException`.
+  → **recorded by SPEC-121** (2026-12-01) in §13, as case 6 of the entry on an exception raised into
+  library code from a signal handler, a finalizer or an audit hook. Invariant 5 records the
+  exception: the member is neither owed nor closed, and a later exit waits out its grace.
+  `_close_owed`'s docstring no longer says its residual window contains no call.
 - ~~**Two timing tests fail `test (py3.12)` on a loaded 4-CPU runner**~~ (invariants 3 and 2, as below;
   found by SPEC-100's session on 2026-11-24, watching `main` after Dependabot PR #419, whose diff
   `git diff 5d0e7f68 96252937` touches only `poetry.lock`; unfixed under the audit scope freeze
@@ -6865,6 +6905,56 @@ and a third copy is a fork with no merge.
   maintainer re-runs a job that fails it, and a failure that repeats on a re-run is a finding. The
   nightly soak's own exposure is still open in §12. Measurements: §12 *Resolved*, *Two timing tests
   fail…*.
+- **An exception raised into library code from a signal handler, a finalizer or an audit hook can
+  leave a library lock held or a close never made.** Such an exception lands between two
+  bytecodes of whatever the interrupted thread was running, and when that is a library section,
+  no order of Python statements inside it makes it safe: CPython can raise on a `with` line before
+  `__exit__` is called, and some instructions inside a `with` body are covered by no
+  exception-table range. Six cases are recorded, each found by SPEC-097's interrupt corpus or
+  build, or by a later review:
+
+  1. **A lock left owned.** An exception raised as a `with` statement's exit runs (CPython
+     gh-74174), or on an instruction no exception-table range covers, such as an inlined
+     comprehension's filter jump on 3.13, leaves a library lock owned: every other thread that
+     takes it waits for good, and every lifecycle call on that thread reads itself in a section.
+     The same class, at the statement level: an interrupt on `_change_sink`'s release of
+     `config._sink_lock` leaves it held, so every later `configure(sink=...)` waits out its swap
+     budget and runs unserialized; one on the clear of `_sink_holder` leaves every later change on
+     that thread read as re-entrant, so the sink it displaces is left open for the exit rather
+     than closed by `shutdown()`.
+  2. **A factory's claim read.** A handler that interrupts `_FactorySink`'s claim read inside
+     `yielding()` and calls `shutdown()` waits for good on `_build_lock`, which its own thread
+     holds.
+  3. **The console echo's count.** A handler or finalizer that interrupts a thread inside
+     `ConsoleWriter._lock`'s one increment and makes a level call whose echo also fails waits for
+     good on that lock.
+  4. **An `Event`'s own lock.** A handler landing in the few bytecodes of an `Event`'s `wait()`,
+     `set()` or `clear()` that makes a lifecycle call setting that same `Event`, such as a
+     `shutdown()` from inside a sink's backoff wait, waits for good on the `Event`'s internal lock.
+  5. **A displaced sink's close.** An interrupt between `_swap_sink`'s `took` of a displaced sink
+     and the `release` that starts its closer takes the sink off the owed record with no closer,
+     so the exit never closes it, though it was given events.
+  6. **A taken entry in flight.** A `KeyboardInterrupt` in `release()`'s preamble, which runs calls
+     and can wait on a contended lock before the `try` that discharges the entry, leaves that entry
+     in flight for good: the member is neither owed nor closed, and a later exit waits out its
+     grace on it. `_close_owed`'s hand-off has the same shape.
+
+  Where the exception ends the process, as an unhandled Ctrl-C does, nothing is lost that the exit
+  would not lose. *Remedy:* a program that catches such an exception and carries on installs a
+  handler that records the signal and returns, and acts on it outside the library's calls; the
+  library's own held calls cover a `shutdown()` made from a handler, but not these windows.
+  `tests/test_change_interrupts.py` excuses cases 1 and 5 by reasons it derives from the code, and
+  `tests/test_lock_oracle.py` records cases 2 to 4 as the reasons its locks are outside the
+  ownership oracle. Measurements: §12 *Resolved*, under each case's item.
+- **A span whose close is interrupted by a `BaseException` stays current in the caller's context.** `_end` pops the span and its baggage scope after a guard that catches `Exception`
+  only, so a `BaseException` raised in `_close_span`, a `KeyboardInterrupt` for one, skips both.
+  A caller that catches it and carries on in the same context finds the span still current: a
+  later traced call records it as its parent, and a later level call takes the orphan path on the
+  span's own trace and span ids, since SPEC-088 marks the span closed and abandoned and counts its
+  buffer as lost. *Remedy:* after catching such an exception, run later work in a fresh context
+  (a new thread or task, or `contextvars.Context().run`), since the span is not popped. Where the
+  exception ends the process, nothing depends on it. Measurements: §12 *Resolved*, *A
+  `BaseException` raised while a span closes…*.
 
 ---
 

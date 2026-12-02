@@ -6777,9 +6777,12 @@ def _close_owed(
     Each entry is dropped from that set immediately **before** its close is handed off, and the
     ``try`` opens on the line after the take rather than after the inline choice — an interrupt
     inside :func:`_inline_close_choice` leaked every entry the take had just made. The residual
-    window is the few bytecodes between the drop and the call — the same narrow shape SPEC-050
-    FR-002 accepted for the count this replaced, and for the same reason: it contains no call, so
-    nothing but a real signal storm can land in it.
+    window runs from the drop to the ``try`` inside the release that discharges the entry: the
+    hand-off, and then ``release()``'s preamble, which runs calls and can wait on a contended lock.
+    An interrupt that lands there leaves the entry in flight for good, neither owed nor closed, and
+    a later exit waits out its grace on it. That is a recorded limit (``architecture.md`` §13, the
+    entry on an exception raised into library code from a signal handler, a finalizer or an audit
+    hook, case 6).
 
     **The take declines while the current signal is an unset event the worker built since the
     stop's entry published** (:func:`_take_declines`). It then takes nothing, records the worker
