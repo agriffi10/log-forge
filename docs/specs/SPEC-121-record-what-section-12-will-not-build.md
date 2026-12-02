@@ -44,7 +44,7 @@ an item by its bold lead. **#38 and #61 need nothing** (closed by SPEC-119 FR-00
 under §12 *Resolved*), **nor does #59** (closed by SPEC-112, under *Resolved*, pointing at §13's
 *`shutdown()`'s timeout bounds the drain, not the sink's `close()`*).
 
-**Andrew's answers this spec carries.** On #48 he chose, on 2026-12-02, "Add a departure form
+**Andrew's answers this spec carries.** On #48 he chose, on 2026-12-01, "Add a departure form
 (Recommended)": the `fork-mid-swap` cell stays a strict expected failure at `ChildBroken:two-sinks`
 and its record quotes the §13 entry verbatim. #51, #66, #32 and #76 were reported to him with their
 evidence and none needed a ruling (*Revision history*). #51 is his ruling of 2026-11-16, "Lost,
@@ -94,7 +94,8 @@ one sweep in FR-001 can only prove its claim once every move has been made.
     survives every library mutant…* shares the `dead_entry_and_lander` fixture with #76's new
     sighting, but is about mutant survival, not a failure.
 - **The history tiers** are not edited: `docs/spec-delivery/`, `docs/specs/` other than this spec,
-  `docs/audits/` (the triage page included), `docs/release-notes/`, and the text of §12's
+  `docs/audits/` (the triage page too, except its §3 row R, which FR-001 marks landed, as
+  SPEC-120 marked row E), `docs/release-notes/`, and the text of §12's
   *Resolved* entries other than the moved items' own.
 - **`FILED_NIGHTS` values** in `tests/soak_known.py` stay as they are: they are history, and no
   gate ties a value to an open lead (`46248424269-1` already names a struck lead).
@@ -153,7 +154,11 @@ AST as at `origin/main` once docstrings are removed, and the test names collecte
 differ only where FR-008 says.
 
 **The arc closes.** `docs/specs/ARCS.md`'s *The 2026-11-30 section 12 triage* section gains a
-sentence that the arc closed at its ten specs, SPEC-112 to SPEC-121, with no per-spec row.
+sentence that the arc closed at its ten specs, SPEC-112 to SPEC-121, with no per-spec row. The
+triage page's §3 row R is marked landed as SPEC-120 marked row E: "Landed as SPEC-121", that every
+RECORD and FOLD row is under §12 *Resolved*, and what stays open: #76, the soak half of the timing
+item (FR-008) and the item on a `sink_factory` that returns a sink the library is closing (FR-004).
+The page's §1 table is left as it stands.
 
 #### Acceptance Criteria:
 
@@ -176,7 +181,10 @@ sentence that the arc closed at its ten specs, SPEC-112 to SPEC-121, with no per
       `tests/test_soak_future_edits.py` and `tests/test_soak_known.py`, each listed in the delivery
       doc.
 - [ ] `docs/specs/ARCS.md`'s triage section says the arc closed at SPEC-112 to SPEC-121 and adds no
-      per-spec row; the triage page is unchanged.
+      per-spec row.
+- [ ] The triage page's §3 row R reads "Landed as SPEC-121", in row E's style, and names what stays
+      open: #76, the soak half of the timing item, and the item on a `sink_factory` that returns a
+      sink the library is closing; its §1 table and every other line of the page are unchanged.
 - [ ] Serves no invariant: it is register, prose and hygiene, judged by the completion ritual's
       rules; the records it governs are FR-002 to FR-008's.
 
@@ -461,7 +469,7 @@ Three registers tie a test to a §12 lead, and each would turn the suite red the
 left `### Open` (census §2): `tests/model_pins.py` (#48), `tests/conformance_pins.py` (#51) and
 `tests/soak_known.py` (#66).
 
-**#48: the model register gains a departure form** (Andrew, "Add a departure form", 2026-12-02).
+**#48: the model register gains a departure form** (Andrew, "Add a departure form (Recommended)", 2026-12-01).
 `Departure` (Data Model) names cells, their exact verdict and a record, a file and a phrase quoted
 from it verbatim, as the conformance register's departure does. `fork-mid-swap` leaves `PINS` and
 becomes a departure at `ChildBroken:two-sinks`, its record `docs/architecture.md` and FR-003's #48
@@ -481,7 +489,7 @@ The working-rules decision *A red adversarial cell is pinned to its open item at
 and a pin moves only after the owner hears why* is revised in place: a red cell the design accepts,
 recorded in §13, is held as a departure at its exact verdict with its record quoted; turning a pin
 into a departure is a pin move and needs the owner's hearing. Its History gains an entry dated
-2026-12-02 citing Andrew's "Add a departure form".
+2026-12-01 citing "Add a departure form (Recommended)", Andrew, 2026-12-01.
 
 **#51: its conformance pin becomes a departure.** `reply-counted-lost`'s two rows
 (`PostgresSink[borrowed]-reply-lost`, `RabbitMQSink[borrowed]-taken-then-raised`) move from `PINS`
@@ -536,7 +544,7 @@ names #66's §13 entry; §12 *Resolved*'s SPEC-095 entry is history and stays.
 - [ ] Each check above, broken once, turns its fixture red and is reverted; the delivery doc lists
       every mutant and its killing test.
 - [ ] The pin decision's fence and entry describe departures, and its History's newest entry, dated
-      2026-12-02, cites "Add a departure form" (Andrew, 2026-12-02).
+      2026-12-01, cites "Add a departure form (Recommended)", Andrew, 2026-12-01.
 - [ ] `conformance_pins.PINS` is empty, `reply-counted-lost` is a departure at `("lost-but-held",)`
       whose phrase `Lost, flush falsy (Recommended)` is in its record file, and
       `test_the_register_is_sound_over_the_repository` passes; the resend decision states the ruling
@@ -654,5 +662,5 @@ them.
   through `sink_factory=`; #76's premise failed on CI, so it stays open; #47 and #18 owe no
   invariant exception (FR-004); `sink_factory=` is not offered as a remedy for #33 or #48, which the
   triage's destination text offered unmeasured.
-- 2026-12-02, Andrew's ruling on #48, "Add a departure form (Recommended)", written as settled in
+- 2026-12-01, Andrew's ruling on #48 (about 22:20 EST), "Add a departure form (Recommended)", written as settled in
   FR-008; #51, #66, #32 and #76 were reported to him and needed no ruling.
