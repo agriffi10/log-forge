@@ -1128,60 +1128,14 @@ itself stays here until a spec resolves it or a change moves it to §13.
   or by a decision that the shape is right.
 - ~~**A forked child's `NATSSink` refuses rather than reconnects**~~ → **recorded by SPEC-121** in §13 (a forked child's `NATSSink` refuses; build a child's own with `sink_factory=`); struck and moved under *Resolved*.
 - ~~**A forked child's `SQLiteSink` refuses rather than reopens**~~ → **recorded by SPEC-121** in §13 (the macOS `SIGSEGV` entry, now naming a child's `SQLiteSink`); struck and moved under *Resolved*.
-- **A driver reader that dies while the status stays CONNECTED is invisible to the probe**
-  (SPEC-061 FR-002, the residual; invariant 7). The driver still cancels PONG futures of its own
-  (`drain()`, `Subscription._drain`, and after a reconnect), and a reader task that ends while
-  `is_connected` stays true makes `flush()` return without a round trip. The sink's answer rule
-  cannot see that from the public API, and nothing it may call can. A `client.close()` cancelled
-  at the close deadline (FR-004 step 2) leaves the same shape from the other side: the driver's
-  transport may still be open, so the socket can outlive `close()` until the process exits.
-  **Closed by** the driver exposing whether its reader is alive, or a last-heard-from timestamp,
-  as public API.
-- **A `NATSSink` whose driver has spent its reconnect budget is closed for good** (SPEC-061, Out of
-  Scope; invariant 7). Once `max_reconnect_attempts` is exhausted the driver closes the client and
-  the sink refuses every call, reported rather than silent, until the process restarts. **Closed
-  by** a sink that rebuilds its client after the budget is spent, under a bound, which is its own
-  spec because a rebuild during an outage is a reconnect loop of the sink's own.
+- ~~**A driver reader that dies while the status stays CONNECTED is invisible to the probe**~~ → **recorded by SPEC-121** in §13 (a `NATSSink` cannot see a dead driver reader); struck and moved under *Resolved*.
+- ~~**A `NATSSink` whose driver has spent its reconnect budget is closed for good**~~ → **recorded by SPEC-121** in §13 (a `NATSSink` past its reconnect budget refuses until restart); struck and moved under *Resolved*.
 - ~~**A timed-out JetStream publish is not retried, and cannot safely be**~~ → **closed by SPEC-114**; struck and moved under *Resolved*.
 - ~~**`GooglePubSubSink.close()`'s bound does not cover an unboundable future**~~ → **closed by SPEC-094**; struck and moved under *Resolved*.
-- **A `RotatingFileSink` whose rotation keeps failing retries it once per event** (SPEC-048
-  FR-006). The absorbed failure re-seeds `_size` from a file already over `max_bytes`, so the size
-  trigger stays true and every later event attempts a close, a rename, a reopen and a `getsize` on
-  the drain thread — measured 598 attempts over 600 events. Nothing is lost or duplicated, and the
-  *diagnostic* is damped to one line per outage on `PostgresSink._reconnect_if_broken`'s rule, so
-  what remains is I/O rather than noise. The time trigger is already damped by its re-arm.
-  **Closed by** deferring the next attempt until the file has grown by another `max_bytes`, which
-  trades a rotation the caller asked for against the retry cost.
-- **`MongoDBSink` bounds `pymongo`'s socket wait at 30 s; the server-selection wait stays the
-  driver's** (SPEC-049 FR-005). `pymongo`'s `socketTimeoutMS` default is `None` — a read that
-  never returns holds the drain thread for good; SPEC-049's authoring measured `emit` at 60.66 s
-  for two attempts against a peer that accepts TCP and never replies, 3.12 s with a bound. The
-  library forwards `socketTimeoutMS=30000` (`DEFAULT_SOCKET_TIMEOUT`) only when neither
-  `socket_timeout=` nor the URI's query names one — the default never overrides a value the caller
-  wrote, an explicit keyword does (pika's precedence, not psycopg's, because the URI lets the two be
-  told apart). `serverSelectionTimeoutMS` (driver default 30 s, finite) is exposed as
-  `server_selection_timeout` and not overridden. **Closed by** a deployment measurement showing 30 s
-  is the wrong side of the line, which supersedes the number in place.
-- **`RabbitMQSink` bounds `pika`'s blocked-connection wait at 30 s; `socket_timeout` and
-  `stack_timeout` stay the driver's** (SPEC-049 FR-005). `pika`'s `blocked_connection_timeout`
-  default is `None`: a broker under a memory or disk alarm sends `Connection.Blocked` and every
-  publish then waits indefinitely on the drain thread. `DEFAULT_BLOCKED_CONNECTION_TIMEOUT` is set
-  on the parameters `_connect` builds — the URL and the no-URL constructor alike, and on every
-  reconnect — only when the URL's query named no `blocked_connection_timeout`; an explicit keyword
-  overrides the URL. **Recorded from the driver's documented default and not executed by
-  SPEC-049:** neither the blocking behaviour nor pika's parsing of `?blocked_connection_timeout=`
-  from the URL query into the attribute was measured against a broker here — both were re-read from
-  the installed package (pika 1.4.4), and the unit tests encode that premise through a stand-in.
-  `socket_timeout` (10 s) and `stack_timeout` (15 s) are finite and exposed on the same terms.
-  **Closed by** an integration run against a broker under a memory alarm, which supersedes this
-  entry in place rather than leaving it read as settled.
-- **`ClickHouseSink` exposes `clickhouse-connect`'s 300 s `send_receive_timeout` rather than
-  overriding it** (SPEC-049 FR-005). The driver's default is finite, so FR-001's rule leaves it with
-  the driver — SPEC-049's authoring measured one call at 300.01 s against a non-replying peer versus
-  3.00 s with an explicit bound, and `_insert` makes `max_retries + 1` such attempts per chunk on the
-  drain thread. `send_receive_timeout=` is forwarded to `get_client` only when given. **Closed by** a
-  library default, if a deployment shows 300 s per attempt is the wrong side of the line — the
-  decision `psycopg`'s `connect_timeout` took in SPEC-041.
+- ~~**A `RotatingFileSink` whose rotation keeps failing retries it once per event**~~ → **recorded by SPEC-121** in `docs/decisions/sink-delivery/a-failing-rotation-is-retried-once-per-event-trading-io-for-the-rotation-the-caller-asked-for.md`; struck and moved under *Resolved*.
+- ~~**`MongoDBSink` bounds `pymongo`'s socket wait at 30 s; the server-selection wait stays the driver's**~~ → **recorded by SPEC-121** in `docs/decisions/sink-lifecycle/a-driver-wait-with-no-bound-gets-a-library-default-and-a-finite-driver-default-is-exposed-not-overridden.md`; struck and moved under *Resolved*.
+- ~~**`RabbitMQSink` bounds `pika`'s blocked-connection wait at 30 s; `socket_timeout` and `stack_timeout` stay the driver's**~~ → **recorded by SPEC-121** in `docs/decisions/sink-lifecycle/a-driver-wait-with-no-bound-gets-a-library-default-and-a-finite-driver-default-is-exposed-not-overridden.md`; struck and moved under *Resolved*.
+- ~~**`ClickHouseSink` exposes `clickhouse-connect`'s 300 s `send_receive_timeout` rather than overriding it**~~ → **recorded by SPEC-121** in `docs/decisions/sink-lifecycle/a-driver-wait-with-no-bound-gets-a-library-default-and-a-finite-driver-default-is-exposed-not-overridden.md`; struck and moved under *Resolved*.
 - **`ElasticsearchSink` reads a `2xx` object with `items` and no truthy `errors` as success,
   unverified.** *Rewritten 2026-11-20 by SPEC-093:* ~~a `2xx` object without a truthy `errors`~~ an
   object carrying neither `errors` nor `items`, `{}` or an error document such as
@@ -1614,19 +1568,7 @@ an item leaves this list when a spec closes it, not because the arc names it.
 
 - ~~**`RabbitMQSink.close()` in a forked child closes the channel and the owned connection it inherited**~~ → **closed by SPEC-118**; struck and moved under *Resolved*.
 
-- **The integration harness probes RabbitMQ with a bare TCP connect, which a broker that has not
-  begun serving answers** (no invariant: it concerns the integration harness; seen once, by
-  SPEC-107's implementer on 2026-11-27). `tests/integration/conftest.py`
-  gives only Kafka and Logstash a probe that asks a real question (`_PROBES`, `:228` at
-  `71fb3b9c`); every other service, RabbitMQ among them, gets `_tcp_ready` (`:123`, chosen at
-  `:311`), and `_PROBES`' docstring says "Everything else answers a connect honestly enough"
-  (`:234`). In that one run, started right after `docker compose up`, every RabbitMQ test failed
-  with `ConnectionResetError`; they passed unchanged once
-  `rabbitmq-diagnostics check_port_connectivity` succeeded.
-  `docs/process/operational-traps.md` states the rule ("A service that has bound its port has not
-  necessarily begun serving") and records it for Logstash; it does not name RabbitMQ. **Closed by**
-  a RabbitMQ probe that opens an AMQP connection, the question the client asks, in place of the
-  connect, and a correction to that docstring sentence.
+- ~~**The integration harness probes RabbitMQ with a bare TCP connect, which a broker that has not begun serving answers**~~ → **recorded by SPEC-121** in `docs/process/operational-traps.md`; struck and moved under *Resolved*.
 
 - ~~**`MODULE_FLOORS`' docstring says its numbers are what each module ships, and four are below that**~~ → **closed by SPEC-115**; struck and moved under *Resolved*.
 
@@ -2071,6 +2013,82 @@ an item leaves this list when a spec closes it, not because the arc names it.
   `SIGSEGV` on macOS: a child's `SQLiteSink` refuses; on Linux a child builds its own with
   `sink_factory=`, and on macOS a child uses no SQLite, since a fresh connection there faulted too,
   as measured above. Invariant 12's existing exception for it now points at that entry.
+- ~~**A driver reader that dies while the status stays CONNECTED is invisible to the probe**~~
+  (SPEC-061 FR-002, the residual; invariant 7). The driver still cancels PONG futures of its own
+  (`drain()`, `Subscription._drain`, and after a reconnect), and a reader task that ends while
+  `is_connected` stays true makes `flush()` return without a round trip. The sink's answer rule
+  cannot see that from the public API, and nothing it may call can. A `client.close()` cancelled
+  at the close deadline (FR-004 step 2) leaves the same shape from the other side: the driver's
+  transport may still be open, so the socket can outlive `close()` until the process exits.
+  **Closed by** the driver exposing whether its reader is alive, or a last-heard-from timestamp,
+  as public API.
+  → **recorded by SPEC-121** (2026-12-01) in §13, as the entry on a `NATSSink` that cannot see its
+  driver's dead reader. Nothing a caller does avoids it until nats-py exposes its reader's liveness
+  as public API. Invariant 7 records the exception: `flush()` can return truthy over a failing
+  destination with no round trip.
+- ~~**A `NATSSink` whose driver has spent its reconnect budget is closed for good**~~ (SPEC-061, Out of
+  Scope; invariant 7). Once `max_reconnect_attempts` is exhausted the driver closes the client and
+  the sink refuses every call, reported rather than silent, until the process restarts. **Closed
+  by** a sink that rebuilds its client after the budget is spent, under a bound, which is its own
+  spec because a rebuild during an outage is a reconnect loop of the sink's own.
+  → **recorded by SPEC-121** (2026-12-01) in §13, as the entry on a `NATSSink` whose driver has
+  spent its reconnect budget. with its remedy: size `max_reconnect_attempts` to the longest outage
+  the process must ride out. No invariant exception is owed: the refusal is counted and announced.
+- ~~**A `RotatingFileSink` whose rotation keeps failing retries it once per event**~~ (SPEC-048
+  FR-006). The absorbed failure re-seeds `_size` from a file already over `max_bytes`, so the size
+  trigger stays true and every later event attempts a close, a rename, a reopen and a `getsize` on
+  the drain thread — measured 598 attempts over 600 events. Nothing is lost or duplicated, and the
+  *diagnostic* is damped to one line per outage on `PostgresSink._reconnect_if_broken`'s rule, so
+  what remains is I/O rather than noise. The time trigger is already damped by its re-arm.
+  **Closed by** deferring the next attempt until the file has grown by another `max_bytes`, which
+  trades a rotation the caller asked for against the retry cost.
+  → **recorded by SPEC-121** (2026-12-01) in
+  `docs/decisions/sink-delivery/a-failing-rotation-is-retried-once-per-event-trading-io-for-the-rotation-the-caller-asked-for.md`.
+  The rotation is retried once per event by decision, and the closer above is that decision's
+  rejected alternative. No invariant exception is owed: nothing is lost or duplicated.
+- ~~**`MongoDBSink` bounds `pymongo`'s socket wait at 30 s; the server-selection wait stays the
+  driver's**~~ (SPEC-049 FR-005). `pymongo`'s `socketTimeoutMS` default is `None` — a read that
+  never returns holds the drain thread for good; SPEC-049's authoring measured `emit` at 60.66 s
+  for two attempts against a peer that accepts TCP and never replies, 3.12 s with a bound. The
+  library forwards `socketTimeoutMS=30000` (`DEFAULT_SOCKET_TIMEOUT`) only when neither
+  `socket_timeout=` nor the URI's query names one — the default never overrides a value the caller
+  wrote, an explicit keyword does (pika's precedence, not psycopg's, because the URI lets the two be
+  told apart). `serverSelectionTimeoutMS` (driver default 30 s, finite) is exposed as
+  `server_selection_timeout` and not overridden. **Closed by** a deployment measurement showing 30 s
+  is the wrong side of the line, which supersedes the number in place.
+  → **recorded by SPEC-121** (2026-12-01) in
+  `docs/decisions/sink-lifecycle/a-driver-wait-with-no-bound-gets-a-library-default-and-a-finite-driver-default-is-exposed-not-overridden.md`.
+  with SPEC-049 FR-005's rule; the closer above is the decision's trigger for revisiting the 30 s
+  default. No invariant exception is owed.
+- ~~**`RabbitMQSink` bounds `pika`'s blocked-connection wait at 30 s; `socket_timeout` and
+  `stack_timeout` stay the driver's**~~ (SPEC-049 FR-005). `pika`'s `blocked_connection_timeout`
+  default is `None`: a broker under a memory or disk alarm sends `Connection.Blocked` and every
+  publish then waits indefinitely on the drain thread. `DEFAULT_BLOCKED_CONNECTION_TIMEOUT` is set
+  on the parameters `_connect` builds — the URL and the no-URL constructor alike, and on every
+  reconnect — only when the URL's query named no `blocked_connection_timeout`; an explicit keyword
+  overrides the URL. **Recorded from the driver's documented default and not executed by
+  SPEC-049:** neither the blocking behaviour nor pika's parsing of `?blocked_connection_timeout=`
+  from the URL query into the attribute was measured against a broker here — both were re-read from
+  the installed package (pika 1.4.4), and the unit tests encode that premise through a stand-in.
+  `socket_timeout` (10 s) and `stack_timeout` (15 s) are finite and exposed on the same terms.
+  **Closed by** an integration run against a broker under a memory alarm, which supersedes this
+  entry in place rather than leaving it read as settled.
+  → **recorded by SPEC-121** (2026-12-01) in
+  `docs/decisions/sink-lifecycle/a-driver-wait-with-no-bound-gets-a-library-default-and-a-finite-driver-default-is-exposed-not-overridden.md`.
+  with SPEC-049 FR-005's rule, recorded from pika 1.4.4's documented default and not run against a
+  broker; the closer above is the decision's trigger for revisiting it. No invariant exception is
+  owed.
+- ~~**`ClickHouseSink` exposes `clickhouse-connect`'s 300 s `send_receive_timeout` rather than
+  overriding it**~~ (SPEC-049 FR-005). The driver's default is finite, so FR-001's rule leaves it with
+  the driver — SPEC-049's authoring measured one call at 300.01 s against a non-replying peer versus
+  3.00 s with an explicit bound, and `_insert` makes `max_retries + 1` such attempts per chunk on the
+  drain thread. `send_receive_timeout=` is forwarded to `get_client` only when given. **Closed by** a
+  library default, if a deployment shows 300 s per attempt is the wrong side of the line — the
+  decision `psycopg`'s `connect_timeout` took in SPEC-041.
+  → **recorded by SPEC-121** (2026-12-01) in
+  `docs/decisions/sink-lifecycle/a-driver-wait-with-no-bound-gets-a-library-default-and-a-finite-driver-default-is-exposed-not-overridden.md`.
+  with SPEC-049 FR-005's rule; the closer above is the decision's trigger for giving the timeout a
+  library default. No invariant exception is owed.
 - ~~**A `flush()` made inside the event ledger's registration lock waits on a drain that waits on
   that lock, when the sink logs through the library**~~ (SPEC-089's execution-frame review;
   invariant 3). A thread's first credit registers its ledger cell under the registration lock
@@ -2670,6 +2688,24 @@ an item leaves this list when a spec closes it, not because the arc names it.
   keeps `45975518690-1` filed against this lead, as history.
   `test_splitting_the_timing_item_keeps_the_row_open`, which rehearsed this split on a copy of the
   tree, was retired with it.
+- ~~**The integration harness probes RabbitMQ with a bare TCP connect, which a broker that has not
+  begun serving answers**~~ (no invariant: it concerns the integration harness; seen once, by
+  SPEC-107's implementer on 2026-11-27). `tests/integration/conftest.py`
+  gives only Kafka and Logstash a probe that asks a real question (`_PROBES`, `:228` at
+  `71fb3b9c`); every other service, RabbitMQ among them, gets `_tcp_ready` (`:123`, chosen at
+  `:311`), and `_PROBES`' docstring says "Everything else answers a connect honestly enough"
+  (`:234`). In that one run, started right after `docker compose up`, every RabbitMQ test failed
+  with `ConnectionResetError`; they passed unchanged once
+  `rabbitmq-diagnostics check_port_connectivity` succeeded.
+  `docs/process/operational-traps.md` states the rule ("A service that has bound its port has not
+  necessarily begun serving") and records it for Logstash; it does not name RabbitMQ. **Closed by**
+  a RabbitMQ probe that opens an AMQP connection, the question the client asks, in place of the
+  connect, and a correction to that docstring sentence.
+  → **recorded by SPEC-121** (2026-12-01) in `docs/process/operational-traps.md`. beside Logstash in
+  the trap *A service that has bound its port has not necessarily begun serving*, with the symptom
+  and the readiness command. `_PROBES`' docstring in `tests/integration/conftest.py` was corrected
+  to name RabbitMQ and point at the trap; the probe itself is unchanged. No invariant exception is
+  owed.
 - ~~**A sink configured and logged to from an `atexit` handler that runs after the library's
   exit drain is never closed**~~ (invariant 5: a sink that received an event and has no
   close; one row of the third diff review's corpus for the 1.3.0 release preparation,
@@ -7135,6 +7171,21 @@ and a third copy is a fork with no merge.
   such a handler yourself, as the README's paragraph under *`configure(...)`* says (Andrew's
   ruling Q15 of 2026-11-30 keeps it). Measurements: §12 *Resolved*, *A sink configured and logged
   to from an `atexit` handler…*.
+- **A `NATSSink` cannot see a driver reader that died while the client reads CONNECTED.** The driver still cancels PONG futures of its own (`drain()`, `Subscription._drain`,
+  and after a reconnect), and a reader task that ends while `is_connected` stays true makes
+  `flush()` return without a round trip, so a `flush()` over a destination that has stopped
+  answering can read truthy. The sink's answer rule cannot see that from the public API, and
+  nothing it may call can. A `client.close()` cancelled at the close deadline leaves the same shape
+  from the other side: the driver's transport may still be open, so the socket can outlive
+  `close()` until the process exits. *Remedy:* nothing a caller does avoids it until nats-py
+  exposes its reader's liveness, or a last-heard-from time, as public API. Measurements: §12
+  *Resolved*, *A driver reader that dies while the status stays CONNECTED…*.
+- **A `NATSSink` whose driver has spent its reconnect budget refuses every call until the process restarts.** Once `max_reconnect_attempts` is spent the driver closes the client, and the sink
+  refuses every call, counted and announced, never silent. A sink that rebuilt its client after the
+  budget would be a reconnect loop of its own during an outage, which no spec has taken.
+  *Remedy:* size `max_reconnect_attempts` to the longest outage the process must ride out.
+  Measurements: §12 *Resolved*, *A `NATSSink` whose driver has spent its reconnect budget is
+  closed for good*.
 
 ---
 

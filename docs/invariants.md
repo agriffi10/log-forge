@@ -983,7 +983,9 @@ writer's fault on the same stream can make the text layer drop this sink's pendi
 its returned flush then calls `ACCEPTED`: 67 lines in the review's probe, as in 1.x. (7) A forked
 child's flush writes the parent's kept bytes too (`architecture.md`'s fork-hazard paragraph). The
 closure is *A stream sink reports what the stream took and never resends it*
-(`docs/decisions/sink-delivery/`).
+(`docs/decisions/sink-delivery/`). A `NATSSink` whose driver's reader died while the client still
+reads CONNECTED returns from `flush()` with no round trip, so `flush()` can be truthy over a
+failing destination (`architecture.md` §13, *A `NATSSink` cannot see a driver reader that died while the client reads CONNECTED*; SPEC-121).
 *Guarded:* `tests/test_sink_losses.py` (a roster over the remote transports), the per-sink tests,
 `tests/test_sinks_encode.py` (an all-unencodable batch settles on every record-building sink,
 SPEC-069), `tests/test_classify.py` and `tests/test_sinks_sns.py` (a batch lost only to sender
