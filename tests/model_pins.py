@@ -1,17 +1,20 @@
-"""SPEC-085's table of cells and its pins: where the cells are red today, and why.
+"""SPEC-085's table of cells, its pins and its departures: where cells are red today, and why.
 
 A **cell** is one sink personality, one site its code runs at, one path that first reaches it,
 and one script. The table is generated from FR-001's tables, so its size is a derived number
 that a test holds to literals. A **pin** names cells that are red at the branch head, the exact
 verdict each has, and the open item in ``docs/architecture.md`` §12 that records the defect. A
-pinned cell runs, and is an expected failure only at its pin's verdict, so it fails the suite the
-day the defect is fixed or a new one appears beside it.
+**departure** (SPEC-121) names cells red at one verdict the design accepts, and its record: a
+file and a phrase quoted from it verbatim, which in ``docs/architecture.md`` must sit in §13. A
+cell either entry names runs, and is an expected failure only at its entry's verdict, so it fails
+the suite the day the red is fixed or a new one appears beside it.
 
-A pin on a one-operation script also **withholds** every longer script that holds that operation
-at the same personality, site and path, and every two-operation script holding its sibling: the
-pinned defect again, in a form that would cost seconds of waiting per cell. The one-operation
-sibling script runs, since it is where a finite timeout spends its budget on a real wait.
-Everything withheld is computed from :data:`PINS` here, so deleting a pin brings its cells back.
+An entry on a one-operation script also **withholds** every longer script that holds that
+operation at the same personality, site and path, and every two-operation script holding its
+sibling: the same red again, in a form that would cost seconds of waiting per cell. The
+one-operation sibling script runs, since it is where a finite timeout spends its budget on a real
+wait. Everything withheld is computed from :data:`PINS` and :data:`DEPARTURES` here, so deleting
+an entry brings its cells back.
 
 This module imports the standard library only, and is one of the four files a run at an older
 commit copies (FR-005).
@@ -88,6 +91,26 @@ class Pin:
     item: str
     sibling: str | None = None
     reproduction: str | None = None
+
+
+@dataclass(frozen=True)
+class Departure:
+    """Cells red at one verdict the design accepts, and the record that accepts it.
+
+    Attributes:
+      name: A short name.
+      cells: The departing cells, each run and strict.
+      verdict: The exact verdict every departing cell has.
+      record: A repository-relative path and a phrase quoted from it verbatim; a phrase in
+        ``docs/architecture.md`` must sit in its §13, the Known Constraints, never in §12.
+      sibling: As a pin's: an operation whose two-operation scripts are withheld with it.
+    """
+
+    name: str
+    cells: tuple[Cell, ...]
+    verdict: Verdict
+    record: tuple[str, str]
+    sibling: str | None = None
 
 
 class Hooks(Protocol):
@@ -195,6 +218,9 @@ PINS: tuple[Pin, ...] = (
 )
 """The pins, fixed by measurement at the branch head (FR-004)."""
 
+DEPARTURES: tuple[Departure, ...] = ()
+"""The departures: red cells the design accepts, each held at its exact verdict (SPEC-121)."""
+
 
 def pin_of(cell: Cell) -> Pin | None:
     """Returns the pin that names a cell, or ``None``.
@@ -214,12 +240,33 @@ def pin_of(cell: Cell) -> Pin | None:
     return None
 
 
-def withheld(cell: Cell) -> bool:
-    """Returns whether a pin withholds a cell, read from :data:`PINS` at the time of the call.
+def entry_of(cell: Cell) -> Pin | Departure | None:
+    """Returns the pin or departure that names a cell, or ``None``, read at the time of the call.
 
-    A pinned cell is never withheld. Otherwise a cell is withheld when a pin holds a
-    one-operation cell at the same personality, site and path, and the cell's script is longer
-    and holds that operation or the pin's sibling. The one-operation sibling script runs: it is
+    Args:
+      cell: The cell.
+
+    Returns:
+      Its entry.
+
+    Raises:
+      None.
+    """
+    pin = pin_of(cell)
+    if pin is not None:
+        return pin
+    for departure in DEPARTURES:
+        if cell in departure.cells:
+            return departure
+    return None
+
+
+def withheld(cell: Cell) -> bool:
+    """Returns whether an entry withholds a cell, read from the register at the time of the call.
+
+    A cell a pin or a departure names is never withheld. Otherwise a cell is withheld when an
+    entry holds a one-operation cell at the same personality, site and path, and the cell's script
+    is longer and holds that operation or the entry's sibling. The one-operation sibling script runs: it is
     the one cell at that place whose call with a finite timeout spends its budget on a real wait,
     so it is what exercises ``BoundExceeded`` (FR-003).
 
@@ -232,23 +279,24 @@ def withheld(cell: Cell) -> bool:
     Raises:
       None.
     """
-    if pin_of(cell) is not None:
+    if entry_of(cell) is not None:
         return False
     place = (cell.personality, cell.site, cell.path)
-    for pin in PINS:
-        for held in pin.cells:
+    entries: tuple[Pin | Departure, ...] = (*PINS, *DEPARTURES)
+    for entry in entries:
+        for held in entry.cells:
             if len(held.script) != 1 or (held.personality, held.site, held.path) != place:
                 continue
             if len(cell.script) > 1 and (
                 held.script[0] in cell.script
-                or (pin.sibling is not None and pin.sibling in cell.script)
+                or (entry.sibling is not None and entry.sibling in cell.script)
             ):
                 return True
     return False
 
 
 def scheduled() -> tuple[Cell, ...]:
-    """Returns the cells that run: every cell no pin withholds.
+    """Returns the cells that run: every cell no entry withholds.
 
     Args:
       None.
@@ -262,42 +310,51 @@ def scheduled() -> tuple[Cell, ...]:
     return tuple(cell for cell in cells() if not withheld(cell))
 
 
-def judge(pin: Pin | None, verdict: Verdict, text: str) -> None:
-    """Decides a verdict: a pass, an expected failure at exactly a pin's verdict, or a failure.
+def judge(entry: Pin | Departure | None, verdict: Verdict, text: str) -> None:
+    """Decides a verdict: a pass, an expected failure at exactly an entry's verdict, or a failure.
 
-    A crash is never an expected failure, whatever a pin says.
+    A crash is never an expected failure, whatever a pin or a departure says.
 
     Args:
-      pin: The pin that holds the test, or ``None``.
+      entry: The pin or departure that holds the test, or ``None``.
       verdict: The verdict.
       text: What a failure prints.
 
     Returns:
-      None, when there is no pin and the verdict is empty.
+      None, when there is no entry and the verdict is empty.
 
     Raises:
-      PinnedVerdict: When the verdict equals the pin's.
-      AssertionError: For any other verdict, including a pinned test that passed.
+      PinnedVerdict: When the verdict equals the entry's.
+      AssertionError: For any other verdict, including a held test that passed.
     """
     crashed = any(signature.startswith("ChildCrashed:") for signature in verdict)
-    if pin is None:
+    if entry is None:
         assert not verdict, f"{sorted(verdict)}\n{text}"
         return
-    if verdict == pin.verdict and not crashed:
-        raise PinnedVerdict(f"{pin.name}: {pin.item}")
+    if verdict == entry.verdict and not crashed:
+        if isinstance(entry, Departure):
+            path, phrase = entry.record
+            raise PinnedVerdict(f"{entry.name}: departs as {path} records: {phrase}")
+        raise PinnedVerdict(f"{entry.name}: {entry.item}")
+    departs = isinstance(entry, Departure)
     if not verdict:
-        raise AssertionError(
-            f"the pin {pin.name!r} no longer shows its defect: remove the pin and move its item "
-            f"to Resolved\n{text}"
+        advice = (
+            f"the departure {entry.name!r} no longer shows its verdict: remove the departure and "
+            f"strike or revise its record in {entry.record[0]}"
+            if isinstance(entry, Departure)
+            else f"the pin {entry.name!r} no longer shows its defect: remove the pin and move its "
+            "item to Resolved"
         )
+        raise AssertionError(f"{advice}\n{text}")
+    held = "held by the departure" if departs else "pinned by"
     raise AssertionError(
-        f"pinned by {pin.name!r} at {sorted(pin.verdict)}, but the verdict is {sorted(verdict)}"
+        f"{held} {entry.name!r} at {sorted(entry.verdict)}, but the verdict is {sorted(verdict)}"
         f"\n{text}"
     )
 
 
 def settle(cell: Cell, verdict: Verdict, text: str) -> None:
-    """Decides a cell's verdict against its pin.
+    """Decides a cell's verdict against its pin or departure.
 
     Args:
       cell: The cell.
@@ -305,10 +362,10 @@ def settle(cell: Cell, verdict: Verdict, text: str) -> None:
       text: What a failure prints.
 
     Returns:
-      None, when the cell is unpinned and passed.
+      None, when the cell is in no entry and passed.
 
     Raises:
-      PinnedVerdict: When the cell is pinned and its verdict equals its pin's.
+      PinnedVerdict: When the cell is held and its verdict equals its entry's.
       AssertionError: For any other outcome.
     """
-    judge(pin_of(cell), verdict, text)
+    judge(entry_of(cell), verdict, text)

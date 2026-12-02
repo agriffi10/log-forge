@@ -1372,23 +1372,52 @@ def test_settle_passes_an_unlisted_row_only_when_it_is_green() -> None:
         cp.settle("A-clean", ("ledger",), [], [])
 
 
-def test_every_pinned_row_and_only_those_carry_the_strict_mark() -> None:
-    """FR-004: each pinned row's parameter carries one strict `xfail` expecting `PinnedVerdict`."""
-    import test_conformance
+def _strictly_marked(params: list[object], pins: tuple[cp.Pin, ...]) -> list[str]:
+    """The rows carrying the strict mark, failing on a mark on an unpinned row or a loose one.
 
-    marked = 0
-    for param in test_conformance._params():
+    Args:
+      params: `test_conformance._params`'s parameters.
+      pins: The pins they were built from.
+
+    Returns:
+      The marked rows' ids, in row order.
+
+    Raises:
+      None.
+    """
+    marked = []
+    for param in params:
         (row,) = param.values  # type: ignore[attr-defined]
         marks = list(param.marks)  # type: ignore[attr-defined]
-        if cp.pin_of(row.id) is None:
+        if cp.pin_of(row.id, pins) is None:
             assert not marks, row.id
             continue
+        assert len(marks) == 1, f"pinned row {row.id} carries {len(marks)} marks"
         (mark,) = marks
         assert mark.name == "xfail", row.id
         assert mark.kwargs["strict"] is True, row.id
         assert mark.kwargs["raises"] is PinnedVerdict, row.id
-        marked += 1
-    assert marked == 2
+        marked.append(row.id)
+    return marked
+
+
+def test_every_pinned_row_and_only_those_carry_the_strict_mark() -> None:
+    """FR-004: each pinned row's parameter carries one strict `xfail` expecting `PinnedVerdict`.
+
+    Run over the live register and over a planted pin (SPEC-121), passed through `_params`'
+    argument rather than a monkeypatch of `PINS`, which `pin_of`'s default never sees; so the
+    check still has a row to hold when the live register has no pin.
+    """
+    import test_conformance
+
+    live = _strictly_marked(test_conformance._params(), cp.PINS)
+    assert live == [row for pin in cp.PINS for row in pin.rows], live
+    assert len(live) == 2
+    clean = next(
+        r.id for r in cc.rows() if cp.departure_of(r.id) is None and cp.pin_of(r.id) is None
+    )
+    plant = (cp.Pin(name="planted", rows=(clean,), verdict=("duplicate",), item="A fixture item"),)
+    assert _strictly_marked(test_conformance._params(plant), plant) == [clean]
 
 
 @pytest.mark.parametrize(

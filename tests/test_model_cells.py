@@ -7,9 +7,9 @@ the drain half of what ``atexit`` runs, without SPEC-112's closes of handed sink
 which ``tests/test_handed_sink_exit_close.py`` holds; and apply the close oracles again. The time oracle is applied to
 every call the cell and its scripts made, once nothing is in flight.
 
-A cell that a pin names is an expected failure only at its pin's exact verdict, through a strict
-``xfail`` that expects ``PinnedVerdict``: a pass, or any other verdict, fails the suite. A cell
-that a pin withholds is not collected at all; it is the pinned defect again.
+A cell that a pin or a departure names is an expected failure only at that entry's exact verdict,
+through a strict ``xfail`` that expects ``PinnedVerdict``: a pass, or any other verdict, fails the
+suite. A cell that an entry withholds is not collected at all; it is the same red again.
 
 **A run that imported another tree's ``log_foundry`` is void.** This repo has been caught by an
 editable install resolving a copied tree back to the original, with every mutant passing, so each
@@ -421,21 +421,24 @@ def run_cell(cell: Cell) -> Outcome:
 
 
 def _params() -> list[object]:
-    """Returns one parameter per scheduled cell, a pinned one carrying the strict mark.
+    """Returns one parameter per scheduled cell, one a pin or a departure names carrying the mark.
+
+    The mark is a strict ``xfail`` expecting ``PinnedVerdict``; its reason names the pin's item,
+    or the departure's record.
 
     Returns:
       The parameters.
     """
     params: list[object] = []
     for cell in scheduled():
-        pin = model_pins.pin_of(cell)
+        entry = model_pins.entry_of(cell)
+        if isinstance(entry, model_pins.Pin):
+            reason = f"pinned by {entry.name}: {entry.item}"
+        elif entry is not None:
+            reason = f"held by departure {entry.name}: {entry.record[0]}: {entry.record[1]}"
         marks = (
-            [
-                pytest.mark.xfail(
-                    strict=True, raises=PinnedVerdict, reason=f"pinned by {pin.name}: {pin.item}"
-                )
-            ]
-            if pin is not None
+            [pytest.mark.xfail(strict=True, raises=PinnedVerdict, reason=reason)]
+            if entry is not None
             else []
         )
         params.append(pytest.param(cell, id=cell_id(cell), marks=marks))
