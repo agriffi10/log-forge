@@ -648,3 +648,6 @@ reasoning as it stood, not a second authority. New narrative states neither (`do
   that each must wait for every one before it. Two specs build at once only where neither needs
   the other's result and they touch different source files and different invariant sentences,
   decided for that pair when each is ready.
+
+  **The arc closed at its ten specs, SPEC-112 to SPEC-121.** SPEC-121, Spec R, recorded every
+  RECORD and FOLD row the triage left; what stays open in §12 is listed in the triage page's §3.

@@ -531,8 +531,8 @@ class FakeParameters:
     ``URLParameters`` parses ``?blocked_connection_timeout=`` from the URL query into the
     attribute; that is the driver's documented behaviour re-read from pika 1.4.4 and encoded
     here, not measured against a broker (``docs/decisions/sink-lifecycle/``, "A driver wait with no
-    bound gets a library default, and a finite driver default is exposed, not overridden", records
-    it as such).
+    bound gets a library default, and a finite driver default is exposed, not overridden", says
+    so).
     """
 
     def __init__(self, url: str | None = None) -> None:
