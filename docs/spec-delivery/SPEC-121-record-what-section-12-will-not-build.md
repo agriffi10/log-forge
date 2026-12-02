@@ -43,7 +43,8 @@
 - **The registers.** `tests/model_pins.py` gains `Departure`, `DEPARTURES` and `entry_of`, and
   `fork-mid-swap` is a departure, a strict `xfail` at `ChildBroken:two-sinks` whose record is its
   §13 lead. `register_faults` in `tests/test_model_oracles.py` holds the register: a phrase in
-  `docs/architecture.md` must sit between `## 13.` and `## 14.`. `reply-counted-lost` is a
+  `docs/architecture.md` must sit between `## 13.` and `## 14.`, and an entry at an empty verdict is
+  refused, in this register and the conformance one. `reply-counted-lost` is a
   conformance departure whose record quotes "Lost, flush falsy (Recommended)", and
   `test_conformance._params` takes the register as an argument so the strict-mark check can plant
   a pin. `test_splitting_the_timing_item_keeps_the_row_open` and its helpers are retired, since the
@@ -80,28 +81,37 @@
 
 ## Verification
 
-- **The sweep:** `python docs/spec-delivery/SPEC-121-sweep.py`, committed beside this doc. Every
-  hit outside a row's own text and its destination is a keep with its reason in the script's
-  `KEEPS` (28, all used), and every `§12` pointer outside architecture.md has a verdict in
-  `POINTER_KEEPS`. It exits 0 at the head with no unexplained hit, no stale keep and no pointer
-  without a verdict. Three faults were planted in copies of it (a dropped keep, a stale keep, and a
+- **The sweep:** `python docs/spec-delivery/SPEC-121-sweep.py`, committed beside this doc; `-v`
+  prints every hit and every pointer with its verdict. Every hit outside a row's own text and its
+  destination is a keep in the script's `KEEPS`, keyed by row and file with the exact number of
+  lines it keeps and why: 38 kept lines in 28 keeps, all used. A count that differs fails the run,
+  so a new hit in a kept file is never absorbed. Every `§12` line has a verdict: from
+  `POINTER_KEEPS` per file, `DECISION_POINTERS` for a decision, and `ARCH_POINTERS` by region of
+  `docs/architecture.md`. It exits 0 at the head with no unexplained hit, no miscounted keep and no
+  line without a verdict. Three faults were planted in copies of it (a dropped keep, a stale keep, and a
   pointer with no verdict), and each copy exited 1 for its reason.
-- **Collected tests:** 14603 at the base, 14619 at the head.
+- **Collected tests:** 14,603 at the base, 14,624 at the head.
   - Removed (4): `test_model_oracles.py`'s `test_every_pin_names_an_open_item`,
     `test_every_pinned_cell_is_in_the_table_and_under_one_pin` and `test_no_pin_expects_a_crash`,
     and `test_soak_future_edits.py`'s `test_splitting_the_timing_item_keeps_the_row_open`.
-  - Added (20, all in `test_model_oracles.py`): `test_the_model_register_is_sound_over_the_repository`,
+  - Added (25), 23 in `test_model_oracles.py`: `test_the_model_register_is_sound_over_the_repository`,
     `test_a_departing_cell_is_an_expected_failure_only_at_its_departures_verdict`,
-    `test_a_planted_departure_withholds_what_a_pin_would`, and 16 cases of
+    `test_a_planted_departure_withholds_what_a_pin_would`,
+    `test_a_departing_cell_is_never_withheld_by_another_entry`, and 18 cases of
     `test_the_model_register_faults_name_each_problem_and_only_those`: pin-cell-outside-table,
     departure-cell-outside-table, cell-under-two-pins, cell-under-two-departures,
     cell-under-a-pin-and-a-departure, pin-item-struck, pin-item-absent, pin-item-only-resolved,
     record-file-not-read, phrase-absent, phrase-only-in-section-12, phrase-only-in-section-14,
-    pin-at-a-crash, departure-at-a-crash, silence and silence-other-record.
+    pin-at-a-crash, departure-at-a-crash, pin-at-an-empty-verdict, departure-at-an-empty-verdict,
+    silence and silence-other-record; and 2 in `test_conformance_gate.py`, cases
+    `[a-pin-at-an-empty-verdict]` and `[a-departure-at-an-empty-verdict]` of
+    `test_register_faults_names_each_problem_and_only_those`. The conformance pair closes a gap
+    older than SPEC-121: a conformance pin at an empty verdict would have held a green row as a
+    strict expected failure. The spec's collect-only criterion allows additions in both files.
   - One addition the spec's *Added* list did not name:
     `test_the_model_register_faults_name_a_missing_section_12[no-section-12]`. It is the fixture
     for the register's missing-§12 check, which the gate rule requires.
-- **Mutation:** 20 mutants, all killed for their stated reason, and each restored run exited 0.
+- **Mutation:** 23 mutants, all killed for their stated reason, and each restored run exited 0.
 
   | Mutant | Check broken | Killed by |
   |---|---|---|
@@ -117,6 +127,9 @@
   | J1, J2 | `judge` on a departure | the departing-cell and pinned-cell judge tests |
   | J3, J4 | `withheld` over departures | the strict-mark test (planted pass), `test_a_planted_departure_withholds_what_a_pin_would` |
   | J5, J6 | the mark builder for a pin and a departure | `test_every_scheduled_pinned_cell_carries_the_strict_mark` (planted pass) |
+  | E | the model register's empty-verdict check | `[pin-at-an-empty-verdict]`, `[departure-at-an-empty-verdict]` |
+  | E-conf | the conformance register's empty-verdict check | `[a-pin-at-an-empty-verdict]`, `[a-departure-at-an-empty-verdict]` |
+  | W | `withheld`'s guard reading `pin_of`, not `entry_of` | `test_a_departing_cell_is_never_withheld_by_another_entry` |
 
   Four mutants first went red for the wrong reason, and none was counted until it went red for the
   right one. C1 first failed on a `ValueError`; the check now asserts the mark count before
