@@ -423,8 +423,9 @@ def register_faults(
 
     Every pinned and departure row is a generated row, in one entry only; every pin's item is the
     bold lead of an open §12 bullet; every departure's phrase is in its file once whitespace is
-    collapsed. It reads only `texts`, a mapping of file to content, so a fixture never touches the
-    repository.
+    collapsed; and no entry holds its rows at `()`, the verdict a passing row has: a pin there
+    would read a fixed row as its expected failure for good (SPEC-121). It reads only `texts`, a
+    mapping of file to content, so a fixture never touches the repository.
 
     Args:
       rows: The generated row ids.
@@ -469,4 +470,9 @@ def register_faults(
             lines.append(f"{departure.name}'s record {path} is not in the texts read")
         elif _collapse(phrase) not in _collapse(texts[path]):
             lines.append(f"{departure.name}'s phrase is not in {path}: {phrase}")
+    lines.extend(
+        f"{entry.name} holds its rows at an empty verdict, which a passing row has"
+        for entry in [*pin_list, *departure_list]
+        if not entry.verdict
+    )
     return lines

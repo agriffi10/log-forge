@@ -1324,6 +1324,22 @@ _PHRASE = "a phrase that wraps here"
             [],
             id="a-wrapped-lead-and-a-differently-wrapped-phrase-are-found",
         ),
+        pytest.param(
+            [cp.Pin(name="p", rows=("A-clean",), verdict=(), item=_OPEN)],
+            [],
+            ["p holds its rows at an empty verdict, which a passing row has"],
+            id="a-pin-at-an-empty-verdict",
+        ),
+        pytest.param(
+            [],
+            [
+                cp.Departure(
+                    name="d", rows=("A-clean",), verdict=(), record=(_FIXTURE_RECORD, _PHRASE)
+                )
+            ],
+            ["d holds its rows at an empty verdict, which a passing row has"],
+            id="a-departure-at-an-empty-verdict",
+        ),
     ],
 )
 def test_register_faults_names_each_problem_and_only_those(

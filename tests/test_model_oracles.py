@@ -1271,7 +1271,9 @@ def register_faults(
     is the bold lead of an open §12 bullet, neither struck nor absent; every departure's record
     file was read and its phrase is in it once whitespace is collapsed, and a phrase whose file is
     ``docs/architecture.md`` sits in its §13, between ``## 13.`` and ``## 14.``, so a struck
-    pointer or a *Resolved* paragraph in §12 cannot satisfy it; and no entry expects a crash. It
+    pointer or a *Resolved* paragraph in §12 cannot satisfy it; and no entry expects a crash or an
+    empty verdict, since a passing cell has an empty verdict and ``judge`` would read it as the
+    entry's, so a fixed cell would xfail for good. It
     reads only ``texts``, a mapping of file to content, so a fixture never touches the repository.
 
     Args:
@@ -1325,6 +1327,11 @@ def register_faults(
         f"{entry.name} expects a crash: {sorted(entry.verdict)}"
         for entry in entries
         if any(signature.startswith("ChildCrashed:") for signature in entry.verdict)
+    )
+    lines.extend(
+        f"{entry.name} expects an empty verdict, which a passing cell has"
+        for entry in entries
+        if not entry.verdict
     )
     return lines
 
@@ -1473,7 +1480,10 @@ def _fixture_departure(
             [],
             [_fixture_departure(_A, "A phrase only section twelve holds")],
             [
-                f"d's phrase is in {ARCHITECTURE} but not in its §13: A phrase only section twelve holds"
+                (
+                    f"d's phrase is in {ARCHITECTURE} but not in its §13: "
+                    "A phrase only section twelve holds"
+                )
             ],
             id="phrase-only-in-section-12",
         ),
@@ -1481,7 +1491,10 @@ def _fixture_departure(
             [],
             [_fixture_departure(_A, "A phrase past the end of thirteen")],
             [
-                f"d's phrase is in {ARCHITECTURE} but not in its §13: A phrase past the end of thirteen"
+                (
+                    f"d's phrase is in {ARCHITECTURE} but not in its §13: "
+                    "A phrase past the end of thirteen"
+                )
             ],
             id="phrase-only-in-section-14",
         ),
@@ -1496,6 +1509,18 @@ def _fixture_departure(
             [_fixture_departure(_A, verdict=_CRASH)],
             ["d expects a crash: ['ChildCrashed:SIGSEGV']"],
             id="departure-at-a-crash",
+        ),
+        pytest.param(
+            [_fixture_pin(_A, verdict=frozenset())],
+            [],
+            ["p expects an empty verdict, which a passing cell has"],
+            id="pin-at-an-empty-verdict",
+        ),
+        pytest.param(
+            [],
+            [_fixture_departure(_A, verdict=frozenset())],
+            ["d expects an empty verdict, which a passing cell has"],
+            id="departure-at-an-empty-verdict",
         ),
     ],
 )
@@ -1552,6 +1577,28 @@ def test_everything_withheld_repeats_a_pinned_operation_or_its_sibling() -> None
             and (held.script[0] in cell.script or entry.sibling in cell.script)
         ]
         assert reasons, cell_id(cell)
+
+
+def test_a_departing_cell_is_never_withheld_by_another_entry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """SPEC-121 FR-008: a cell a departure names runs, even where another entry would withhold it.
+
+    A pin on ``reentrant``/``emit``/``worker``/``flush-none`` withholds the two-operation scripts
+    holding ``flush-none`` there. A departure on one of them names it, so it is scheduled and
+    marked: read through ``pin_of`` alone, the guard would withhold it, and the departure's cell
+    would leave the run with nothing to say so.
+    """
+    held = Cell("reentrant", "emit", "worker", ("flush-none",))
+    departing = Cell("reentrant", "emit", "worker", ("flush-none", "info"))
+    pin = Pin("x", (held,), frozenset({"Stalled:flush-none"}), "an item")
+    departure = Departure("y", (departing,), frozenset({"Stalled:info"}), ("f", "phrase"))
+    monkeypatch.setattr(model_pins, "PINS", (pin,))
+    monkeypatch.setattr(model_pins, "DEPARTURES", (departure,))
+    assert withheld(Cell("reentrant", "emit", "worker", ("flush-none", "span")))
+    assert not withheld(departing)
+    assert departing in model_pins.scheduled()
+    assert departing in _marked(test_model_cells._params())
 
 
 def test_a_planted_departure_withholds_what_a_pin_would(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1633,7 +1680,7 @@ def test_a_pins_one_operation_sibling_script_is_scheduled(monkeypatch: pytest.Mo
 
 
 def test_a_pinned_cell_is_an_expected_failure_only_at_its_pins_verdict() -> None:
-    """FR-004: the pure decision behind the strict mark, on a fixture pin (SPEC-121 emptied PINS)."""
+    """FR-004: the pure decision behind the strict mark, on a fixture pin, since PINS is empty."""
     pin = Pin("p", (_A,), frozenset({"ChildBroken:two-sinks"}), "an item")
     with pytest.raises(PinnedVerdict):
         judge(pin, pin.verdict, "")
@@ -2075,7 +2122,9 @@ UNOWED_REPEAT_IDS = [
 """Their ids, in order."""
 
 
-@pytest.mark.parametrize(("events", "expected"), UNOWED_REPEAT_RECORDS, ids=UNOWED_REPEAT_IDS)
+@pytest.mark.parametrize(
+    ("events", "expected"), UNOWED_REPEAT_RECORDS, ids=UNOWED_REPEAT_IDS
+)
 def test_the_unowed_repeat_rule(events: list[object], expected: frozenset[str]) -> None:
     """FR-003: two closes at one count need a writer's arm between their takes, or they are found.
 

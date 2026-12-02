@@ -276,8 +276,9 @@ def withheld(cell: Cell) -> bool:
 
     A cell a pin or a departure names is never withheld. Otherwise a cell is withheld when an
     entry holds a one-operation cell at the same personality, site and path, and the cell's script
-    is longer and holds that operation or the entry's sibling. The one-operation sibling script runs: it is
-    the one cell at that place whose call with a finite timeout spends its budget on a real wait,
+    is longer and holds that operation or the entry's sibling. The one-operation sibling script
+    runs: it is the one cell at that place whose call with a finite timeout spends its budget on a
+    real wait,
     so it is what exercises ``BoundExceeded`` (FR-003).
 
     Args:

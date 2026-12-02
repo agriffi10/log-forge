@@ -1,8 +1,9 @@
 """SPEC-121 FR-001: the sweep that shows no live site still calls a moved section 12 row open.
 
-Run from the repository root: ``python docs/spec-delivery/SPEC-121-sweep.py``. It needs ``git``,
-and the triage commit ``dfda73c4`` in the history, whose ``### Open`` gives each row its number
-(the n-th unstruck bullet is #n) and its lead, so the same leads are swept at any commit.
+Run from the repository root: ``python docs/spec-delivery/SPEC-121-sweep.py``, or with ``-v`` to
+print every hit and every pointer with its verdict. It needs ``git`` and the triage commit
+``dfda73c4`` in the history, whose ``### Open`` gives each row its number (the n-th unstruck bullet
+is #n) and its lead, so the same leads are swept at any commit.
 
 **First pass, the fragments.** Each tracked text file is read with each line's leading ``>``,
 ``#`` or ``//`` markers stripped, backticks and asterisks removed, whitespace collapsed and case
@@ -10,14 +11,16 @@ folded, so a phrase wrapped across a line, a blockquote or a comment is still fo
 full lead and *Appendix A*'s fragments are searched, and each hit is classed: ``history`` (the
 history tiers, and §12 *Resolved* text other than a moved row's own entry), ``own`` (the row's
 struck line under ``### Open`` or its entry under ``### Resolved``), ``destination`` (§13 or the
-file that records the row), or a keep with its reason (:data:`KEEPS`). Any other hit is a site
-still to re-point, and fails the run. A keep that matches no hit fails it too, so the list stays
-true; a fragment that matches nothing anywhere is reported, not failed.
+file that records the row), or a keep (:data:`KEEPS`), which names its row, its file, the exact
+number of lines it keeps there and why. Any other hit is a site still to re-point, and fails the
+run; so does a keep whose count differs from the lines it met, so a new hit in a kept file is
+never absorbed silently. A fragment that matches nothing anywhere is reported, not failed.
 
-**Second pass, the pointers.** Every ``§12`` or ``§ 12`` line in the live tier outside
-``docs/architecture.md`` was read by hand, and each file's verdict is a reason in
-:data:`POINTER_KEEPS`; a file with such a line and no verdict fails the run. In
-``docs/architecture.md``, the lines outside §12 are read by region (:data:`ARCH_POINTERS`).
+**Second pass, the pointers.** Every ``§12`` or ``§ 12`` line in the live tier was read by hand.
+Outside ``docs/architecture.md`` each file's verdict is a reason in :data:`POINTER_KEEPS`, or
+:data:`DECISION_POINTERS` for a decision; in ``docs/architecture.md``, a line outside §12 takes
+its region's verdict from :data:`ARCH_POINTERS`, before §12 or inside §13, and a line past
+``## 14.`` has none. A line with no verdict fails the run.
 """
 
 from __future__ import annotations
@@ -34,6 +37,8 @@ S13 = "§13"
 HISTORY = ("docs/spec-delivery/", "docs/specs/", "docs/audits/", "docs/release-notes/")
 LIVE_SPEC = "docs/specs/ARCS.md"
 INDEX = "docs/decisions/index.yaml"
+DECISIONS = "docs/decisions/"
+SELF = "docs/spec-delivery/SPEC-121-sweep.py"
 
 FRAGMENTS: dict[int, tuple[str, ...]] = {
     3: ("predicate roster still earns its weight",),
@@ -79,52 +84,34 @@ FRAGMENTS: dict[int, tuple[str, ...]] = {
 }
 """SPEC-121 *Appendix A*: each moved row's fragments; its full lead is swept as well."""
 
-_D = "docs/decisions/"
-_GUARD = (
-    _D
-    + "pipeline/a-worker-guard-asks-one-of-three-questions-and-the-set-is-enforced-rather-than-remembered.md"
-)
-_SPLIT = _D + "pipeline/worker-py-and-lifecycle-py-stay-unsplit-until-a-spec-needs-the-split.md"
-_ROT = (
-    _D
-    + "sink-delivery/a-failing-rotation-is-retried-once-per-event-trading-io-for-the-rotation-the-caller-asked-for.md"
-)
-_BOUND = (
-    _D
-    + "sink-lifecycle/a-driver-wait-with-no-bound-gets-a-library-default-and-a-finite-driver-default-is-exposed-not-overridden.md"
-)
-_KEEP = (
-    _D
-    + "sink-lifecycle/the-swaps-two-keep-comprehensions-read-the-live-owed-record-until-a-call-enters-them.md"
-)
-_CMD = _D + "sink-lifecycle/the-command-paths-deletion-half-waits-for-a-spec-that-needs-it.md"
-_RESEND = (
-    _D
-    + "sink-delivery/a-resend-after-a-send-that-may-have-landed-is-counted-and-its-key-is-the-events-log-id.md"
-)
-_MODEL = (
-    _D
-    + "working-rules/the-model-gates-its-close-count-only-where-one-caller-makes-it-exact-and-soaks-it-under-concurrency-on-request.md"
-)
-_HEX = (
-    _D
-    + "working-rules/the-soaks-ceiling-check-reads-any-hex-run-as-a-commit-and-its-reviewer-checks-that-it-is-one.md"
-)
-_FLAKE = (
-    _D
-    + "working-rules/a-test-failure-seen-only-locally-or-only-when-forced-is-recorded-and-one-seen-on-ci-stays-open-until-fixed.md"
-)
-_FILED = (
-    _D + "working-rules/a-filed-night-is-history-and-no-test-ties-its-value-to-a-section-12-lead.md"
-)
-_NIGHT = (
-    _D
-    + "working-rules/what-github-reports-for-a-night-its-job-timeout-kills-stays-unmeasured-until-a-night-ends-that-way.md"
-)
-_IDS = (
-    _D
-    + "working-rules/a-roster-tests-id-may-carry-a-source-line-number-and-a-name-diff-reads-its-renames-by-hand.md"
-)
+
+def decision(area: str, start: str) -> str:
+    """Returns the one decision file in ``area`` whose name starts with ``start``."""
+    found = sorted(Path(DECISIONS, area).glob(start + "*.md"))
+    if len(found) != 1:
+        msg = f"{len(found)} decisions in {area} start {start!r}"
+        raise SystemExit(msg)
+    return found[0].as_posix()
+
+
+_GUARD = decision("pipeline", "a-worker-guard-asks-one-of-three-questions")
+_SPLIT = decision("pipeline", "worker-py-and-lifecycle-py-stay-unsplit")
+_ROT = decision("sink-delivery", "a-failing-rotation-is-retried-once-per-event")
+_RESEND = decision("sink-delivery", "a-resend-after-a-send-that-may-have-landed")
+_IDEMPOTENT = decision("sink-delivery", "no-shipped-sink-declares-itself-idempotent")
+_BOUND = decision("sink-lifecycle", "a-driver-wait-with-no-bound-gets-a-library-default")
+_KEEP = decision("sink-lifecycle", "the-swaps-two-keep-comprehensions")
+_CMD = decision("sink-lifecycle", "the-command-paths-deletion-half")
+_LIVENESS = decision("sink-lifecycle", "a-drivers-liveness-flag-is-not-evidence")
+_SETTER = decision("sink-lifecycle", "a-child-forked-inside-a-stop-signal-setter")
+_STOP = decision("sink-lifecycle", "a-stop-never-takes-while-the-current-signal")
+_MODEL = decision("working-rules", "the-model-gates-its-close-count")
+_PIN = decision("working-rules", "a-red-adversarial-cell-is-pinned")
+_HEX = decision("working-rules", "the-soaks-ceiling-check-reads-any-hex-run")
+_FLAKE = decision("working-rules", "a-test-failure-seen-only-locally-or-only-when-forced")
+_FILED = decision("working-rules", "a-filed-night-is-history")
+_NIGHT = decision("working-rules", "what-github-reports-for-a-night")
+_IDS = decision("working-rules", "a-roster-tests-id-may-carry-a-source-line-number")
 _TRAP = "docs/process/operational-traps.md"
 
 DESTINATIONS: dict[int, tuple[str, ...]] = {
@@ -156,80 +143,74 @@ decision row's destination too.
 
 _INVARIANT = "the invariants page's recorded exception for the row's §13 entry, naming it by lead"
 _MECHANISM = "the mechanism's own words, with no claim that a §12 item is open"
-_DEPARTURE = "the departure's name in the model register, which keeps the cell held at its verdict"
-_CONF = (
-    "the departure's name in the conformance register, which holds the two rows at their verdict"
-)
+_DEPARTURE = "the departure's name in the model register, which holds the cell at its verdict"
+_CONF = "the departure's name in the conformance register, which holds its rows at their verdict"
 
-KEEPS: dict[tuple[int, str], str] = {
-    (7, "src/log_foundry/sinks/nats.py"): _MECHANISM + ": why the probe never cancels a PONG wait",
-    (
-        7,
-        _D
-        + "sink-lifecycle/a-drivers-liveness-flag-is-not-evidence-a-sink-that-cannot-see-the-wire-asks-the-server-and-never-cancels-a-wait-the-server-may-still-answer.md",
-    ): ("the liveness decision names the dead-reader shape it cannot see, and points at §13"),
-    (12, "tests/test_sinks_rabbitmq.py"): _MECHANISM + ": the section heading of SPEC-049's bound",
-    (24, "docs/invariants.md"): _INVARIANT,
-    (
-        33,
-        _D
-        + "sink-lifecycle/a-child-forked-inside-a-stop-signal-setter-keeps-its-mark-and-the-event-it-was-offered-and-its-shutdown-sets-that-event.md",
-    ): ("the setter decision names the case it does not cover as a recorded limit in §13"),
-    (33, "src/log_foundry/_lifecycle.py"): (
-        "the fork seed's docstring on SPEC-083's own case, the forking thread inside a first "
-        "setter, which is not the other thread #33 records"
+KEEPS: dict[tuple[int, str], tuple[int, str]] = {
+    (7, "src/log_foundry/sinks/nats.py"): (2, _MECHANISM + ": why the probe never cancels a wait"),
+    (7, _LIVENESS): (
+        1,
+        "the decision names the dead-reader shape it cannot see, and points at §13",
     ),
-    (
-        36,
-        _D
-        + "sink-lifecycle/a-stop-never-takes-while-the-current-signal-is-the-unset-event-of-a-worker-built-since-its-entry.md",
-    ): ("names the deletion-half decision by its title, which carries the fragment"),
+    (12, "tests/test_sinks_rabbitmq.py"): (1, _MECHANISM + ": the heading of SPEC-049's bound"),
+    (24, "docs/invariants.md"): (1, _INVARIANT),
+    (33, _SETTER): (2, "the setter decision names the case it does not cover as a §13 limit"),
+    (33, "src/log_foundry/_lifecycle.py"): (
+        1,
+        (
+            "the fork seed's docstring on SPEC-083's own case, the forking thread inside a first "
+            "setter, which is not the other thread #33 records"
+        ),
+    ),
+    (36, _STOP): (1, "names the deletion-half decision by its title, which carries the fragment"),
     (36, "src/log_foundry/_lifecycle.py"): (
-        "`_take_declines`' docstring names the deletion-half decision by its title"
+        1,
+        "`_take_declines`' docstring names the deletion-half decision by its title",
     ),
     (40, "tests/test_lock_oracle.py"): (
-        "the lock oracle's reason for `_build_lock`, naming SPEC-097's report and §13's case 2"
+        1,
+        "the lock oracle's reason for `_build_lock`, naming SPEC-097's report and §13's case 2",
     ),
-    (42, "docs/invariants.md"): _INVARIANT,
+    (42, "docs/invariants.md"): (1, _INVARIANT),
     (42, "tests/test_lock_oracle.py"): (
-        "the lock oracle's `EVENT_REASON`, naming SPEC-097's report and §13's case 4"
+        1,
+        "the lock oracle's `EVENT_REASON`, naming SPEC-097's report and §13's case 4",
     ),
-    (43, "docs/invariants.md"): _INVARIANT,
-    (
-        48,
-        _D
-        + "working-rules/a-red-adversarial-cell-is-pinned-to-its-open-item-at-its-exact-verdict-and-a-pin-moves-only-after-the-owner-hears-why.md",
-    ): ("the pin decision's History names the departure `fork-mid-swap`"),
-    (48, "docs/invariants.md"): "invariant 12's carve-out names the departure and its §13 record",
-    (48, "tests/model_pins.py"): _DEPARTURE,
-    (48, "tests/test_model_oracles.py"): "the register's counts test names the live departure",
-    (49, "docs/invariants.md"): _INVARIANT,
-    (50, "docs/invariants.md"): _INVARIANT,
-    (51, _D + "sink-delivery/no-shipped-sink-declares-itself-idempotent.md"): _MECHANISM,
-    (51, "docs/invariants.md"): _MECHANISM
-    + ": invariant 2's guard on `tests/test_resend_count.py`",
-    (51, "src/log_foundry/sinks/_engine.py"): _MECHANISM,
-    (51, "tests/test_resend_count.py"): _MECHANISM,
-    (51, "tests/conformance_pins.py"): _CONF,
-    (51, "tests/test_conformance_gate.py"): _CONF,
-    (63, "docs/invariants.md"): _INVARIANT,
+    (43, "docs/invariants.md"): (1, _INVARIANT),
+    (48, _PIN): (1, "the pin decision's History names the departure `fork-mid-swap`"),
+    (48, "docs/invariants.md"): (1, "invariant 12's carve-out names the departure and its record"),
+    (48, "tests/model_pins.py"): (2, _DEPARTURE),
+    (48, "tests/test_model_oracles.py"): (2, "the register's counts test names the live departure"),
+    (49, "docs/invariants.md"): (2, _INVARIANT),
+    (50, "docs/invariants.md"): (2, _INVARIANT),
+    (51, _IDEMPOTENT): (1, _MECHANISM),
+    (51, "docs/invariants.md"): (1, _MECHANISM + ": invariant 2's guard on the resend count"),
+    (51, "src/log_foundry/sinks/_engine.py"): (2, _MECHANISM),
+    (51, "tests/test_resend_count.py"): (1, _MECHANISM),
+    (51, "tests/conformance_pins.py"): (4, _CONF),
+    (51, "tests/test_conformance_gate.py"): (1, _CONF),
+    (63, "docs/invariants.md"): (1, _INVARIANT),
     (66, "tests/soak_known.py"): (
-        "`FILED_NIGHTS` keeps `45975518690-1` filed against the timing item's lead, as history"
+        1,
+        "`FILED_NIGHTS` keeps `45975518690-1` filed against the timing item's lead, as history",
     ),
-    (79, "tests/test_sanitize.py"): "the test's own name",
-    (80, "docs/invariants.md"): _INVARIANT,
+    (79, "tests/test_sanitize.py"): (1, "the test's own name"),
+    (80, "docs/invariants.md"): (1, _INVARIANT),
 }
-"""Each hit that stays outside a row's own text and its destination, with why (SPEC-121)."""
+"""Each hit outside a row's own text and its destination: the lines it keeps, and why.
 
-_GENERIC = "names §12 as the register of open items, or a pin's or row's mechanism, not a moved row"
+The count is exact: a kept file that gains or loses a line for its row fails the run, so a new
+hit there is read rather than absorbed.
+"""
+
+_GENERIC = "names §12 as the register of open items, or a pin's or row's mechanism"
 _SETTLED = "names an item settled or closed by an earlier spec, none of the forty moved rows"
 _STILL_OPEN = "names an item still open in §12, none of the forty moved rows"
-_RECORD = "a SPEC-121 record naming where its row came from"
 
 POINTER_KEEPS: dict[str, str] = {
     ".github/workflows/model-soak.yml": _GENERIC,
     "CLAUDE.md": _GENERIC,
-    "docs/best-practices/python/python.md": "the rulebook's own §12, Truthiness, not architecture.md's",
+    "docs/best-practices/python/python.md": "the rulebook's own §12, Truthiness",
     "docs/implementation-guide.md": _SETTLED,
     "docs/invariants.md": (
         "the page's rule that open defects live in §12, struck pointers to closed items, the model "
@@ -240,13 +221,9 @@ POINTER_KEEPS: dict[str, str] = {
     "scripts/docs-lint.sh": "history of the dated-measurement rule (`dcb07c3`)",
     "docs/process/several-agents.md": _GENERIC,
     "docs/templates/multi-agent-briefing.md": _GENERIC,
-    "docs/specs/ARCS.md": "the arc record's history of §12, which names no moved row as open",
+    LIVE_SPEC: "the arc record's history of §12, which names no moved row as open",
     "scripts/model-soak-report.py": _GENERIC,
     "scripts/pr-queue/PROTOCOL.md": _GENERIC,
-    INDEX: (
-        "fences naming §12 as the register, SPEC-054's settled authority, and SPEC-121's own "
-        "decisions saying where their rows came from"
-    ),
     "src/log_foundry/_lifecycle.py": (
         "SPEC-054's config authority, SPEC-117's factory clear, the open item on a change "
         "published with no frame, and closed items #38, #61 and the orphan late write"
@@ -287,23 +264,23 @@ POINTER_KEEPS: dict[str, str] = {
     "tests/test_swap_residual.py": _SETTLED,
     "tests/test_worker_predicate_roster.py": _SETTLED,
 }
-"""The second pass's verdict for each file holding a ``§12`` line, read by hand (SPEC-121).
+"""The second pass's verdict for each file outside ``docs/decisions/`` holding a ``§12`` line."""
 
-Every decision under ``docs/decisions/`` is read the same way and needs no row of its own: each
-names §12 as the register, an item an earlier spec closed, an item still open, or, for SPEC-121's
-records, the row it came from. They were read at the build head and none names a moved row as
-open; a decision added later that names a moved row by its lead or fragments fails the first pass.
-"""
-
-DECISION_POINTERS = _SETTLED + ", " + _STILL_OPEN + ", " + _GENERIC + ", or " + _RECORD
+DECISION_POINTERS = (
+    "a decision names §12 as the register, an item an earlier spec closed, an item still open, "
+    "or, for SPEC-121's records, the row it came from; none names a moved row as open, which the "
+    "first pass would also see by its lead or fragments"
+)
+"""The verdict for every ``§12`` line under ``docs/decisions/``, read by hand at SPEC-121's head."""
 
 ARCH_POINTERS = {
-    "before": "the design sections' pointers name settled or still-open items, none moved",
+    "before": "the design sections name settled or still-open items, none of the forty moved rows",
     "s13": "a §13 entry naming its measurements under §12 *Resolved*, or an item still open",
 }
 """The verdict for ``docs/architecture.md``'s ``§12`` lines outside §12, by region."""
 
 _MARKER = re.compile(r"^[ \t]*(?:(?:>[ \t]?)+|#+(?![0-9a-zA-Z_])[ \t]?|//[ \t]?)", re.MULTILINE)
+_POINTER = re.compile(r"§ ?12")
 
 
 def _git(*args: str) -> str:
@@ -380,16 +357,18 @@ def own_ranges(lines: list[str], leads: dict[int, str]) -> dict[int, list[tuple[
     return found
 
 
-def first_pass(leads: dict[int, str]) -> tuple[list[str], list[str], set[tuple[int, str]]]:
-    """Returns the unexplained hits, the fragments that matched nothing, and the keeps used."""
+def first_pass(
+    leads: dict[int, str], verbose: list[str]
+) -> tuple[list[str], list[str], dict[tuple[int, str], set[int]]]:
+    """Returns the unexplained hits, the fragments that matched nothing, and the kept lines."""
     arch_lines = Path(ARCH).read_text(encoding="utf-8").split("\n")
     reg = _regions(arch_lines)
     own = own_ranges(arch_lines, leads)
     bad: list[str] = []
-    used: set[tuple[int, str]] = set()
+    kept: dict[tuple[int, str], set[int]] = {}
     matched: set[tuple[int, str]] = set()
     for path in filter(None, _git("ls-files", "-z").split("\0")):
-        if path == "docs/spec-delivery/SPEC-121-sweep.py":
+        if path == SELF:
             continue
         try:
             text = Path(path).read_text(encoding="utf-8")
@@ -403,8 +382,9 @@ def first_pass(leads: dict[int, str]) -> tuple[list[str], list[str], set[tuple[i
                     matched.add((n, needle))
                     line = bisect.bisect_left(newlines, where[hit.start()]) + 1
                     kind = _classify(n, path, line, reg, own)
+                    verbose.append(f"#{n}\t{kind}\t{path}:{line}\t{needle}")
                     if kind == "keep":
-                        used.add((n, path))
+                        kept.setdefault((n, path), set()).add(line)
                     elif kind == "site":
                         bad.append(f"#{n} {path}:{line} ({needle})")
     missing = [
@@ -413,7 +393,7 @@ def first_pass(leads: dict[int, str]) -> tuple[list[str], list[str], set[tuple[i
         for needle in (norm(leads[n])[0], *FRAGMENTS[n])
         if (n, needle) not in matched
     ]
-    return bad, missing, used
+    return bad, missing, kept
 
 
 def _classify(
@@ -434,7 +414,14 @@ def _classify(
     return "keep" if (n, path) in KEEPS else "site"
 
 
-def second_pass() -> list[str]:
+def _verdict(path: str) -> str | None:
+    """Returns the second pass's verdict for a ``§12`` line outside ``docs/architecture.md``."""
+    if path.startswith(DECISIONS):
+        return DECISION_POINTERS
+    return POINTER_KEEPS.get(path)
+
+
+def second_pass(verbose: list[str]) -> list[str]:
     """Returns every ``§12`` line in the live tier with no verdict."""
     listed = _git(
         "grep",
@@ -452,36 +439,48 @@ def second_pass() -> list[str]:
     listed += _git("grep", "-n", "-E", "§ ?12", "--", LIVE_SPEC)
     bad = []
     for row in filter(None, listed.split("\n")):
-        path = row.split(":", 1)[0]
-        if path not in POINTER_KEEPS and not path.startswith(_D):
+        verdict = _verdict(row.split(":", 1)[0])
+        verbose.append(f"{row[:100]}\t=> {verdict}")
+        if verdict is None:
             bad.append(row[:160])
     lines = Path(ARCH).read_text(encoding="utf-8").split("\n")
     reg = _regions(lines)
-    bad += [
-        f"{ARCH}:{i + 1}: {line[:120]}"
-        for i, line in enumerate(lines)
-        if re.search(r"§ ?12", line) and reg["s14"] <= i + 1
-    ]
+    for i, line in enumerate(lines, 1):
+        if not _POINTER.search(line) or reg["s12"] <= i < reg["s13"]:
+            continue
+        region = "before" if i < reg["s12"] else "s13" if i < reg["s14"] else None
+        verdict = ARCH_POINTERS.get(region) if region else None
+        verbose.append(f"{ARCH}:{i}: {line.strip()[:80]}\t=> {verdict}")
+        if verdict is None:
+            bad.append(f"{ARCH}:{i}: {line[:120]}")
     return bad
 
 
 def main() -> int:
     """Runs both passes and prints what fails; returns the exit status."""
+    verbose: list[str] = []
     leads = triage_leads()
-    bad, missing, used = first_pass(leads)
-    stale = [f"#{n} {path}" for (n, path) in KEEPS if (n, path) not in used]
-    pointers = second_pass()
+    bad, missing, kept = first_pass(leads, verbose)
+    counts = [
+        f"#{n} {path}: keeps {want} line(s), met {len(kept.get((n, path), ()))}"
+        f" {sorted(kept.get((n, path), ()))}"
+        for (n, path), (want, _reason) in KEEPS.items()
+        if len(kept.get((n, path), ())) != want
+    ]
+    pointers = second_pass(verbose)
+    if "-v" in sys.argv:
+        print("\n".join(verbose))
     for title, rows in (
         ("hits outside a row's own text, its destination and the keeps", bad),
-        ("keeps that matched nothing", stale),
+        ("keeps whose line count differs from what they met", counts),
         ("§12 lines with no verdict", pointers),
         ("fragments that matched nothing (reported, not failed)", missing),
     ):
         print(f"{title}: {len(rows)}")
         for row in rows:
             print(f"  {row}")
-    print(f"keeps used: {len(used)} of {len(KEEPS)}")
-    return 1 if bad or stale or pointers else 0
+    print(f"kept lines: {sum(len(v) for v in kept.values())} in {len(kept)} of {len(KEEPS)} keeps")
+    return 1 if bad or counts or pointers else 0
 
 
 if __name__ == "__main__":

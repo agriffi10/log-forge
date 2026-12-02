@@ -3210,8 +3210,8 @@ class Worker:
         rate fits in the time left (:meth:`_fit_exit_target`, called by :meth:`_emit_pending`,
         also after a failed exit batch). A sink that slows during the exit, a retry after a
         call that failed at once, and a first exit batch longer than the budget can still
-        overrun (``architecture.md`` §13, "The exit drain predicts an attempt from the longest it has
-        seen…").
+        overrun (``architecture.md`` §13, "The exit drain predicts an attempt from the longest it
+        has seen…").
 
         Args:
           events: The events the batch held.
@@ -3308,8 +3308,8 @@ class Worker:
 
         **Its limits.** It trusts the recorded rate, so a sink that slows during the exit, a
         retry predicted from a call that failed at once, and a first exit batch longer than the
-        budget can still overrun (``architecture.md`` §13, "The exit drain predicts an attempt from the
-        longest it has seen…"). A batch is never fewer than ``batch_size`` submissions, so
+        budget can still overrun (``architecture.md`` §13, "The exit drain predicts an attempt
+        from the longest it has seen…"). A batch is never fewer than ``batch_size`` submissions, so
         when those carry more events than the bound allows, the batch is longer than it. In the
         last ``_JOIN_MARGIN`` before the deadline it trims a batch that would have been started
         and, by luck, delivered whole, and the prediction declines the tail, counted and

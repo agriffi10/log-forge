@@ -1943,7 +1943,7 @@ an item leaves this list when a spec closes it, not because the arc names it.
   by** a sink that rebuilds its client after the budget is spent, under a bound, which is its own
   spec because a rebuild during an outage is a reconnect loop of the sink's own.
   → **recorded by SPEC-121** (2026-12-01) in §13, as the entry on a `NATSSink` whose driver has
-  spent its reconnect budget. with its remedy: size `max_reconnect_attempts` to the longest outage
+  spent its reconnect budget, with its remedy: size `max_reconnect_attempts` to the longest outage
   the process must ride out. No invariant exception is owed: the refusal is counted and announced.
 - ~~**A `RotatingFileSink` whose rotation keeps failing retries it once per event**~~ (SPEC-048
   FR-006). The absorbed failure re-seeds `_size` from a file already over `max_bytes`, so the size
@@ -1968,7 +1968,7 @@ an item leaves this list when a spec closes it, not because the arc names it.
   `server_selection_timeout` and not overridden. **Closed by** a deployment measurement showing 30 s
   is the wrong side of the line, which supersedes the number in place.
   → **recorded by SPEC-121** (2026-12-01) in
-  `docs/decisions/sink-lifecycle/a-driver-wait-with-no-bound-gets-a-library-default-and-a-finite-driver-default-is-exposed-not-overridden.md`.
+  `docs/decisions/sink-lifecycle/a-driver-wait-with-no-bound-gets-a-library-default-and-a-finite-driver-default-is-exposed-not-overridden.md`,
   with SPEC-049 FR-005's rule; the closer above is the decision's trigger for revisiting the 30 s
   default. No invariant exception is owed.
 - ~~**`RabbitMQSink` bounds `pika`'s blocked-connection wait at 30 s; `socket_timeout` and
@@ -1985,7 +1985,7 @@ an item leaves this list when a spec closes it, not because the arc names it.
   **Closed by** an integration run against a broker under a memory alarm, which supersedes this
   entry in place rather than leaving it read as settled.
   → **recorded by SPEC-121** (2026-12-01) in
-  `docs/decisions/sink-lifecycle/a-driver-wait-with-no-bound-gets-a-library-default-and-a-finite-driver-default-is-exposed-not-overridden.md`.
+  `docs/decisions/sink-lifecycle/a-driver-wait-with-no-bound-gets-a-library-default-and-a-finite-driver-default-is-exposed-not-overridden.md`,
   with SPEC-049 FR-005's rule, recorded from pika 1.4.4's documented default and not run against a
   broker; the closer above is the decision's trigger for revisiting it. No invariant exception is
   owed.
@@ -1997,7 +1997,7 @@ an item leaves this list when a spec closes it, not because the arc names it.
   library default, if a deployment shows 300 s per attempt is the wrong side of the line — the
   decision `psycopg`'s `connect_timeout` took in SPEC-041.
   → **recorded by SPEC-121** (2026-12-01) in
-  `docs/decisions/sink-lifecycle/a-driver-wait-with-no-bound-gets-a-library-default-and-a-finite-driver-default-is-exposed-not-overridden.md`.
+  `docs/decisions/sink-lifecycle/a-driver-wait-with-no-bound-gets-a-library-default-and-a-finite-driver-default-is-exposed-not-overridden.md`,
   with SPEC-049 FR-005's rule; the closer above is the decision's trigger for giving the timeout a
   library default. No invariant exception is owed.
 - ~~**A `flush()` made inside the event ledger's registration lock waits on a drain that waits on
@@ -2235,7 +2235,7 @@ an item leaves this list when a spec closes it, not because the arc names it.
   dated, every decision that `grep -l "_await_swap_decisions\|_take_declines\|_shutdown_running\|_late_worker\|_sink_holder" docs/decisions/*/*.md`
   returns over what it deletes.
   → **recorded by SPEC-121** (2026-12-01) in
-  `docs/decisions/sink-lifecycle/the-command-paths-deletion-half-waits-for-a-spec-that-needs-it.md`.
+  `docs/decisions/sink-lifecycle/the-command-paths-deletion-half-waits-for-a-spec-that-needs-it.md`,
   naming the five mechanisms and the `grep -l` for the decisions a deletion would rewrite. Invariant
   5's observable is false nowhere: the mechanisms still run.
 - ~~**A signal handler that interrupts `_FactorySink`'s claim read inside `yielding()` and calls
@@ -2739,7 +2739,7 @@ an item leaves this list when a spec closes it, not because the arc names it.
   necessarily begun serving") and records it for Logstash; it does not name RabbitMQ. **Closed by**
   a RabbitMQ probe that opens an AMQP connection, the question the client asks, in place of the
   connect, and a correction to that docstring sentence.
-  → **recorded by SPEC-121** (2026-12-01) in `docs/process/operational-traps.md`. beside Logstash in
+  → **recorded by SPEC-121** (2026-12-01) in `docs/process/operational-traps.md`, beside Logstash in
   the trap *A service that has bound its port has not necessarily begun serving*, with the symptom
   and the readiness command. `_PROBES`' docstring in `tests/integration/conftest.py` was corrected
   to name RabbitMQ and point at the trap; the probe itself is unchanged. No invariant exception is
