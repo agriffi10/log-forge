@@ -320,7 +320,7 @@ Sites to re-point: `docs/invariants.md` invariant 12's two "§12 names what woul
 | #32 | §13 *A sink a `sink_factory` returns while the library is still closing it has that close's stop signal cleared, so the close waits out its backoff* | invariant 3's lead sentence on the clear ("cleared by a `configure()` … so a shutdown cuts it short", and the build's clear, SPEC-117) gains the exception |
 | #47 | §13 *A `shutdown()` made on a library thread during a sink change can run with no time to drain or close* | none owed: the stop returns within any bound and does the work a `shutdown(timeout=0)` does |
 | #62 | §13 *The bounded ownership record leaves nine residuals*, residual 1 extended to `_CloseRegistry._written` and `_after` and a displaced caller's wrapper pinned in `_after` | none owed: invariant 5 already says such a sink "is held for life" |
-| #80 | §13 *A sink configured and written from an `atexit` handler that runs after the library's exit drain is never closed* | invariant 5 (a sink that received an event is not closed), by ruling Q15 |
+| #80 | §13 *A sink configured and written from an `atexit` handler that runs after the library's exit drain is not closed at exit* | invariant 5 (a sink that received an event is not closed), by ruling Q15 |
 
 Remedies: #18, never call `flush()` from `__del__` or a garbage-collector callback, and where one
 must, give it a timeout, so the lock is released when it returns; #26, nothing a caller does
@@ -835,3 +835,7 @@ match nothing at the base is reported, not dropped; one added during the build i
   since the delivery doc's 270-line cap stands (D2); the sweep strips `>` and `#` line markers
   before collapsing (D3); row R excepts #76, itself a RECORD row (D5); and the expected keeps are
   only those that are real fragment or lead hits (D7).
+- 2026-12-02, after diff review frame 2 (In Progress, a revision): #80's §13 lead said the sink "is
+  never closed", which over-states, since a `shutdown()` the `atexit` handler makes closes it
+  (frame 2's N1; measured with `p80.py shutdown`: `closes=1`). The lead now reads "is not closed at
+  exit", in §13, the invariant 5 sentence and FR-004's table.

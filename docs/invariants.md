@@ -633,7 +633,7 @@ so what it logs there may be refused, counted and announced, and nothing closes 
 (SPEC-112; Andrew's ruling Q15 of 2026-11-30). A sink a caller's `atexit` handler configures and
 writes after the library's exit drain has run is not closed at exit, by that same ruling, though
 a `shutdown()` the handler makes closes it
-(`architecture.md` §13, *A sink configured and written from an `atexit` handler that runs after the library's exit drain is never closed*; SPEC-121).
+(`architecture.md` §13, *A sink configured and written from an `atexit` handler that runs after the library's exit drain is not closed at exit*; SPEC-121).
 Since SPEC-116 a log outside a span, or a sink flush `flush()` makes on the caller's thread, marks
 the sink it is inside, and no take hands off a sink a mark names when it reads the marks after its
 withdrawal; a late writer whose log marks after that read misses the owed record, arms the sink

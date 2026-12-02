@@ -33,9 +33,11 @@
   item (*The nightly soak's own load can starve a call past invariant 3's bound…*), which
   `starved-instant-call` now names with its ceiling unchanged; and *A `sink_factory` that returns
   a sink the library is closing has it accepted as the live sink*.
-- **Invariants.** Exceptions added: 3 (interrupt cases 1–4, #32, #33, #50), 5 (#43, #44's holder,
-  #49, #63, #80), 6 (#48's difference), 7 (#7), 9 (#24, its first *Recorded exceptions*) and 12
-  (#33, #48, #49, #50; #5 and #6 re-pointed at §13). No exception is owed for invariant 1: a
+- **Invariants.** Exceptions added: 2 and 7 (#7: a dead driver reader leaves both the loss
+  uncounted and `flush()` truthy, and invariant 2 gained a sentence naming #7's §13 entry), 3
+  (interrupt cases 1–4, #32, #33, #50), 5 (#43, #44's holder, #49, #63, and #80, whose sink is
+  not closed at exit though a `shutdown()` the handler makes closes it), 6 (#48's difference), 9
+  (#24, its first *Recorded exceptions*) and 12 (#33, #48, #49, #50; #5 and #6 re-pointed at §13). No exception is owed for invariant 1: a
   deadlock raises nothing to the caller. None is owed for #18, #47 or #62 either. `flush(2)` returns
   at its bound and an expired `shutdown()` is invariant 5's existing exception (#18). The deferred
   stop does what `shutdown(timeout=0)` does (#47). Invariant 5 already holds such a sink "for life"
@@ -57,7 +59,24 @@
   and so is S behind a caller's wrapper (40 of 40). Through `sink_factory=` returning S,
   `reinstall_built_signals` clears S's event, and S's close waits out its whole 3.0 s backoff (23 of
   23). The §13 entry names that as the one remaining route, and is to be struck if the new factory
-  item's closer refuses the hand-back.
+  item's closer refuses the hand-back. That item also names the wrapped hand-backs, five runs each
+  at `1c391e0e` (`spec-121-item32-run-wrapped.py`): `configure(sink=MultiSink(S))` is refused;
+  `sink_factory=lambda: MultiSink(S)` is accepted, clears S's event and waits the 3.0 s; and
+  `sink_factory=lambda: W(S)`, with `W` a caller's wrapper, is accepted with no clear.
+- **#24's remedy is measured** (`spec-121-item24-remedy.py`, Python 3.13.1, at `1c391e0e`): after a
+  `KeyboardInterrupt` from the span's close is caught, a later traced call is run in each way below.
+
+  | Run in | Parent is the stuck span | Baggage set before the call kept |
+  |---|---|---|
+  | the same context | yes | yes |
+  | `asyncio.create_task(...)` | yes | yes |
+  | `asyncio.create_task(..., context=before.copy())` | no | yes |
+  | a new thread | no | no |
+  | `contextvars.Context().run` | no | no |
+  | `before.run(...)`, with `before = copy_context()` taken before the call (twice) | no | yes |
+
+  So the §13 remedy is to capture `copy_context()` before the call and run later work in a copy of
+  it.
 - **Andrew's ruling of 2026-12-01 on #48:** "Add a departure form (Recommended)". The pin decision
   is refined in place with a History entry citing it. #51, #66, #32 and #76 were reported to him,
   and none needed a ruling.
@@ -111,7 +130,7 @@
   - One addition the spec's *Added* list did not name:
     `test_the_model_register_faults_name_a_missing_section_12[no-section-12]`. It is the fixture
     for the register's missing-§12 check, which the gate rule requires.
-- **Mutation:** 23 mutants, all killed for their stated reason, and each restored run exited 0.
+- **Mutation:** 24 mutants, all killed for their stated reason, and each restored run exited 0.
 
   | Mutant | Check broken | Killed by |
   |---|---|---|
@@ -130,6 +149,14 @@
   | E | the model register's empty-verdict check | `[pin-at-an-empty-verdict]`, `[departure-at-an-empty-verdict]` |
   | E-conf | the conformance register's empty-verdict check | `[a-pin-at-an-empty-verdict]`, `[a-departure-at-an-empty-verdict]` |
   | W | `withheld`'s guard reading `pin_of`, not `entry_of` | `test_a_departing_cell_is_never_withheld_by_another_entry` |
+  | S1-margin | the cells' margin line reading xfailed reports too (`tests/conftest.py`) | `test_the_session_prints_the_worst_margin_line[serial]` and `[distributed]` |
+
+  **The #48 removal walk.** #48 was fixed in `_lifecycle.py` with the reviewer's change, `DEPARTURES`
+  emptied and the §13 record struck, and `tests/test_model_cells.py`, `tests/test_model_oracles.py`,
+  `tests/test_fork_lifecycle.py` and `tests/test_conformance_gate.py` were run: 1 failed and 1,569
+  passed. The one failure was `test_the_table_and_the_pins_hold_these_counts`, with its instruction
+  to write the register's new counts there (SPEC-121). The fork cell passed once fixed, and every
+  file was restored.
 
   Four mutants first went red for the wrong reason, and none was counted until it went red for the
   right one. C1 first failed on a `ValueError`; the check now asserts the mark count before

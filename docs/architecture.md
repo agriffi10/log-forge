@@ -7240,11 +7240,10 @@ and a third copy is a fork with no merge.
   `shutdown()` from the application's own thread, not from a sink's or a factory's code during a
   `configure()`. Measurements: §12 *Resolved*, *A stop on a library thread deferred to a blocked
   first taker…*.
-- **A sink configured and written from an `atexit` handler that runs after the library's exit drain is never closed.** An `atexit` handler registered before the library's own runs after it, so a sink it
+- **A sink configured and written from an `atexit` handler that runs after the library's exit drain is not closed at exit.** An `atexit` handler registered before the library's own runs after it, so a sink it
   configures and logs to after the library's exit drain receives its events and is not closed at
   exit: the drain that closes sinks has already run. A `shutdown()` the handler makes closes it.
-  *Remedy:* close a sink you configure in
-  such a handler yourself, as the README's paragraph under *`configure(...)`* says (Andrew's
+  *Remedy:* close a sink you configure in such a handler yourself, or call `shutdown()` there, as the README's paragraph under *`configure(...)`* says (Andrew's
   ruling Q15 of 2026-11-30 keeps it). Measurements: §12 *Resolved*, *A sink configured and logged
   to from an `atexit` handler…*.
 - **A `NATSSink` cannot see a driver reader that died while the client reads CONNECTED.** The driver still cancels PONG futures of its own (`drain()`, `Subscription._drain`,
