@@ -72,6 +72,7 @@ _EXPECTED_ROSTER = (
 
 _EMPTIED_IN_CHILD = {
     "_lifecycle._state._closes._in_flight": "_clear_after_fork",
+    "_lifecycle._state._closes.withheld": "_clear_after_fork",
     "_lifecycle._state._inside": "_clear_after_fork",
     "_lifecycle._state._mark_waiters": "_clear_after_fork",
 }

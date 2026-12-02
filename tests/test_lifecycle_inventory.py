@@ -1057,6 +1057,12 @@ INVENTORY: dict[Key, Row] = {
         "the members closed after each caller's wrapper; a child closes no inherited holder, "
         "and an ordered member's entry goes with the in-flight half (SPEC-101 FR-003)",
     ),
+    _cr("withheld"): Row(
+        "_CloseRegistry",
+        ("reset: _lifecycle._clear_after_fork",),
+        "the withheld arms and the members recorded with each; an inherited arm is the parent's, "
+        "and the sink stays owed in the child, ordinarily (SPEC-119 FR-003)",
+    ),
     _cr("foreign"): Row(
         "_CloseRegistry",
         ("reset: _lifecycle._clear_after_fork",),

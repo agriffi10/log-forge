@@ -173,6 +173,7 @@ LOCK_SITES_AT_BASE: dict[str, collections.Counter[tuple[str, str]]] = {
             ("refuse_released", "_state._owned_lock"): 1,
             ("_settle_close", "_state._owned_lock"): 1,
             ("_CloseRegistry.in_flight_ids", "self._lock"): 1,
+            ("_CloseRegistry.unclosed", "_state._lock"): 1,
             ("_stable_signal", "_state._owned_lock"): 1,
             ("_signal_handed", "_state._owned_lock"): 1,
             ("_set_every_signal", "_state._owned_lock"): 1,
@@ -280,7 +281,17 @@ call nothing under it but the reads and the clear ``reinstall_signals`` already 
 new nestings, ``Worker._lock`` then the queue's mutex and, on the ``shutdown()`` route,
 ``_state._lock`` above both, come from ``Worker.claim_stop``'s sentinel put inside its ``_lock``
 section, a call rather than a ``with`` site (FR-001, ``Runtime``'s docstring). The mutex stays a
-leaf under each, so the lock order does not move."""
+leaf under each, so the lock order does not move.
+
+**One site added at SPEC-119 (2026-12-01).** ``_CloseRegistry.unclosed`` takes ``_state._lock`` to
+drop a withheld arm whose marking take's entry is discharged with no performed close (FR-001), and
+only while the record holds a withheld arm at all. Its callers are ``put_back``, which already
+holds that lock, and ``release``'s refused, spared and no-thread branches, which reach it on a
+closer thread or a caller's thread holding no library lock, or inside the swap's section, where
+the lock is re-entrant. Nothing is held under it but the registry's own dictionaries, and the
+entry's discharge, the leaf, runs after the section, so the order ``_state._lock`` then the leaf
+holds. The worker's new arm (FR-002) adds no site: the drain thread reaches ``_state._lock``
+through ``rearm_if_released``'s existing one, holding no library lock there."""
 
 
 def _tree(name: str) -> ast.Module:
@@ -404,7 +415,8 @@ def test_the_fork_opt_out_lists_both_pinning_records() -> None:
     ``info()``, ``configure(B)`` runs no hook on A — is
     ``test_lifecycle_races.test_a_forked_child_does_not_hook_a_superseded_sink``. SPEC-116 adds
     the marks and the waiter table, since a mark holds its sink strongly and a child keeps only
-    the forking thread's.
+    the forking thread's. SPEC-119 adds the withheld record to the registry's, since it holds
+    each sink under a withheld arm, and its members, strongly.
     """
     assert _lifecycle.Runtime._FORK_SKIP == (
         "_owned",
@@ -413,7 +425,7 @@ def test_the_fork_opt_out_lists_both_pinning_records() -> None:
         "_inside",
         "_mark_waiters",
     )
-    assert _lifecycle._CloseRegistry._FORK_SKIP == ("owed", "_written", "_after")
+    assert _lifecycle._CloseRegistry._FORK_SKIP == ("owed", "_written", "_after", "withheld")
 
 
 def test_the_lock_sites_are_the_base_commits() -> None:

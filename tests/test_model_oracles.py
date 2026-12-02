@@ -52,6 +52,7 @@ from model_oracles import (
     WAITER_HOLD,
     WATCHDOG,
     Arm,
+    ArmWithheld,
     Call,
     ChildReport,
     Close,
@@ -62,6 +63,7 @@ from model_oracles import (
     Note,
     Pairing,
     PutBack,
+    Settle,
     Take,
     Wait,
     Write,
@@ -1572,10 +1574,10 @@ SHAPE_A: list[SinkEvent] = [_NOTE, _LOG_ARM, _WRITE, _OWED, _close(1), _SWAP_ARM
 
 The first take is ``_close_owed``'s, the only arm between the two takes is ``_swap_sink``'s, and
 the log that wrote entered before the first take. Red under FR-001's rule, and no known row may
-ever explain it (``tests/test_soak_known.py``). Since SPEC-108 a record of this shape is a
-regression of SPEC-097's swap item or of SPEC-108, or the narrowed open item: a withheld change
-whose marking take did not see the worker retired, or whose section cedes, still arms the sink it
-installs, and both of those record exactly this shape. The record cannot tell them apart.
+ever explain it (``tests/test_soak_known.py``). Since SPEC-119 a record of this shape is a
+regression of SPEC-097's swap item, of SPEC-108's keyed withhold or of SPEC-119's withheld arm:
+the narrowed item SPEC-108 left, a withheld change still arming the sink it installs, is closed,
+since such a change now records an ``ArmWithheld``, not an ``Arm``.
 """
 
 FENCED: list[SinkEvent] = [
@@ -1875,6 +1877,41 @@ def test_a_put_back_undoes_the_take_it_names(
     assert found == pairing, f"the pairing: {found}"
     raised = _signatures(check_unowed_repeat, events)
     assert raised == signatures, f"the signatures: {sorted(raised)}"
+
+
+SETTLED: list[SinkEvent] = [
+    Take(by="_close_owed", entry=1),
+    _close(1),
+    ArmWithheld(by="_swap_sink"),
+    Take(by="_close_owed", entry=2),
+    Settle(entry=2, by="_close_owed"),
+    Arm(by_writer=True, by="_note_orphan_emit"),
+    Take(by="_close_owed", entry=3),
+    _close(1),
+]
+"""SPEC-119 FR-003: a marking take closes R; a withheld arm; a later take settles R; a writer arms
+R and a third take closes it before the write enters, at R's first count."""
+
+
+def test_a_settled_take_owns_no_close() -> None:
+    """SPEC-119 FR-003: a settle discharges its take, so the next close pairs with the next take.
+
+    The second close then pairs with the take after the writer's arm, and the arm between the two
+    owning takes excuses the repeat count. With ``pair_takes`` leaving the settled take pending,
+    that close pairs with the settled take instead, nothing between the two owners owes it, and
+    the record is reported ``repeat@1``. The withheld arm alone excuses nothing.
+    """
+    assert pair_takes(SETTLED) == Pairing([0, 6], [3], []), pair_takes(SETTLED)
+    assert _signatures(check_unowed_repeat, SETTLED) == frozenset()
+    pending = [event for event in SETTLED if not isinstance(event, Settle)]
+    assert _signatures(check_unowed_repeat, pending) == frozenset({"CloseBroken:repeat@1"})
+    withheld_only = [event for event in SETTLED[:5] if not isinstance(event, Arm)] + [
+        Take(by="_close_owed", entry=3),
+        _close(1),
+    ]
+    assert _signatures(check_unowed_repeat, withheld_only) == frozenset({"CloseBroken:repeat@1"})
+    unmatched = [*SETTLED[:4], Settle(entry=9, by="_close_owed")]
+    assert pair_takes(unmatched).unpaired == [4], pair_takes(unmatched)
 
 
 def test_the_third_consequence_reads_as_the_record_without_its_put_back() -> None:

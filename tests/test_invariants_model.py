@@ -146,6 +146,7 @@ from model_oracles import (
     FORMS_SOAKED,
     GATE_MARGIN,
     Arm,
+    ArmWithheld,
     BoundExceeded,
     Call,
     Close,
@@ -154,6 +155,7 @@ from model_oracles import (
     LedgerBroken,
     Note,
     PutBack,
+    Settle,
     SinkEvent,
     Stalled,
     Take,
@@ -1176,20 +1178,24 @@ _WRAPPED: tuple[tuple[object, str, str], ...] = (
     (log_foundry.api, "_note_orphan_emit", "log_foundry.api._note_orphan_emit"),
     (_lifecycle, "_get_worker", "_lifecycle._get_worker"),
     (_lifecycle._CloseRegistry, "put_back", "_lifecycle._CloseRegistry.put_back"),
+    (_lifecycle._CloseRegistry, "arm_withheld", "_lifecycle._CloseRegistry.arm_withheld"),
+    (_lifecycle._CloseRegistry, "settle", "_lifecycle._CloseRegistry.settle"),
 )
-"""The five private names the soak wraps, by owner, attribute and the name it reports.
+"""The seven private names the soak wraps, by owner, attribute and the name it reports.
 
 ``api._note_orphan_emit`` is called as a global of ``api`` and ``_lifecycle._get_worker`` as an
 attribute of ``_lifecycle`` (``decorator.py``), the only callers of either, so a patch of each
 intercepts every call, here and at ``31dda162``.
 
 ``_CloseRegistry.put_back`` (SPEC-110) is called as a method of ``_state._closes`` by its one
-caller, ``_put_back_ordered``, so a patch of the class intercepts every call too.
+caller, ``_put_back_ordered``, so a patch of the class intercepts every call too, and so are
+``arm_withheld`` and ``settle`` (SPEC-119), each a method of the registry called on
+``_state._closes`` by ``_swap_sink`` and the take sites.
 """
 
 
 def _install(monkeypatch: pytest.MonkeyPatch, soak: _SoakRecord) -> None:
-    """Wraps the five private names for the length of one test, by name (SPEC-086 FR-003).
+    """Wraps the seven private names for the length of one test, by name (SPEC-086 FR-003).
 
     A name that no longer exists fails the item instead of silencing it: a rename would
     otherwise leave the soak reading no arms or takes, and every repeat close would look unowed,
@@ -1198,7 +1204,10 @@ def _install(monkeypatch: pytest.MonkeyPatch, soak: _SoakRecord) -> None:
     ``Note`` for its sink at entry, before its owed check, so a log that finds the sink already
     owed and arms nothing is still seen entering. SPEC-110: each take also records the ``id()``
     of the in-flight entry the library's take returned, which the record keeps alive for the
-    test, and each put-back records a ``PutBack`` naming the entry it discharged.
+    test, and each put-back records a ``PutBack`` naming the entry it discharged. SPEC-119: a
+    withheld arm records an ``ArmWithheld``, which owes no close and so excuses no repeat, and a
+    settle records a ``Settle`` naming the take's entry it discharged with no close of the sink,
+    which ``pair_takes`` walks as it walks a put-back.
 
     **A take is recorded after the library's own take returns, not before it is called.** The
     library's take pops the sink from the owed record in its first statement, and the orphan path
@@ -1256,6 +1265,8 @@ def _install(monkeypatch: pytest.MonkeyPatch, soak: _SoakRecord) -> None:
     real_note = log_foundry.api._note_orphan_emit
     real_build = _lifecycle._get_worker
     real_put_back = _lifecycle._CloseRegistry.put_back
+    real_arm_withheld = _lifecycle._CloseRegistry.arm_withheld
+    real_settle = _lifecycle._CloseRegistry.settle
 
     def arm(registry: Any, sink: Any) -> None:
         by = sys._getframe(1).f_code.co_name
@@ -1273,6 +1284,17 @@ def _install(monkeypatch: pytest.MonkeyPatch, soak: _SoakRecord) -> None:
         by = sys._getframe(1).f_code.co_name
         real_put_back(registry, sink, close)
         soak.add(sink, PutBack(entry=id(close), by=by))
+
+    def arm_withheld(registry: Any, sink: Any, members: Any, marking: Any, folded: Any) -> None:
+        by = sys._getframe(1).f_code.co_name
+        soak.add(sink, ArmWithheld(by=by))
+        real_arm_withheld(registry, sink, members, marking, folded)
+
+    def settle(registry: Any, sink: Any, close: Any, pairs: Any, **kwargs: Any) -> None:
+        by = sys._getframe(1).f_code.co_name
+        real_settle(registry, sink, close, pairs, **kwargs)
+        soak.entries.append(close)
+        soak.add(sink, Settle(entry=id(close), by=by))
 
     def note(sink: Any) -> None:
         soak.add(sink, Note(threading.current_thread().name))
@@ -1295,6 +1317,8 @@ def _install(monkeypatch: pytest.MonkeyPatch, soak: _SoakRecord) -> None:
     monkeypatch.setattr(log_foundry.api, "_note_orphan_emit", note)
     monkeypatch.setattr(_lifecycle, "_get_worker", build)
     monkeypatch.setattr(_lifecycle._CloseRegistry, "put_back", put_back)
+    monkeypatch.setattr(_lifecycle._CloseRegistry, "arm_withheld", arm_withheld)
+    monkeypatch.setattr(_lifecycle._CloseRegistry, "settle", settle)
     soak.installed = [label for _, _, label in _WRAPPED]
 
 
@@ -1764,7 +1788,9 @@ def test_the_soak_is_wired(
         "log_foundry.api._note_orphan_emit",
         "_lifecycle._get_worker",
         "_lifecycle._CloseRegistry.put_back",
-    ], f"the soak wraps {soak.installed}, not the five names"
+        "_lifecycle._CloseRegistry.arm_withheld",
+        "_lifecycle._CloseRegistry.settle",
+    ], f"the soak wraps {soak.installed}, not the seven names"
     events = soak.all_events()
     kinds = collections.Counter(type(event).__name__ for event in events)
     assert {kinds[name] > 0 for name in ("Arm", "Take", "Write", "Close", "Note")} == {True}, kinds

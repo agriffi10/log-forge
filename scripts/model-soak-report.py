@@ -80,8 +80,10 @@ WIRING = (
     "test_a_name_the_soak_cannot_wrap_fails_it[log_foundry.api._note_orphan_emit]",
     "test_a_name_the_soak_cannot_wrap_fails_it[_lifecycle._get_worker]",
     "test_a_name_the_soak_cannot_wrap_fails_it[_lifecycle._CloseRegistry.put_back]",
+    "test_a_name_the_soak_cannot_wrap_fails_it[_lifecycle._CloseRegistry.arm_withheld]",
+    "test_a_name_the_soak_cannot_wrap_fails_it[_lifecycle._CloseRegistry.settle]",
 )
-"""The nine items of the wiring set, each of which must run and pass."""
+"""The eleven items of the wiring set, each of which must run and pass."""
 
 PROPERTY = "soak_known"
 """The JUnit property a known soak item records its shapes' names under."""

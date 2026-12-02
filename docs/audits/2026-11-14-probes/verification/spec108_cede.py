@@ -11,19 +11,24 @@ take, with no worker, takes W, marks C withheld and closes W (and K, when W forw
 - default, the worker branch: a traced call builds a late worker on K, which arms K and writes it;
   C retargets it from K to W (``fenced``) and its section cedes K. The take saw no worker, so C
   keeps its arm, and K is closed through W after its last write.
-- ``no-worker``: a log with no span writes K and arms it; A returns; C, with no worker, finds K
-  owed and kept, so K is in ``joining``. ``main`` cedes K and arms nothing, leaving K written after
-  its last close and owed by nothing; SPEC-108 arms W because its section cedes.
+- ``no-worker``: A returns; a log with no span then writes K and arms it (after A returns since
+  SPEC-116, whose final pass closes a sink an orphan log first reached during the stop); C, with no
+  worker, finds K owed and kept, so K is in ``joining``. ``6430b618`` cedes K and arms nothing,
+  leaving K written after its last close and owed by nothing; SPEC-108 arms W because its section
+  cedes.
 - ``noforward``: W does not forward its close to K.
 
-Either way W, which A already closed, is closed a second time in sequence at the same write count:
-the cede cost, a recorded exception of invariant 5 (SPEC-108).
+Under SPEC-108 W, which A already closed, was closed a second time in sequence at the same write
+count: the cede cost. Since SPEC-119 the change records a withheld arm of W with K, which the last
+take settles: W is closed once and K after its last write, so every form exits 0.
 
 Run: PYTHONPATH=src python spec108_cede.py [no-worker] [noforward]
 
-Exit: 2 when a premise fails (checked first, holding on ``main`` and SPEC-108's tree alike); then 3
-when K is written after its last close, or written and never closed; then 1 when W is closed twice
-at one write count; else 0.
+Exit: 2 when a premise fails (checked first); then 3 when K is written after its last close, or
+written and never closed; then 1 when W is closed twice at one write count; else 0. Each wrapper
+passes SPEC-116's ``only=`` keyword through. On SPEC-119's tree every form exits 0; at ``11508cdd``
+the forwarding and ``noforward`` worker forms exit 1, and the no-worker forms, with the log moved
+after the stop, 1 as well.
 """
 
 from __future__ import annotations
@@ -129,8 +134,8 @@ def open_swap(budget, installing, change):  # type: ignore[no-untyped-def]
     return op
 
 
-def close_owed(op=None, *, bystander_wait=True):  # type: ignore[no-untyped-def]
-    result = real_close_owed(op, bystander_wait=bystander_wait)
+def close_owed(op=None, *, bystander_wait=True, only=None):  # type: ignore[no-untyped-def]
+    result = real_close_owed(op, bystander_wait=bystander_wait, only=only)
     if threading.current_thread().name == "stop-A" and not a_first_done.is_set():
         first_take_worker.append(_lifecycle._state.worker_exists())
         a_first_done.set()
@@ -145,10 +150,10 @@ def retarget(self, new_sink, deadline=None):  # type: ignore[no-untyped-def]
     return outcome
 
 
-def cede(self, sink):  # type: ignore[no-untyped-def]
+def cede(self, sink, *folded):  # type: ignore[no-untyped-def]
     if threading.current_thread().name == "change-C":
         ceded.append(sink)
-    return real_cede(self, sink)
+    return real_cede(self, sink, *folded)
 
 
 api_mod._ensure_sink = ensure_sink
@@ -186,11 +191,11 @@ def choreography(k: Sink, w: Wrap) -> None:
     need(a_first_done.wait(WAIT), "stop-A never finished its first take")
     need(w.closes, "stop-A's first take did not close W")
     if NO_WORKER:
-        run(lambda: log_foundry.info("orphan on K"), "orphan-K").join(WAIT)
-        need(_lifecycle.owes_close(k), "the log on K did not arm K")
         a_finally_go.set()
         stop_a.join(WAIT)
         need(not stop_a.is_alive(), "stop-A did not return")
+        run(lambda: log_foundry.info("orphan on K"), "orphan-K").join(WAIT)
+        need(_lifecycle.owes_close(k), "the log on K did not arm K")
         need(_lifecycle._state.worker_exists() is None, "a worker exists in the no-worker form")
         c_go.set()
         change_c.join(WAIT)

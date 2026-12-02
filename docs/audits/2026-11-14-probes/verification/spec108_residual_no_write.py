@@ -20,7 +20,9 @@ Run: PYTHONPATH=src python spec108_residual_no_write.py   (it takes no argument;
 
 Exit: 2 when a premise fails (checked first, holding on both trees); then 3 when S1 is written
 after its last close, or written and never closed; then 1 when S1 is closed twice at one write
-count, which is what both trees do; else 0.
+count, which is what ``main`` and SPEC-108's tree do; else 0. The wrapper passes SPEC-116's
+``only=`` keyword through. Since SPEC-119 the change records a withheld arm of S1, which the final
+take settles without closing S1 again, so the probe exits 0; at ``11508cdd`` it exits 1.
 """
 
 from __future__ import annotations
@@ -104,8 +106,8 @@ def open_swap(budget, installing, change):  # type: ignore[no-untyped-def]
     return op
 
 
-def close_owed(op=None, *, bystander_wait=True):  # type: ignore[no-untyped-def]
-    result = real_close_owed(op, bystander_wait=bystander_wait)
+def close_owed(op=None, *, bystander_wait=True, only=None):  # type: ignore[no-untyped-def]
+    result = real_close_owed(op, bystander_wait=bystander_wait, only=only)
     if threading.current_thread().name == "stop-A" and not a_first_done.is_set():
         first_take_worker.append(_lifecycle._state.worker_exists())
         a_first_done.set()

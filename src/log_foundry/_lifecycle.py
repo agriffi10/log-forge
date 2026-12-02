@@ -191,8 +191,9 @@ class _Operation:
 
     ``decided`` is what a ``STOP`` waits on for a ``SWAP`` in flight (the fix after SPEC-079 for a
     shutdown landing mid-swap). A swap with a live worker retargets it and then, in a second
-    critical section, arms the sink it installed and releases the one it displaced (unless a
-    stop's take already took the installed sink, :attr:`withheld` below); a shutdown
+    critical section, arms the sink it installed and releases the one it displaced (where a
+    stop's take already took the installed sink, :attr:`withheld` below, its arm is a withheld
+    one or none); a shutdown
     taking the owed record between the two closed the displaced sink and left the installed one
     unarmed, so ``shutdown()`` returned with it open. :func:`_swap_sink` sets the event once its
     last critical section has run, before it joins its closers, and again in its ``finally``, so
@@ -218,14 +219,19 @@ class _Operation:
       installing: The sink a ``SWAP`` published before its config write installs, until the
         change ends (SPEC-097 FR-001); ``None`` for a ``STOP`` and once the change has ended.
       withheld: Whether a ``_close_owed`` take took ``installing`` since the config named it,
-        so the change does not arm that sink again where nothing can write it afterwards: with
-        no worker, or where the take saw the worker it retargets retired
-        (:attr:`withheld_saw`), or after a ``declined`` retarget, unless the deciding section
-        cedes a kept sink into that sink's graph (SPEC-108 FR-001); written and read under
-        ``_state._lock``.
+        so the change does not arm that sink ordinarily again: it arms nothing where nothing can
+        write it afterwards (with no worker, where the take saw the worker it retargets retired,
+        :attr:`withheld_saw`, or after a ``declined`` retarget), unless the deciding section
+        cedes a kept sink into that sink's graph (SPEC-108 FR-001), and wherever it arms it
+        records a withheld arm, which owes the sink no close of its own until something writes
+        it (SPEC-119 FR-001); written and read under ``_state._lock``.
       withheld_saw: The worker the marking take read, recorded only when it had already retired,
         else ``None`` (SPEC-108 FR-001); each marking take overwrites it. Written and read under
         ``_state._lock``.
+      withheld_entry: The in-flight entry the marking take's take of ``installing`` returned,
+        recorded beside :attr:`withheld_saw` and overwritten as it is (SPEC-119 FR-001). The
+        withheld arm keeps it, and a discharge of it with no performed close turns that arm
+        ordinary (:meth:`_CloseRegistry.unclosed`).
       detach: Whether this ``STOP`` runs a sink change's deferred stops (SPEC-097 FR-002), so
         every close it takes is detached onto a closer thread and none runs inline.
       change: The ``config._change_sink`` frame that published this ``SWAP`` (SPEC-097 FR-002),
@@ -273,6 +279,7 @@ class _Operation:
         self.installing: Sink | None = None
         self.withheld = False
         self.withheld_saw: Worker | None = None
+        self.withheld_entry: _Close | None = None
         self.detach = False
         self.change: FrameType | None = None
         self.deferred: list[float | None] = []
@@ -329,6 +336,10 @@ class _Close:
         that a second participant's thread never overwrites the first's: the full join, the
         graced wait and ``health().closing_sinks`` each see all of them.
       participants: How many releases are performing this close; guarded by the registry's lock.
+      unclosed: Whether a participant discharged it without performing the close, set by
+        :meth:`_CloseRegistry.unclosed` before the discharge (SPEC-119 FR-001), so a sink change
+        that a take holding this entry withheld, and that decides only afterwards, arms its sink
+        ordinarily rather than withheld.
     """
 
     def __init__(self, rule: _Rule) -> None:
@@ -347,6 +358,7 @@ class _Close:
         self.rule = rule
         self.threads: list[threading.Thread] = []
         self.participants = 1
+        self.unclosed = False
 
 
 def _weak_or_strong(sink: object) -> object:
@@ -439,7 +451,15 @@ class _CloseRegistry:
     because the sink is kept by the graph a swap installs and that graph's own forward closes it.
     A ceded sink is neither owed nor in flight, by design: its holder is owed. That is why a sink
     change a stop's take withheld still arms the sink it installs when its section cedes into that
-    sink's graph (SPEC-108 FR-001).
+    sink's graph (SPEC-108 FR-001), and since SPEC-119 that arm is a withheld one.
+
+    **Two more moves, for a withheld arm** (SPEC-119). :meth:`arm_withheld` records, where a
+    withheld change would have armed the sink it installs, that the sink is owed but owes no close
+    of its own until something writes it, with the kept sinks the change ceded into it
+    (:attr:`withheld`). :meth:`settle` is what a take does with such a sink: it discharges the
+    take's entry with no close and takes the recorded members in its place. An ordinary
+    :meth:`arm` ends the arm, and so does :meth:`unclosed`, the one discharge of a marking take's
+    entry with no performed close.
 
     **Two locks guard it, by half.** ``owed`` is guarded by ``Runtime._lock``, which every caller
     that arms, takes, cedes or puts back already holds. The in-flight half is guarded by :attr:`_lock`, a
@@ -473,17 +493,22 @@ class _CloseRegistry:
 
     Attributes:
       owed: Every sink the library owes a close, by ``id``; guarded by ``_state._lock``.
+      withheld: By ``id``, each sink under a withheld arm, the members recorded with it and the
+        entries of the takes that marked a change installing it; guarded by ``_state._lock``, as
+        ``owed`` is, and the sink is owed while its entry stands (SPEC-119 FR-001).
       foreign: Whether this process has begun closing a sink that is not the package's own;
         written under :attr:`_lock`.
     """
 
-    _FORK_SKIP = ("owed", "_written", "_after")
+    _FORK_SKIP = ("owed", "_written", "_after", "withheld")
     """Keeps the records that hold sinks, which pin superseded sinks, out of the repair walk.
 
     ``_written`` and ``_after`` (SPEC-101) hold a sink strongly where its type refuses a weak
     reference, and ``_after`` holds an ordered member strongly while its close is in flight, so
     they are opted out for the owed record's reason below; a forked child clears both in
-    :func:`_clear_after_fork`.
+    :func:`_clear_after_fork`. ``withheld`` (SPEC-119) holds each sink under a withheld arm and
+    its recorded members strongly while the arm stands, for the same reason, and a forked child
+    clears it in the same section.
 
     It strongly references every sink still owed a close (SPEC-044 FR-005, SPEC-054 FR-002),
     including sinks the process abandoned several ``configure()`` calls ago. Without the opt-out the
@@ -513,6 +538,7 @@ class _CloseRegistry:
         self._in_flight: dict[int, _Close] = {}
         self._written: dict[int, object] = {}
         self._after: dict[int, tuple[object, list[_Member]]] = {}
+        self.withheld: dict[int, tuple[Sink, list[Sink], list[_Close]]] = {}
         self._lock = threading.RLock()
         self.foreign = False
 
@@ -524,6 +550,12 @@ class _CloseRegistry:
         sink prunes every entry whose sink was collected, so the record holds only live sinks and
         at most the dead ones since the last first record.
 
+        **An ordinary arm ends every withheld arm it touches** (SPEC-119 FR-002): the sink's own,
+        since it now owes a close of its own whose forward or after-holder close carries the
+        members ceded into it, and its place as a member of any other, since the record now owes it
+        as a root and a settle that took it again would close it twice. The common path pays one
+        truthiness test of :attr:`withheld`.
+
         Args:
           sink: The sink something has delivered to, or will.
 
@@ -534,6 +566,8 @@ class _CloseRegistry:
           None.
         """
         self.owed[id(sink)] = sink
+        if self.withheld:
+            self._unrecord(sink)
         with self._lock:
             known = self._written.get(id(sink))
             if known is not None and _referent(known) is sink:
@@ -740,7 +774,10 @@ class _CloseRegistry:
 
         Every caller takes only a sink it found owed, under the same lock: :func:`_close_owed`
         and the swap's stale loop take from the record's own values, and the swap's fenced
-        branch asks :meth:`owes` first. A sink the record no longer owes was taken by somebody
+        branch asks :meth:`owes` first. The one exception is :meth:`settle` (SPEC-119), which
+        takes a withheld sink's recorded members in its place: a ceded member is out of the
+        record by design, held by the sink being settled, and the settle passes over one the
+        record owes as a root or that :meth:`Runtime.held` answers for. A sink the record no longer owes was taken by somebody
         else, and its close is theirs. Taking one anyway is how a ``shutdown()`` landing between
         a swap's retarget and its decision had the displaced sink closed twice, once inline by
         the shutdown and once detached by the swap.
@@ -765,7 +802,7 @@ class _CloseRegistry:
         self.owed.pop(id(sink), None)
         return self._enter(sink, rule)
 
-    def cede(self, sink: Sink) -> None:
+    def cede(self, sink: Sink, folded: list[Sink]) -> None:
         """Takes a kept sink out of the record with no close; the caller holds ``_state._lock``.
 
         The one route out of the record that closes nothing (SPEC-087 FR-001). A ``configure()``
@@ -774,9 +811,16 @@ class _CloseRegistry:
         So :func:`_swap_sink` cedes such a sink here instead, and only in the critical section
         that arms the sink holding it: the sink is then a member of that graph and nothing else,
         closed when its holder is released, by the holder's forward. A ceded sink is neither owed
-        nor in flight, by design, because its holder is owed, and a withheld change keeps its arm
-        of that holder for exactly this: it arms the sink it installs whenever its section cedes,
-        though a stop's take already closed it (SPEC-108 FR-001).
+        nor in flight, by design, because its holder is owed, and a withheld change records a
+        withheld arm of that holder for exactly this whenever its section cedes, though a stop's
+        take already closed it (SPEC-108 FR-001, SPEC-119 FR-001).
+
+        **A withheld sink ceded leaves its arm to its new holder** (SPEC-119 FR-001). A later
+        swap whose installed graph keeps a sink under a withheld arm cedes it: the entry is
+        dropped and its recorded members are added to *folded*, for the caller to cede into the
+        same holder and attach (FR-004), and the sink is then a member of the new graph like any
+        other, closed by its holder's release. A ceded sink is also stripped from every other
+        entry's members (FR-002), since its new holder now carries it.
 
         It is not left in the record as a root, because five readers decide by the identity of
         the worker's top-level sink (:meth:`Runtime.held`, ``Worker.holds_unfenced``,
@@ -787,6 +831,7 @@ class _CloseRegistry:
 
         Args:
           sink: A sink the record owes that the graph being armed holds.
+          folded: The caller's list, which receives a withheld sink's recorded members.
 
         Returns:
           None.
@@ -796,6 +841,229 @@ class _CloseRegistry:
         """
         if self.owed.get(id(sink)) is sink:
             del self.owed[id(sink)]
+        if self.withheld:
+            entry = self.withheld.get(id(sink))
+            if entry is not None and entry[0] is sink:
+                folded.extend(entry[1])
+                del self.withheld[id(sink)]
+            self._unrecord(sink, own=False)
+
+    def owed_ordinarily(self, sink: Sink) -> bool:
+        """Whether the record owes *sink* a close of its own: owed, and under no withheld arm.
+
+        Read without any lock, as :func:`owes_close` reads the record: one dictionary read and
+        one truthiness test of :attr:`withheld` on the common path, so a writer that finds its sink
+        owed ordinarily takes no lock (SPEC-119 FR-002). A stale answer is the most it can be, and a
+        miss is re-checked under ``_state._lock`` by :func:`rearm_if_released`.
+
+        Args:
+          sink: The sink a writer is about to write.
+
+        Returns:
+          Whether the record holds this very object and no withheld arm of it stands.
+
+        Raises:
+          None.
+        """
+        return self.owed.get(id(sink)) is sink and not (self.withheld and id(sink) in self.withheld)
+
+    def arm_withheld(
+        self, sink: Sink, members: Sequence[Sink], marking: _Close | None, folded: list[Sink]
+    ) -> None:
+        """Records a withheld arm of the sink a withheld change installs; the caller holds the lock.
+
+        SPEC-119 FR-001. Where a sink change a stop's take withheld would have armed the sink it
+        installs, it records this instead. The record still owes the sink, so every reader of "in
+        use" keeps its answer (``Runtime.held``'s callers, the stale loop's ``in_use`` and
+        :func:`_lies_beneath`, the closer's pass-over), but the sink owes no close of its own until
+        something writes it, because the marking take already closed it. The kept sinks the
+        section cedes are recorded with it, so a take that takes the sink while the arm stands
+        closes them in its place (:meth:`settle`).
+
+        **A sink already owed with no withheld entry records nothing.** Either a writer armed it
+        since the take, or the marking take put it back (:meth:`unclosed`): either way it owes a
+        close of its own, which carries its members, so the members are ceded as an ordinary arm
+        cedes them. **Nor does a sink whose marking entry was discharged with no close**
+        (:attr:`_Close.unclosed`): a refused or spared release, or a closer thread that never
+        started, leaves the sink neither owed nor closed, so it is owed again here, ordinarily, and its members
+        ceded into it. Otherwise the sink is owed, stripped from every other entry's
+        members since it now carries its own record, and its entry is created or extended with the
+        members, what their cedes folded out of entries of their own, and the marking entry. It
+        never calls :meth:`arm` and never records the sink as written: nothing has written it
+        since the take that closed it.
+
+        Args:
+          sink: The sink the withheld change installs.
+          members: The kept sinks its section cedes into that sink's graph.
+          marking: The entry of the take that marked the change withheld, or ``None``.
+          folded: The caller's list, which receives every member a cede folded out of a withheld
+            entry, for the caller to attach (FR-004).
+
+        Returns:
+          None.
+
+        Raises:
+          None.
+        """
+        key = id(sink)
+        entry = self.withheld.get(key)
+        standing = entry is not None and entry[0] is sink
+        if marking is not None and marking.unclosed:
+            self.owed[key] = sink
+            self._unrecord(sink)
+            for member in members:
+                self.cede(member, folded)
+            return
+        if self.owed.get(key) is sink and not standing:
+            for member in members:
+                self.cede(member, folded)
+            return
+        self.owed[key] = sink
+        self._unrecord(sink, own=False)
+        if entry is None or not standing:
+            entry = (sink, [], [])
+            self.withheld[key] = entry
+        start = len(folded)
+        for member in members:
+            self.cede(member, folded)
+        entry[1].extend([*members, *folded[start:]])
+        if marking is not None:
+            entry[2].append(marking)
+
+    def _unrecord(self, sink: Sink, *, own: bool = True) -> None:
+        """Strips *sink* from the withheld record: its own entry, and its place as anyone's member.
+
+        The one home of SPEC-119 FR-002's member rule: every move that makes the record owe a
+        sink as a root, or cedes it, calls this, so no settle takes again a sink the record owes
+        on its own or a holder already carries. The caller holds ``_state._lock``.
+
+        Args:
+          sink: The sink that moved.
+          own: Whether to drop the sink's own entry as well.
+
+        Returns:
+          None.
+
+        Raises:
+          None.
+        """
+        if own:
+            entry = self.withheld.get(id(sink))
+            if entry is not None and entry[0] is sink:
+                del self.withheld[id(sink)]
+        for _holder, members, _marking in list(self.withheld.values()):
+            if any(member is sink for member in members):
+                members[:] = [member for member in members if member is not sink]
+
+    def unclosed(self, sink: Sink, close: _Close | None) -> None:
+        """Discharges a taken entry whose close was never performed, ending a withheld arm on it.
+
+        SPEC-119 FR-001's rule, its one home: a withheld arm stands only while the marking take's
+        close of the sink ran or is in flight. Every discharge of an entry with no performed close
+        comes here — :meth:`put_back`, and :func:`release`'s refused, spared and no-thread
+        branches — and when *close* is one of the sink's marking entries, the sink's withheld entry
+        is dropped, so the sink is owed ordinarily again and a later take closes it. Measured
+        before the rule: a ``GRACED`` take whose closer thread never started left the sink open,
+        unowed and out of flight.
+
+        **The entry is marked first** (:attr:`_Close.unclosed`), so a change that decides only
+        after this discharge, when no withheld entry names the entry yet, finds it marked and arms
+        its sink ordinarily (:meth:`arm_withheld`): the sink is no longer owed or in flight then,
+        and nothing else would close it.
+
+        **It takes ``_state._lock`` to drop the entry**, and only when the record holds a withheld
+        arm at all, since :attr:`withheld` is written under that lock and :func:`release` reaches
+        here on closer threads holding none. The lock is re-entrant, so :meth:`put_back` and the
+        swap's sections, which hold it, take nothing new; no caller holds the registry's leaf or a
+        worker lock here, so the order ``_state._lock``, then the leaf, holds. The discharge runs
+        after the section, as every :meth:`finish` does.
+
+        Args:
+          sink: The sink whose close was not performed.
+          close: The entry its take returned, or ``None``.
+
+        Returns:
+          None.
+
+        Raises:
+          None.
+        """
+        if close is not None:
+            close.unclosed = True
+            if self.withheld:
+                with _state._lock:
+                    entry = self.withheld.get(id(sink))
+                    if entry is not None and entry[0] is sink and any(m is close for m in entry[2]):
+                        del self.withheld[id(sink)]
+        self.finish(sink, close)
+
+    def settle(
+        self,
+        sink: Sink,
+        close: _Close,
+        pairs: list[tuple[Sink, _Close]],
+        *,
+        rule: Callable[[Sink], _Rule],
+        held: Callable[[Sink], bool],
+        root: Callable[[Sink], bool] | None,
+        rooted: list[Sink],
+    ) -> None:
+        """Settles a taken sink's withheld arm: its members in its place, the sink not closed.
+
+        SPEC-119 FR-003. The caller holds ``_state._lock`` and has taken *sink* in this section,
+        its pair in *pairs*, the take's own list of what it has not yet handed off or put back,
+        and has read the marks after the withdrawal. Each recorded member is taken into *pairs*
+        under *rule*, except one this take already took or one owed as a root, which the record
+        already holds; one *held* answers for, whose close is in flight or that a live drain thread
+        may be inside, which stays recorded; and one *root* answers for, which goes back to the
+        record as a root, stripped from every entry, and is appended to *rooted*. With a held
+        member left, the sink goes back owed and still withheld, recording only those.
+
+        **The entry and the pair leave with no call between them**, and the discharge follows, so
+        an interrupt after this returns finds the sink neither owed nor in flight with no entry,
+        and one inside the member loop finds the sink's pair and entry intact, which the caller's
+        handler puts back as a later take's entry, keeping the arm. The pair's index and the key
+        are computed first for that reason.
+
+        Args:
+          sink: The taken sink whose withheld arm stands.
+          close: The entry this take returned for it.
+          pairs: The take's own list, which gains the members' pairs and loses the sink's.
+          rule: The rule each member's take is made under.
+          held: Whether a member may still be in use, read as ``Runtime.held(marks=False)``.
+          root: Whether a member goes back to the record as a root, or ``None`` for none.
+          rooted: The caller's list, which receives each member *root* sent back.
+
+        Returns:
+          None.
+
+        Raises:
+          None.
+        """
+        key = id(sink)
+        entry = self.withheld[key]
+        index = next(i for i, pair in enumerate(pairs) if pair[1] is close)
+        already = {id(taken) for taken, _ in pairs}
+        waiting: list[Sink] = []
+        for member in list(entry[1]):
+            if id(member) in already or self.owed.get(id(member)) is member:
+                continue
+            if held(member):
+                waiting.append(member)
+            elif root is not None and root(member):
+                self.owed[id(member)] = member
+                self._unrecord(member, own=False)
+                rooted.append(member)
+            else:
+                pairs.append((member, self.take(member, rule(member))))
+                already.add(id(member))
+        if waiting:
+            self.owed[key] = sink
+            entry[1][:] = waiting
+        elif self.withheld.get(key) is entry:
+            del self.withheld[key]
+        del pairs[index]
+        self.finish(sink, close)
 
     def put_back(self, sink: Sink, close: _Close) -> None:
         """Re-arms a sink whose close was never handed off, and discharges its entry.
@@ -807,6 +1075,14 @@ class _CloseRegistry:
         sink a call on some thread is inside, in the take's own critical section, before any close
         is handed off — :func:`_close_owed`'s take, the swap's stale loop and its fenced branch.
 
+        **Two put-backs differ for a withheld arm** (SPEC-119 FR-003). A later take's put-back,
+        made before that take settles the sink, keeps the arm: the sink is owed and still withheld.
+        The marking take's own put-back means no close reached the sink, so it turns the arm
+        ordinary, through :meth:`unclosed`, the rule's one home. Either way the sink goes back owed
+        as a root, so it is stripped from every other entry's members (FR-002): otherwise an
+        interrupt between a later take's member takes and its settle leaves a member both a root
+        and recorded, and once another take closes it as a root, the settle takes it again.
+
         Args:
           sink: The sink a take removed and no closer received.
           close: The entry that take made.
@@ -817,8 +1093,10 @@ class _CloseRegistry:
         Raises:
           None.
         """
+        if self.withheld:
+            self._unrecord(sink, own=False)
         self.owed.setdefault(id(sink), sink)
-        self.finish(sink, close)
+        self.unclosed(sink, close)
 
     def register(self, sink: Sink, rule: _Rule) -> _Close:
         """Records a close with no take, which is how a wrapper's forwarded release reaches here.
@@ -2070,6 +2348,13 @@ def _clear_after_fork() -> None:
     (it was ``_closers``, read as dead in a child and pruned), so it is dropped with its entry.
     The owed record is not touched: the child inherits it, as it always has.
 
+    **The withheld record is cleared with the written and after-holder records** (SPEC-119
+    FR-003), and each sink under a withheld arm stays in the inherited owed record as an ordinary
+    owed sink. An inherited withheld arm is the parent's: in the child the sink is either one the
+    repair walk reacquired, which the child must close once, or an inherited one
+    :func:`releasable` refuses, and keeping the arm withheld would leave a reacquired transport
+    open in the child unless something wrote it.
+
     It runs **after** :func:`_reclaim_after_fork` and before :func:`_rebuild_worker_after_fork`, and
     the placement is free rather than load-bearing: the in-flight half holds ``int`` ids, and no
     handler reads it.
@@ -2161,6 +2446,7 @@ def _clear_after_fork() -> None:
             _state._closes._in_flight.clear()
             _state._closes._written.clear()
             _state._closes._after.clear()
+            _state._closes.withheld.clear()
             _state._closes.foreign = False
             _state._swaps_running.clear()
             _state._stops_running.clear()
@@ -3418,6 +3704,13 @@ def release(
     library release inherits that release's keep too; every sink it would then skip is live or
     closed by another owner, so the skip is in the safe direction.
 
+    **A release that performs no close discharges through** :meth:`_CloseRegistry.unclosed`
+    (SPEC-119 FR-001): the refused branch, the spared forward and a detached release whose closer
+    thread never starts. A withheld arm stands only while the marking take's close of its sink ran
+    or is in flight, so one of these discharging that take's entry turns the arm ordinary, and the
+    sink is closed by a later take. Measured before it: a ``GRACED`` take whose closer's
+    ``start()`` failed left the sink open, neither owed nor in flight.
+
     **A member attached to the sink is closed after it** (SPEC-101). Once ``sink.close()`` has
     returned or raised, still inside this release's depth and before its entry is discharged,
     :func:`_release_after` closes on this thread the members the library attached to the sink
@@ -3464,7 +3757,7 @@ def release(
         (SPEC-101 FR-003), once every ordered member not yet closed is put back.
     """
     if not releasable(sink, owner=owner):
-        _state._closes.finish(sink, closing)
+        _state._closes.unclosed(sink, closing)
         if closing is not None:
             _release_ordered_alone(sink, keeping, detached=detached)
         return None
@@ -3472,7 +3765,7 @@ def release(
     if owner is not None and active is not None:
         spared = active.spares(sink)
         if spared is not None:
-            _state._closes.finish(sink, closing)
+            _state._closes.unclosed(sink, closing)
             _attach_skipped(active, sink, spared, owner)
             return None
     _state._closes.note_release(sink)
@@ -3480,7 +3773,7 @@ def release(
         entry = closing if closing is not None else _state._closes.register(sink, _Rule.GRACED)
         closer = _start_closer(sink, entry, keeping=active)
         if closer is None:
-            _state._closes.finish(sink, entry)
+            _state._closes.unclosed(sink, entry)
             if closing is not None:
                 _release_ordered_alone(sink, active, detached=True)
         return closer
@@ -4124,7 +4417,8 @@ def _lies_beneath(
     closed it under that thread. So a stale sink lying in the graph of an owed sink something may
     be inside stays owed, as a held one does, and a later swap or ``shutdown()`` closes it. A sink
     in use whose graph was not read — armed after the read — makes every stale sink pass over,
-    because what lies beneath it is unknown.
+    because what lies beneath it is unknown. A stale sink armed after the read is never asked
+    about: since SPEC-119 FR-005 the stale take takes only the sinks in its pre-section snapshot.
 
     Args:
       stale: An owed sink the stale take would release.
@@ -4232,19 +4526,56 @@ def _closest_caller_holder(
     return best
 
 
-def _attach_written(root: Sink, graph: Mapping[int, object]) -> None:
+def _cede_holders(
+    root: Sink, graph: Mapping[int, object]
+) -> list[tuple[object, Mapping[int, object]]]:
+    """Reads the caller's wrappers in an installed graph, with their graphs, before any section.
+
+    SPEC-119 FR-004. Every cede the swap makes attaches its written member to the closest caller's
+    wrapper above it in the installed graph, inside the cede's own critical section, so the graphs
+    are read here, once, before the first section and with no lock held: a member armed after this
+    read is attached all the same, which SPEC-101's attach at the swap's start could not do. A
+    graph of the root alone has nothing beneath a wrapper, so it reads nothing. The root's own
+    graph is the installed graph already read, and is reused rather than read again.
+
+    Args:
+      root: The sink the change installs.
+      graph: Its installed graph, by ``id``.
+
+    Returns:
+      Each caller's wrapper in the graph with its graph, from :func:`_caller_graphs`.
+
+    Raises:
+      None.
+    """
+    if len(graph) <= 1:
+        return []
+    holders: list[tuple[object, Mapping[int, object]]] = []
+    if not _ships_close(root):
+        holders.append((root, graph))
+    holders.extend(_caller_graphs(sink for sink in graph.values() if sink is not root))
+    return holders
+
+
+def _attach_written(
+    root: Sink,
+    graph: Mapping[int, object],
+    holders: Sequence[tuple[object, Mapping[int, object]]],
+) -> None:
     """Attaches every written sink in an installed graph to its closest caller's wrapper.
 
     SPEC-101 FR-001's attach, made at every ``configure(sink=…)`` before its first critical
     section, with no lock held but the registry's leaf for each read and write. A sink with no
     caller's wrapper above it is attached to nothing, because a shipped holder's forward closes
-    it, and the root is above everything. The graphs of the caller's wrappers are read only when
-    the installed graph holds a written sink besides its root, so a configure of a fresh sink, or
-    of a wrapper over sinks nothing wrote to, reads no extra graph.
+    it, and the root is above everything. Since SPEC-119 the caller's wrappers and their graphs
+    are read once by :func:`_cede_holders`, for this attach and for every cede's
+    (:func:`_attach_ceded`), whenever the installed graph holds anything beneath its root; a
+    configure of a fresh sink still reads no extra graph.
 
     Args:
       root: The sink the change installs.
       graph: Its installed graph, by ``id``.
+      holders: The caller's wrappers in that graph with their graphs, from :func:`_cede_holders`.
 
     Returns:
       None.
@@ -4255,13 +4586,43 @@ def _attach_written(root: Sink, graph: Mapping[int, object]) -> None:
     written = [
         sink for sink in graph.values() if sink is not root and _state._closes.was_written(sink)
     ]
-    if not written:
-        return
-    holders = _caller_graphs(graph.values())
     for sink in written:
         holder = _closest_caller_holder(sink, holders)
         if holder is not None:
             _state._closes.attach_member(cast("Sink", holder), cast("Sink", sink))
+
+
+def _attach_ceded(
+    ceded: Sequence[Sink], holders: Sequence[tuple[object, Mapping[int, object]]]
+) -> None:
+    """Attaches each ceded member the library wrote to its closest caller's wrapper (SPEC-119).
+
+    FR-004: every cede the swap makes, ordinary or into a withheld arm, attaches each ceded sink
+    that lies beneath a caller's wrapper in the installed graph to its closest one, where the
+    written record shows this process wrote it (:meth:`_CloseRegistry.was_written`). Being owed is
+    not enough: a forked child clears the written record and keeps the owed one, so an inherited
+    owed sink is one this process never wrote. Called in the cede's own critical section; the
+    graphs were read before the first section (:func:`_cede_holders`), the choice is pure, and
+    :meth:`_CloseRegistry.attach_member` takes only the registry's leaf, the order every arm
+    keeps. Without it a member armed after the swap's graph read was ceded unattached, and a
+    caller's wrapper that does not close it left it written and never closed (§12 #38).
+
+    Args:
+      ceded: The sinks the section ceded, with every member a cede folded out of a withheld entry.
+      holders: The caller's wrappers in the installed graph with their graphs.
+
+    Returns:
+      None.
+
+    Raises:
+      None.
+    """
+    for sink in ceded:
+        if not _state._closes.was_written(sink):
+            continue
+        holder = _closest_caller_holder(sink, holders)
+        if holder is not None:
+            _state._closes.attach_member(cast("Sink", holder), sink)
 
 
 def _attach_skipped(keep: _Keep, sink: object, reason: str, owner: object) -> None:
@@ -4312,8 +4673,11 @@ def _order_after(
 
     :func:`_close_owed` passes ``None`` and the graphs are read here, with no lock held. The
     swap's stale take decides under ``_state._lock``, so it passes the graphs it read before its
-    first section, and a sink with no pre-read graph is neither ordered nor ordered behind: its
-    close runs as it would without this.
+    first section. Since SPEC-119 FR-005 that take takes only sinks in its pre-section snapshot of
+    the record, and the read covers the members recorded with each withheld sink in it, which a
+    settle takes in that sink's place, so every sink it orders has a pre-read graph; a sink armed
+    after the read is left owed for a later call, which reads its graph. The fenced branch passes
+    the same graphs for a settled sink's members.
 
     Args:
       taken: The sinks one take is about to close.
@@ -5934,6 +6298,11 @@ def _note_orphan_emit(sink: Sink) -> None:
     names it — a boolean cannot say which one is owed. A sink written to after its close is
     armed again, and closed again (SPEC-045, invariant 5).
 
+    **The owed check reads "owed and not withheld"** (SPEC-119 FR-002), in both of its reads. A
+    sink owed only under a withheld arm owes no close of its own, because the stop that withheld
+    the change installing it already closed it, so a log about to write it takes the locked branch
+    and arms it ordinarily, which drops the withheld arm, as a log arms a sink nothing owed.
+
     The unlocked check is a stale read, never an invalid one: a reference read is atomic, and a
     stale miss takes the lock and re-checks. A stale hit, a sink a take withdraws just after this
     read found it owed, no longer lets the write land after the close (SPEC-116 FR-002): the
@@ -5980,9 +6349,10 @@ def _note_orphan_emit(sink: Sink) -> None:
       BaseException: A ``KeyboardInterrupt`` or ``SystemExit`` from the sink's setter at its first
         delivery, which :func:`offer_stop_signal` does not absorb.
     """
-    if id(sink) not in _state._closes.owed:
+    closes = _state._closes
+    if id(sink) not in closes.owed or (closes.withheld and id(sink) in closes.withheld):
         with _state._lock:
-            if id(sink) not in _state._closes.owed:
+            if id(sink) not in closes.owed or (closes.withheld and id(sink) in closes.withheld):
                 _register_exit_handler()
                 _state._closes.arm(sink)
                 _state._move()
@@ -6210,12 +6580,21 @@ def rearm_if_released(sink: Sink) -> None:
     root makes it owed again. The record is read without the lock, so a hand that released
     nothing costs no acquisition; only a miss takes the lock and arms.
 
+    **A miss includes a sink owed only under a withheld arm** (SPEC-119 FR-002): the record owes
+    it, but no close of its own, so a write must arm it ordinarily first
+    (:meth:`_CloseRegistry.owed_ordinarily`). The worker is a caller too, on every attempt that
+    writes a sink (``Worker._emit``), from the drain thread holding no library lock, so the drain
+    thread reaches ``_state._lock`` through this one existing section; on its common path, a sink
+    owed ordinarily, it takes nothing.
+
     It does not call :meth:`Runtime._move`, because the arm cannot change the stored state: a
     setter releases an owed sink only through a swap, which arms the sink it installs (a swap
     that arms nothing is one a shutdown's take withheld, and that shutdown moved the count), or
     through a shutdown, which moves the retirement count, so the record is never armed here from
-    empty in a process with no retirement and no live worker. A call would be the equivalent mutant
-    :meth:`Runtime._move`'s docstring excludes.
+    empty in a process with no retirement and no live worker. The worker's call is made on a live
+    worker's drain thread, or after a retirement moved the count, and a withheld arm keeps its sink
+    in the record, so turning it ordinary arms nothing from empty either. A call would be the
+    equivalent mutant :meth:`Runtime._move`'s docstring excludes.
 
     Args:
       sink: The sink about to be written to.
@@ -6226,10 +6605,10 @@ def rearm_if_released(sink: Sink) -> None:
     Raises:
       None.
     """
-    if id(sink) in _state._closes.owed:
+    if _state._closes.owed_ordinarily(sink):
         return
     with _state._lock:
-        if id(sink) in _state._closes.owed:
+        if _state._closes.owed_ordinarily(sink):
             return
         _register_exit_handler()
         _state._closes.arm(sink)
@@ -6426,7 +6805,8 @@ def _close_owed(
     setting the worker's event is not its last. That is what bounds the declining swap. In the
     same section it drops from :attr:`_Operation.unsettled` every swap the call gave up waiting
     on that has decided since: that swap's arm landed before this take, so the sink it installed
-    is closed here (or, withheld, it armed nothing because a take already took that sink), and
+    is closed here (or, withheld, it armed nothing, or armed it withheld, because a take already
+    took that sink), and
     :func:`_announce_unsettled` writes no line for it. A swap still undecided here stays, and the
     announce gives it one of its two lines by the record as it stands then.
 
@@ -6502,12 +6882,32 @@ def _close_owed(
     :meth:`Runtime.live_worker` says it has already retired, else ``None``, and a later marking
     take overwrites it. A retired worker was claimed in the section that retired it, so it can
     never write the taken sink again, and its change may arm nothing; a worker that exists but
-    is unretired may, so the change keeps its arm. Existence is not enough: in a forked child
+    is unretired may, so the change records a withheld arm (SPEC-119 FR-001). Existence is not
+    enough: in a forked child
     continuing a stop, ``_clear_after_fork`` emptied ``_stops_running``, the take does not
     decline, and it takes the sink while the child's worker is unretired and will still write
     it. And a ``detach`` stop, the one a change runs for the stops
     deferred during it, takes every sink ``GRACED`` and chooses none to close inline (FR-002), so
-    no ``close()`` runs on the changing thread past its budget.
+    no ``close()`` runs on the changing thread past its budget. SPEC-119 records the marking
+    take's entry beside the key (:attr:`_Operation.withheld_entry`), so a withheld arm stands only
+    while that take's close of the sink ran or is in flight.
+
+    **A taken sink under a withheld arm is settled, not closed** (SPEC-119 FR-003). After the
+    second read of the marks and before ``took``, the marking, the keep and the order, each taken
+    sink whose withheld entry stands is settled (:meth:`_CloseRegistry.settle`): its take is
+    discharged with no close, since the stop that withheld its change already closed it, and the
+    members recorded with it are taken in its place. Those members' marks are then read by the
+    same rule as the second read, and a marked one is put back as a root; the rest pass through
+    the pass-over, the order and the keep as any taken sink does. A settled sink is not counted in
+    ``took``, but it **marks a change that installs it** as a take of it would, so that change
+    records a withheld arm rather than an ordinary one (the second diff review: unmarked, a change
+    in flight armed the sink ordinarily and the next ``shutdown()`` closed it a second time at one
+    write count). The entry recorded on the change is the sink's own last marking entry, not the
+    settle's discharged one: the sink's close was performed by that marking take, and the settle
+    performs none, so the change must not read the arm as unclosed. The block has its own interrupt handler, which puts back every
+    entry the section has not yet handed off, so an interrupt after a settle finds the settled sink
+    neither owed nor in flight and its members owed as roots; it is reached only when the record
+    holds a withheld arm, so the common path pays one truthiness test.
 
     Args:
       op: The ``STOP`` this closer runs for, whose deadline bounds the grace and which carries the
@@ -6580,6 +6980,52 @@ def _close_owed(
             back = {id(sink) for sink, _ in marked}
             entries = [(sink, close) for sink, close in entries if id(sink) not in back]
             taken = [sink for sink in taken if id(sink) not in back]
+        settled: list[tuple[Sink, _Close | None]] = []
+        if _state._closes.withheld:
+            try:
+                for sink, close in list(entries):
+                    standing = _state._closes.withheld.get(id(sink))
+                    if standing is None or standing[0] is not sink:
+                        continue
+                    settled.append((sink, standing[2][-1] if standing[2] else None))
+                    _state._closes.settle(
+                        sink,
+                        close,
+                        entries,
+                        rule=lambda member: (
+                            _Rule.GRACED
+                            if operation.detach
+                            or (worker is not None and worker.holds_unfenced(member))
+                            else _Rule.JOINED
+                        ),
+                        held=lambda member: _state.held(member, marks=False),
+                        root=None,
+                        rooted=[],
+                    )
+                first = {id(sink) for sink in taken}
+                returning: list[tuple[Sink, _Close]] = []
+                for sink, close in entries:
+                    if id(sink) in first:
+                        continue
+                    inside = _state.marked_by(sink)
+                    if operation.exiting:
+                        inside = tuple(pair for pair in inside if pair[0] != operation.thread)
+                    if not inside:
+                        continue
+                    own = any(ident == operation.thread for ident, _ in inside)
+                    if not own and final and operation.exiting:
+                        continue
+                    returning.append((sink, close))
+                    if not own and not final:
+                        seen.extend(inside)
+                if returning:
+                    back = {id(sink) for sink, _ in returning}
+                    entries = [(sink, close) for sink, close in entries if id(sink) not in back]
+                    _put_back_ordered(returning)
+                taken = [sink for sink, _ in entries]
+            except BaseException:
+                _put_back_ordered(entries)
+                raise
         for sink in taken:
             operation.took[id(sink)] = sink
         if taken:
@@ -6587,9 +7033,13 @@ def _close_owed(
         saw = worker if _state.live_worker() is None else None
         for swap in tuple(_state._swaps_running):
             installing = swap.installing
-            if installing is not None and any(installing is sink for sink in taken):
-                swap.withheld = True
-                swap.withheld_saw = saw
+            if installing is None:
+                continue
+            for sink, marking in (*entries, *settled):
+                if sink is installing:
+                    swap.withheld = True
+                    swap.withheld_saw = saw
+                    swap.withheld_entry = marking
         keep = _Keep({}, list(_state._closes.owed.values()), {})
         for sink in taken:
             keep.took(sink)
@@ -6879,7 +7329,8 @@ def _announce_unsettled(op: _Operation) -> None:
     (:attr:`_Operation.withheld_saw` not ``None``), and whose installed sink the owed record no
     longer holds, gets :data:`_TAKEN_FIRST`: a take, this call's or an earlier or concurrent
     stop's, took that sink for closing, and since that take saw the worker retired the change arms
-    nothing unless it cedes (SPEC-108 FR-001). The line names no actor, because the marks cannot
+    nothing unless it cedes (SPEC-108 FR-001), and then only withheld (SPEC-119 FR-001). The line
+    names no actor, because the marks cannot
     say which stop made them. Every other swap keeps :data:`_NOT_DECIDED`, unchanged since 1.3.1:
     one not withheld, one whose take saw no worker or saw it unretired, one whose sink is owed
     again (put back by a take that passed it over, or armed again), and one whose
@@ -6904,8 +7355,8 @@ def _announce_unsettled(op: _Operation) -> None:
 
     **What each line can still overstate**, reasoned from the code rather than measured. Today's
     line, for a withheld swap whose take saw no retired worker: if the change's first section runs
-    after that take and reads no live worker, it arms nothing unless it cedes, and the sink stays
-    closed; that needs the stop's grace to expire while the change sits between its publication
+    after that take and reads no live worker, it arms nothing unless it cedes (and then only
+    withheld, SPEC-119), and the sink stays closed; that needs the stop's grace to expire while the change sits between its publication
     and :func:`_swap_sink`'s first section. Today's line, for a swap whose ``installing`` is
     ``None``: the change decided after the last take, armed nothing and ended before the announce.
     The new line, where another stop's take entry is put back: between that take and its put-back
@@ -7972,12 +8423,23 @@ def _swap_sink(new_sink: Sink, timeout: float | None = DEFAULT_SWAP_TIMEOUT) -> 
     as since SPEC-097, and where the take that marked it saw the worker it retargets already
     retired (:attr:`_Operation.withheld_saw`), since that worker was claimed in the section that
     retired it and cannot write the sink the take closed. A take that saw no worker, or saw it
-    unretired, keeps the arm, because that worker may still write it: a worker built after a
+    unretired, keeps an arm, because that worker may still write it: a worker built after a
     no-worker stop's first take, or a forked child's worker in a stop the child continues. And
     a withheld change still arms ``new_sink`` whenever its section cedes a kept sink into that
     sink's graph, because a ceded sink is closed only through its owed holder. So no withheld
     decision leaves a live worker's sink owed by nothing, and every reader of "in use" that
     reads the owed record keeps its answer.
+
+    **Wherever a withheld change arms, it records a withheld arm** (SPEC-119 FR-001,
+    :meth:`_CloseRegistry.arm_withheld`). The take that withheld it already closed ``new_sink``,
+    so an ordinary arm closed it a second time at one write count: the residual, where nothing
+    wrote it again, and the cede cost, where the section ceded a kept sink into it. A withheld arm
+    keeps ``new_sink`` owed, but owes it no close of its own until something writes it, and
+    records the kept sinks the section cedes with it, so a take that takes it closes those in its
+    place. Leaving ``new_sink`` unowed instead, with the worker re-arming it at its next write, was
+    built and measured, and fails: a sink owed as a root beneath it was then closed under the
+    worker's write through it, by the stale loop and by the closer's pass-over, both of which read
+    "in use" from the owed record.
 
     - **fenced** — the worker confirmed its drain reached the new sink, so nothing *of the
       worker's* can still be inside the old one. Where :meth:`Runtime.held` also says nothing
@@ -8007,7 +8469,7 @@ def _swap_sink(new_sink: Sink, timeout: float | None = DEFAULT_SWAP_TIMEOUT) -> 
       ``worker.sink`` — and it leaves the record only by a take whose taker performs the close:
       the closer's guard passes over only a sink lying beneath one still in use and puts it back,
       and :meth:`_CloseRegistry.cede` is made only here, of a kept sink, in the section that arms
-      the graph holding it (a withheld change keeps that arm whenever it cedes), which is never
+      the graph holding it (a withheld change arms it, withheld, whenever it cedes), which is never
       the worker's current sink. So "not owed" here means "taken", never "never armed".
     - **unfenced** — the drain could not be confirmed within the budget, so the old sink stays in
       the record and the worker keeps it among the sinks it may be inside. A later ``shutdown()``
@@ -8022,7 +8484,7 @@ def _swap_sink(new_sink: Sink, timeout: float | None = DEFAULT_SWAP_TIMEOUT) -> 
       deliver to it — SPEC-035 FR-003's guarantee that a declined sink is owned by *somebody*.
       ~~Armed anyway~~ — refined by SPEC-097 FR-001 and SPEC-108 FR-001: not where a stop's take
       already took it (``withheld``), unless the section cedes, since then nothing it owes is
-      lost and the stop closed it.
+      lost and the stop closed it; and where it cedes, armed withheld (SPEC-119 FR-001).
 
       Not arming it was tried and is wrong. It looks like the uniform rule — a sink is armed when
       something takes responsibility for delivering to it — and it satisfies FR-002's "never two
@@ -8050,7 +8512,8 @@ def _swap_sink(new_sink: Sink, timeout: float | None = DEFAULT_SWAP_TIMEOUT) -> 
 
     With **no** worker there is no drain to fence, and ``new_sink`` is armed **only when something
     was owed**, and not when a stop's take withheld it, unless this section cedes a kept sink into
-    its graph (SPEC-097 FR-001, SPEC-108 FR-001). A ``configure(A)`` then ``configure(B)`` with
+    its graph (SPEC-097 FR-001, SPEC-108 FR-001), in which case it is armed withheld (SPEC-119
+    FR-001). A ``configure(A)`` then ``configure(B)`` with
     nothing ever written must arm nothing, which is FR-002's arming rule: a configured sink
     nothing wrote to is never owed a close. Such a sink, handed as ``sink=``, is closed at exit
     instead (SPEC-112 FR-002, :func:`_close_handed`). On the worker branch it is a worker's
@@ -8060,8 +8523,8 @@ def _swap_sink(new_sink: Sink, timeout: float | None = DEFAULT_SWAP_TIMEOUT) -> 
     critical section under ``_state._lock``, so a preempted orphan emit cannot re-arm a sink this
     call takes in a gap where it is neither owed nor in flight (FR-003). The one sink that leaves
     the record with neither is a kept one, ceded in the section that arms the graph holding it,
-    which is what owes its close (SPEC-087 FR-001); a withheld change keeps that arm whenever it
-    cedes, for this reason (SPEC-108 FR-001).
+    which is what owes its close (SPEC-087 FR-001); a withheld change arms that holder, withheld,
+    whenever it cedes, for this reason (SPEC-108 FR-001, SPEC-119 FR-001).
 
     **During a drain with no live worker it declines at entry, while the drain still has a take
     ahead of it** (SPEC-078 FR-004, :meth:`Runtime._take_ahead`): no retarget, no close and no
@@ -8117,7 +8580,8 @@ def _swap_sink(new_sink: Sink, timeout: float | None = DEFAULT_SWAP_TIMEOUT) -> 
     forward. The cede is made in the section that arms the holder: the first with no worker, and
     the one after the retarget with one, where a kept stale sink the first section left joins
     too, on every verdict, since that section arms ``new_sink`` whenever it cedes, a withheld
-    change included (SPEC-108 FR-001, the cede exception); a retarget that
+    change included, withheld (SPEC-108 FR-001, the cede exception; SPEC-119 FR-001); a retarget
+    that
     raises makes no second section and leaves it owed, as before. One displaced without a
     confirmed fence, one a retired worker keeps and one that is held stay in the record as
     before, where the worker's own record still names them. Out of the record matters: five
@@ -8128,7 +8592,13 @@ def _swap_sink(new_sink: Sink, timeout: float | None = DEFAULT_SWAP_TIMEOUT) -> 
     **It attaches every written sink in the graph it installs** (SPEC-101 FR-001), right after
     that read and before its first critical section: a sink this process armed that lies beneath
     a caller's wrapper in that graph is attached to the closest one (:func:`_attach_written`), so
-    the library closes it after each close of that wrapper it makes. In the stale take, a stale
+    the library closes it after each close of that wrapper it makes. **And every cede attaches the
+    sink it cedes** (SPEC-119 FR-004, :func:`_attach_ceded`), in the cede's own section, from the
+    caller's wrappers and their graphs read once before the first section
+    (:func:`_cede_holders`): a member armed after that read, which the first attach could not
+    see, is attached all the same, where the written record shows this process wrote it. Without
+    that a caller's wrapper that does not close its member left the member written and never
+    closed (§12 #38). In the stale take, a stale
     sink lying beneath a stale caller's wrapper the same take releases is ordered behind it
     instead of being handed a closer of its own (:func:`_order_after`), from the graphs read
     before the section; one whose graph was not read is not ordered. Each ordered sink is taken
@@ -8155,6 +8625,28 @@ def _swap_sink(new_sink: Sink, timeout: float | None = DEFAULT_SWAP_TIMEOUT) -> 
     on a mark (FR-003). Each take sits in a ``try`` whose handler puts back what an interrupt cut
     off before it was handed to a closer or put back; the line that hands each close off is the
     residual, the shape :func:`_close_owed` accepts for its own.
+
+    **Both take sites settle a sink under a withheld arm** (SPEC-119 FR-003,
+    :meth:`_CloseRegistry.settle`), after the marks' read and before the keep and the order: its
+    take is discharged with no close and the members recorded with it are taken in its place,
+    their own marks read after their takes. In the stale loop a member the installed graph keeps,
+    or one lying beneath a sink in use, goes back to the record as a root, not ceded there, since
+    a cede is made only in the section that arms its holder; on the worker branch that section's
+    ``joins`` then cedes a kept one, and on the no-worker branch it joins ``joining``. The fenced
+    branch folds the kept members of a withheld displaced sink into ``joins`` before its arm
+    decision instead, because its take follows the arm in the same section; the settle then finds
+    them ceded. Each settle keeps its take site's interrupt handling: the settled sink leaves the
+    list the handler puts back from with no call between, so an interrupt after it finds that sink
+    neither owed nor in flight.
+
+    **The stale take takes only the sinks it read** (SPEC-119 FR-005). It orders a member behind
+    its caller's wrapper only by the graphs read before the first section, so a sink armed into
+    the record after that read was neither ordered nor ordered behind, and its close could overlap
+    its wrapper's (§12 #61). The loop now takes only a sink in its pre-section snapshot of the
+    record, ``owed_now``, by identity, and leaves a sink armed after the read owed, for a later
+    ``shutdown()`` or swap that reads its graph; a kept one is still ceded, since a cede closes
+    nothing. The read covers the members recorded with each withheld sink in the snapshot, and
+    runs whenever the take could hold two or more sinks counting them.
 
     **The stale take passes over a sink lying beneath one still in use** (SPEC-087 FR-003). A kept
     sink can be armed again as a root after a swap kept it: by a log with no span that read the
@@ -8256,12 +8748,19 @@ def _swap_sink(new_sink: Sink, timeout: float | None = DEFAULT_SWAP_TIMEOUT) -> 
     armed = False
     try:
         kept = _installed_graph(new_sink)
-        _attach_written(new_sink, kept)
+        holders = _cede_holders(new_sink, kept)
+        _attach_written(new_sink, kept, holders)
         closed: dict[int, tuple[object, object]] = {}
         owed_now = list(_state._closes.owed.values())
+        before = {id(sink): sink for sink in owed_now}
+        recorded: list[Sink] = []
+        if _state._closes.withheld:
+            for under, entry_members, _marking in list(_state._closes.withheld.values()):
+                if before.get(id(under)) is under:
+                    recorded.extend(entry_members)
         graphs = (
-            {id(sink): (sink, _installed_graph(sink)) for sink in owed_now}
-            if len(owed_now) > 1
+            {id(sink): (sink, _installed_graph(sink)) for sink in [*owed_now, *recorded]}
+            if len(owed_now) + len(recorded) > 1
             else {}
         )
         with _state._lock:
@@ -8285,6 +8784,8 @@ def _swap_sink(new_sink: Sink, timeout: float | None = DEFAULT_SWAP_TIMEOUT) -> 
                 if kept.get(id(stale)) is stale:
                     joining.append(stale)
                     continue
+                if before.get(id(stale)) is not stale:
+                    continue
                 if _lies_beneath(stale, in_use, graphs):
                     continue
                 taking.append(stale)
@@ -8305,6 +8806,50 @@ def _swap_sink(new_sink: Sink, timeout: float | None = DEFAULT_SWAP_TIMEOUT) -> 
                     _put_back_ordered([*marked, *beneath])
                     handed.update(returned)
                     pairs = [(stale, close) for stale, close in pairs if id(stale) not in returned]
+                    taking = [stale for stale, _ in pairs]
+                if _state._closes.withheld:
+                    rooted: list[Sink] = []
+                    for stale, close in list(pairs):
+                        standing = _state._closes.withheld.get(id(stale))
+                        if standing is None or standing[0] is not stale:
+                            continue
+                        _state._closes.settle(
+                            stale,
+                            close,
+                            pairs,
+                            rule=lambda member: _Rule.GRACED,
+                            held=lambda member: _state.held(member, marks=False),
+                            root=lambda member: (
+                                member is new_sink
+                                or member is old
+                                or kept.get(id(member)) is member
+                                or _lies_beneath(member, in_use, graphs)
+                            ),
+                            rooted=rooted,
+                        )
+                    first = {id(stale) for stale in taking}
+                    members = [(stale, close) for stale, close in pairs if id(stale) not in first]
+                    signed = [(stale, close) for stale, close in members if _state.marked_by(stale)]
+                    if signed:
+                        back = [stale for stale, _ in signed]
+                        beneath = [
+                            (stale, close)
+                            for stale, close in members
+                            if all(stale is not other for other in back)
+                            and _lies_beneath(stale, back, graphs)
+                        ]
+                        returned = {id(stale) for stale, _ in (*signed, *beneath)}
+                        handed.update(returned)
+                        pairs = [
+                            (stale, close) for stale, close in pairs if id(stale) not in returned
+                        ]
+                        _put_back_ordered([*signed, *beneath])
+                    if worker is None:
+                        joining.extend(
+                            member
+                            for member in rooted
+                            if kept.get(id(member)) is member and member is not new_sink
+                        )
                     taking = [stale for stale, _ in pairs]
                 leaving = {id(stale) for stale in taking}
                 keep = _Keep(
@@ -8332,10 +8877,16 @@ def _swap_sink(new_sink: Sink, timeout: float | None = DEFAULT_SWAP_TIMEOUT) -> 
                 _put_back_ordered([pair for pair in pairs if id(pair[0]) not in handed])
                 raise
             if worker is None:
-                for sink in joining:
-                    _state._closes.cede(sink)
+                folded: list[Sink] = []
                 _register_exit_handler()
-                if not op.withheld or joining:
+                if op.withheld and joining:
+                    _state._closes.arm_withheld(new_sink, joining, op.withheld_entry, folded)
+                    _attach_ceded([*joining, *folded], holders)
+                    armed = True
+                elif not op.withheld:
+                    for sink in joining:
+                        _state._closes.cede(sink, folded)
+                    _attach_ceded([*joining, *folded], holders)
                     _state._closes.arm(new_sink)
                     armed = True
         if armed:
@@ -8368,25 +8919,94 @@ def _swap_sink(new_sink: Sink, timeout: float | None = DEFAULT_SWAP_TIMEOUT) -> 
                         and sink is not new_sink
                         and (fenced_out if sink is previous else not _state.held(sink))
                     ]
-                    if joins or not (
-                        op.withheld
-                        and (outcome.verdict == "declined" or op.withheld_saw is worker)
-                    ):
-                        _state._closes.arm(new_sink)
-                    for sink in joins:
-                        _state._closes.cede(sink)
-                    if (
+                    displaced = (
                         fenced_out
                         and previous is not None
                         and kept.get(id(previous)) is not previous
-                    ):
+                    )
+                    if displaced and _state._closes.withheld:
+                        standing = _state._closes.withheld.get(id(previous))
+                        if standing is not None and standing[0] is previous:
+                            for member in list(standing[1]):
+                                if (
+                                    kept.get(id(member)) is member
+                                    and member is not new_sink
+                                    and not _state.held(member)
+                                    and all(member is not sink for sink in joins)
+                                ):
+                                    joins.append(member)
+                    arms = bool(joins) or not (
+                        op.withheld and (outcome.verdict == "declined" or op.withheld_saw is worker)
+                    )
+                    folded = []
+                    if arms and op.withheld:
+                        _state._closes.arm_withheld(new_sink, joins, op.withheld_entry, folded)
+                        _attach_ceded([*joins, *folded], holders)
+                    elif arms:
+                        _state._closes.arm(new_sink)
+                        for sink in joins:
+                            _state._closes.cede(sink, folded)
+                        _attach_ceded([*joins, *folded], holders)
+                    if displaced and previous is not None:
                         passed = False
                         closing: _Close | None = None
+                        pending: list[tuple[Sink, _Close]] | None = None
                         try:
                             closing = _state._closes.take(previous, _Rule.GRACED)
                             if _state.marked_by(previous):
                                 _state._closes.put_back(previous, closing)
                                 passed = True
+                            elif _state._closes.withheld.get(id(previous), (None,))[0] is previous:
+                                pending = [(previous, closing)]
+                                _state._closes.settle(
+                                    previous,
+                                    closing,
+                                    pending,
+                                    rule=lambda member: _Rule.GRACED,
+                                    held=lambda member: _state.held(member, marks=False),
+                                    root=lambda member: (
+                                        member is new_sink or kept.get(id(member)) is member
+                                    ),
+                                    rooted=[],
+                                )
+                                signed = [
+                                    (member, close)
+                                    for member, close in pending
+                                    if _state.marked_by(member)
+                                ]
+                                if signed:
+                                    pending[:] = [
+                                        pair
+                                        for pair in pending
+                                        if all(pair[1] is not close for _, close in signed)
+                                    ]
+                                    _put_back_ordered(signed)
+                                second = _Keep(
+                                    kept,
+                                    [
+                                        sink
+                                        for sink in _state._closes.owed.values()
+                                        if all(sink is not member for member, _ in pending)
+                                    ],
+                                    closed,
+                                    root=new_sink,
+                                )
+                                for member, _ in pending:
+                                    second.took(member)
+                                order = _order_after([member for member, _ in pending], graphs)
+                                for member, close in list(pending):
+                                    holder = order.get(id(member))
+                                    if holder is None:
+                                        continue
+                                    pending[:] = [pair for pair in pending if pair[1] is not close]
+                                    _state._closes.attach_member(holder, member, close)
+                                while pending:
+                                    member, close = pending.pop(0)
+                                    closer = release(
+                                        member, detached=True, closing=close, keeping=second
+                                    )
+                                    if closer is not None:
+                                        closers.append(closer)
                             else:
                                 second = _Keep(
                                     kept,
@@ -8406,7 +9026,11 @@ def _swap_sink(new_sink: Sink, timeout: float | None = DEFAULT_SWAP_TIMEOUT) -> 
                                 if closer is not None:
                                     closers.append(closer)
                         except BaseException:
-                            if not passed and closing is not None:
+                            if pending is not None:
+                                undo = pending[:]
+                                pending.clear()
+                                _put_back_ordered(undo)
+                            elif not passed and closing is not None:
                                 _state._closes.put_back(previous, closing)
                             raise
         op.decided.set()
@@ -8454,6 +9078,12 @@ def _flush_live_sink() -> bool:
     A ``shutdown()`` the sink's own ``flush()`` makes on this thread passes the sink over and
     leaves it owed, since this thread's mark is on it (FR-003).
 
+    **A sink under a withheld arm is skipped too** (SPEC-119 FR-003), read from the withheld record
+    in the section that reads the owed one. The arm stands only while the marking take's close of
+    the sink ran or is in flight, so the sink holds nothing to flush; the record is read rather
+    than :func:`released`, which a stamp that bumped the sink's epoch during its close leaves
+    false.
+
     Args:
       None.
 
@@ -8472,6 +9102,7 @@ def _flush_live_sink() -> bool:
 
     with _state._lock:
         pending = list(_state._closes.owed.values())
+        withheld_now = {id(held): held for held, _, _ in _state._closes.withheld.values()}
     if not pending:
         return True
     for sink in pending:
@@ -8480,7 +9111,7 @@ def _flush_live_sink() -> bool:
     for sink in pending:
         mark = _enter_orphan(sink)
         try:
-            if released(sink):
+            if withheld_now.get(id(sink)) is sink or released(sink):
                 continue
             flush_sink(sink)
         except Exception as exc:

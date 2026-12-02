@@ -1799,9 +1799,9 @@ class _Choreo:
     def record_cedes(self) -> None:
         real = _lifecycle._CloseRegistry.cede
 
-        def cede(self_: Any, sink: Any) -> Any:
+        def cede(self_: Any, sink: Any, folded: Any) -> Any:
             self.ceded.append(sink)
-            return real(self_, sink)
+            return real(self_, sink, folded)
 
         self.mp.setattr(_lifecycle._CloseRegistry, "cede", cede)
 
@@ -2023,10 +2023,11 @@ def test_a_withheld_change_that_cedes_still_arms_the_holder(
     W is a caller's wrapper over K. A no-worker stop's first take, with no worker yet, closes W and
     marks the change to W withheld, seeing no worker; a late worker built on K arms K and writes it;
     the change retargets that worker from K to W, ``fenced``, and its section cedes K. The take saw
-    no worker, so the change keeps its arm, and K is closed through W after its last write. W, which
-    the stop already closed, is closed a second time in sequence at one count: the recorded cede
-    cost. On the universal withhold the change cedes K and arms nothing, so K is written after its
-    last close.
+    no worker, so the change records a withheld arm of W with K (SPEC-119 FR-001), and the exit's
+    take settles it: K is closed after its last write and W, which the stop already closed, is not
+    closed again. Before SPEC-119 the change armed W and W was closed a second time in sequence at
+    one count, the cede cost. On the universal withhold the change cedes K and arms nothing, so K
+    is written after its last close.
     """
     choreo = _Choreo(monkeypatch)
     k = _Watched("K")
@@ -2070,7 +2071,7 @@ def test_a_withheld_change_that_cedes_still_arms_the_holder(
     }
     w_counts = [count for count, _ in w.at_close]
     assert _last_close_after_last_write(k), f"K {k.at_close} at {k.events}; premises {premises}"
-    assert len(w_counts) == 2 and w_counts[0] == w_counts[1], f"W {w.at_close}; {premises}"
+    assert len(w_counts) == 1, f"W {w.at_close}; {premises}"
     assert premises == {
         "first take saw a worker": [None],
         "verdicts": [("fenced", True)],
@@ -2092,7 +2093,9 @@ def test_a_withheld_no_worker_change_that_cedes_arms_the_holder(
     C to W publishes and is held before its config write; A's first take closes W and marks C. A
     returns; a log with no span arms and writes K; C, released with no worker, finds K owed and
     kept by W's graph, so K is in ``joining``. ``6430b618`` cedes K and arms nothing, leaving K
-    written after its last close and owed by nothing; SPEC-108 arms W because its section cedes.
+    written after its last close and owed by nothing; SPEC-108 armed W because its section cedes,
+    closing W a second time at one count, and since SPEC-119 the change records a withheld arm of
+    W with K, which the exit's take settles: K closed after its last write, W closed once.
 
     The log to K came while A was still running until SPEC-116: A now closes a sink an orphan log
     first reached during its closes (FR-005), so that log comes after A returns, which leaves K owed
@@ -2137,7 +2140,7 @@ def test_a_withheld_no_worker_change_that_cedes_arms_the_holder(
     }
     w_counts = [count for count, _ in w.at_close]
     assert _last_close_after_last_write(k), f"K {k.at_close} at {k.events}; premises {premises}"
-    assert len(w_counts) == 2 and w_counts[0] == w_counts[1], f"W {w.at_close}; {premises}"
+    assert len(w_counts) == 1, f"W {w.at_close}; {premises}"
     assert premises == {
         "no worker": True,
         "withheld": True,
@@ -2148,7 +2151,7 @@ def test_a_withheld_no_worker_change_that_cedes_arms_the_holder(
 
 @pytest.mark.parametrize("verdict", ["declined", "fenced"])
 def test_a_withheld_change_whose_take_saw_the_worker_retired_arms_when_it_cedes(
-    monkeypatch: pytest.MonkeyPatch, verdict: str
+    monkeypatch: pytest.MonkeyPatch, verdict: str, forward: bool = True
 ) -> None:
     """SPEC-108 FR-001, the ``joins or`` term (the execution review's ``p_joins.py``).
 
@@ -2160,12 +2163,15 @@ def test_a_withheld_change_whose_take_saw_the_worker_retired_arms_when_it_cedes(
     worker retired. The held log arms K and writes it. The change, released, finds K kept and owed,
     so ``joins = [K]``: it arms R though the key alone would withhold it, and K is closed after its
     last write. ``6430b618``'s ``declined`` change cedes K and arms nothing, and without the
-    ``joins or`` term so does the ``fenced`` one. R is closed twice in sequence at one count, the
-    recorded cede cost.
+    ``joins or`` term so does the ``fenced`` one. Under SPEC-108 R was closed twice in sequence at
+    one count, the cede cost; since SPEC-119 the change records a withheld arm of R with K, so R is
+    closed once and K after its last write. ``forward`` is the wrapper's; the default is this
+    test's own, and :func:`test_a_withheld_cede_attaches_a_member_beneath_a_non_forwarding_wrapper`
+    runs the same order with a wrapper that does not forward.
     """
     choreo = _Choreo(monkeypatch)
     k, p = _Watched("K"), _Watched("P")
-    r = _Wrap("R", k, forward=True)
+    r = _Wrap("R", k, forward=forward)
     stale_gate = _ParkStaleOrphan(monkeypatch, k, thread="stale-L")
     real_close_owed = _lifecycle._close_owed
 
@@ -2218,7 +2224,9 @@ def test_a_withheld_change_whose_take_saw_the_worker_retired_arms_when_it_cedes(
     r_counts = [count for count, _ in r.at_close]
     assert _last_close_after_last_write(k), f"K {k.at_close} at {k.events}; premises {premises}"
     assert not _lifecycle.owes_close(k), f"K is still owed; premises {premises}"
-    assert len(r_counts) == 2 and r_counts[0] == r_counts[1], f"R {r.at_close}; {premises}"
+    if not forward:
+        assert [count for count, _ in k.at_close] == [k.events], f"K {k.at_close}; {premises}"
+    assert len(r_counts) == 1, f"R {r.at_close}; {premises}"
     assert premises == {
         "R owed before B": True,
         "B closed R": True,
@@ -2227,6 +2235,22 @@ def test_a_withheld_change_whose_take_saw_the_worker_retired_arms_when_it_cedes(
         "withheld": True,
         "the take saw the worker retired": True,
     }, premises
+
+
+@pytest.mark.parametrize("verdict", ["declined", "fenced"])
+def test_a_withheld_cede_attaches_a_member_beneath_a_non_forwarding_wrapper(
+    monkeypatch: pytest.MonkeyPatch, verdict: str
+) -> None:
+    """SPEC-119 FR-004 (§12 #38): the ``joins`` order above, with R a wrapper that does not forward.
+
+    K is armed after the change read R's graph, so SPEC-101's attach at the swap's start never saw
+    it; the cede into R's withheld arm attaches it (FR-004), and the next take settles R by closing
+    K in its place. K is closed exactly once, after its last write. Before SPEC-119 K was written
+    and never closed.
+    """
+    test_a_withheld_change_whose_take_saw_the_worker_retired_arms_when_it_cedes(
+        monkeypatch, verdict, forward=False
+    )
 
 
 def test_a_log_with_no_span_after_a_withheld_change_arms_the_sink_it_writes(
@@ -2413,8 +2437,9 @@ def test_a_worker_built_after_a_no_worker_stops_first_take_keeps_the_changes_arm
     """SPEC-108 FR-002: the late worker writes S1 after its close, and S1 is closed after it.
 
     ``probe_built_after_first_take.py`` and ``probe_sequential.py``: the marking take ran before
-    any worker existed, so it saw no worker and the change keeps its arm; the late worker then
-    writes S1, and the stop's final take closes S1 after that write. On the universal withhold the
+    any worker existed, so it saw no worker and the change keeps an arm, withheld since SPEC-119;
+    the late worker then writes S1, which turns that arm ordinary before the write (SPEC-119
+    FR-002), and the stop's final take closes S1 after that write. On the universal withhold the
     change arms nothing, and S1 is written after its last close and owed by nothing.
     """
     choreo = _Choreo(monkeypatch)
@@ -2451,8 +2476,9 @@ def test_no_close_of_a_sink_beneath_a_withheld_changes_sink_overlaps_the_workers
     In row 3c the test waits for that thread to end before the next ``shutdown()``: while it lives,
     a take passes K over as beneath a sink the thread may be inside, by design, so K's close after
     its last write is owed to the first take after the thread has ended.
-    B is owed (the marking take saw no worker), so both the stale loop's ``in_use`` and the
-    closer's pass-over count it and leave K owed: no close of K overlaps that write. On the
+    B is owed (the marking take saw no worker), under a withheld arm since SPEC-119, which keeps
+    it owed for exactly this reason, so both the stale loop's ``in_use`` and the closer's pass-over
+    count it and leave K owed: no close of K overlaps that write. On the
     universal withhold B is owed by nothing, and K is closed under the worker's write.
     """
     choreo = _Choreo(monkeypatch)
@@ -2529,7 +2555,8 @@ def test_the_last_marking_take_decides_what_a_withheld_change_saw(
 
     The last mark saw the worker retired, so C arms nothing and S1 is closed once at each count.
     Under a first-mark-wins key the first take's "no worker" would stand, C would keep its arm,
-    and the exit would close S1 a second time at 2, as ``0e96628a`` does with no key at all.
+    and the exit would close S1 a second time at 2, as ``0e96628a`` does with no key at all; since
+    SPEC-119 that arm would be withheld and settled, which this test does not rely on.
     """
     choreo = _Choreo(monkeypatch)
     s0, s1 = _Watched("S0"), _Watched("S1")
@@ -2617,14 +2644,15 @@ CHILD = pathlib.Path(__file__).with_name("_spec108_fork_child.py")
 
 
 def test_a_stop_continuing_in_a_forked_child_keeps_the_changes_arm(tmp_path: pathlib.Path) -> None:
-    """SPEC-108 FR-002: a take that saw the worker unretired, in a forked child, keeps the arm.
+    """SPEC-108 FR-002: a take that saw the worker unretired, in a forked child, keeps an arm.
 
     The execution review's ``p_fork.py``, through ``tests/_spec108_fork_child.py``: a no-worker
     ``shutdown()`` A forks after a late worker W was built; in the child, where ``_stops_running``
     is empty, A's first take does not decline, takes S1 while W is unretired and marks the change to
     S1, which then reassigns W, and W writes S1. The take saw W unretired, so ``withheld_saw`` is
-    ``None`` and the change keeps its arm: the child's exit drain closes S1 after W's write. A key
-    on the worker's mere existence drops the arm there, and S1 is written after its last close.
+    ``None`` and the change keeps an arm, withheld since SPEC-119, which W's write turns ordinary:
+    the child's exit drain closes S1 after W's write, once. A key on the worker's mere existence
+    drops the arm there, and S1 is written after its last close.
     The child runs with ``PYTHONPATH`` set to the tree this process imported, so a watch against
     another tree runs that tree in the child too.
     """

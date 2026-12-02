@@ -1,7 +1,7 @@
 ---
 type: Decision
 title: "A swap keeps the sinks the graph it installs holds, and one decision closes a sink once"
-description: "a `configure()` reads the graph it installs from its argument, and an owed sink in it is ceded, not released: it joins that graph and its holder's forward closes it; every release one decision starts carries a `_Keep`, so a forward skips a sink kept, beneath one still owed, or closed by that decision; a written member beneath a caller's wrapper is closed after it, never beside it. Never leave a kept sink a swap would release owed as a root; never take to close a sink beneath one in use; never re-read the configuration at a release; never keep a per-sink count or defer the displaced graph's release; never order a member behind a holder whose close is the package's; never skip the after-holder close on the strength of the member's type or a wrapper's say-so. (SPEC-087, SPEC-101)"
+description: "a `configure()` reads the graph it installs from its argument, and an owed sink in it is ceded, not released: it joins that graph and its holder's forward closes it; every release one decision starts carries a `_Keep`, so a forward skips a sink kept, beneath one still owed, or closed by that decision; a written member beneath a caller's wrapper is closed after it, never beside it. Never leave a kept sink a swap would release owed as a root; never take to close a sink beneath one in use; never re-read the configuration at a release; never keep a per-sink count or defer a displaced graph's release; never order a member behind a holder whose close is the package's; never skip the after-holder close on the strength of the member's type or a wrapper's say-so. (SPEC-087, SPEC-101, SPEC-119)"
 ---
 
 > **Refined by SPEC-098 (2026-11-20).** Of the five readers below that decide by the identity of
@@ -30,7 +30,13 @@ displaced without a confirmed fence, one a retired worker keeps, one that is hel
 then a member of the installed graph and nothing else, which is the state `configure()` of that
 graph alone produces, and it is closed when its holder is released. That section arms the holder
 even for a change a stop's take withheld, whenever it cedes (SPEC-108), because a cede with the
-holder unowed leaves the member owed by nothing.
+holder unowed leaves the member owed by nothing; since SPEC-119 that arm is a withheld one, which
+records the ceded member with the holder so a take closes the member in the holder's place and
+the holder, which the stop already closed, is not closed again. **Every cede attaches the member it
+cedes** (SPEC-119) to its closest caller's wrapper in the installed graph, where the library wrote
+it, from graphs read before the first section, so a member armed after the swap's read is closed
+after a wrapper that does not close it. **The stale take takes only what it read** (SPEC-119): a
+sink armed after the pre-section read is left for a later call, which orders it by its graph.
 
 **Why out of the record, not left owed.** Five readers decide by the identity of the worker's
 top-level sink: `Runtime.held` (through `Worker.may_be_inside`), `Runtime.in_flight`,
@@ -188,6 +194,13 @@ strength of the member's type or a wrapper's say-so: the library cannot see whet
 closed its member, and a second close in sequence is what the sink protocol already absorbs.
 
 ## History
+
+### 2026-12-01
+
+- **Refined** by SPEC-119, on Andrew's ruling Q12 of 2026-11-30: the holder a withheld change arms
+  when it cedes is armed withheld, so it is closed once and its member after its last write; every
+  cede attaches its written member beneath a caller's wrapper (§12 #38); and the stale take takes
+  only the sinks in its pre-section snapshot (§12 #61). The fence says so.
 
 ### 2026-11-29
 

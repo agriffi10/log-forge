@@ -12,13 +12,12 @@ A row names the bold lead of one bullet under ``### Open`` in ``docs/architectur
 default-suite test fails once that item leaves ``### Open``, so the spec that resolves an item
 removes its row in the same change. A row is added only by the pull request that files its item.
 **No row may explain Shape A's record**: a pair of closes at one count whose first take is
-``_close_owed``'s with only ``_swap_sink`` arms between the takes is one of three things since
-SPEC-108. It is a regression of the swap item SPEC-097 closed, or of SPEC-108's keyed withhold;
-or it is the narrowed open item, *A sink change a shutdown withheld still arms the sink it
-installs where the marking take did not see the worker retired or its section cedes a kept
-sink…*, whose residual and cede cost both record exactly that shape. The record does not carry
-whether the marking take saw the worker retired, so it cannot tell these apart, and each stays red
-(``tests/test_soak_known.py``'s ``test_no_known_row_explains_shape_a``).
+``_close_owed``'s with only ``_swap_sink`` arms between the takes is one of two things since
+SPEC-119. It is a regression of the swap item SPEC-097 closed, or of SPEC-108's keyed withhold and
+SPEC-119's withheld arm, which closed the narrowed item whose residual and cede cost recorded
+exactly that shape. A withheld arm records an ``ArmWithheld``, not an ``Arm``, so a correct record
+no longer has that shape; each regression stays red (``tests/test_soak_known.py``'s
+``test_no_known_row_explains_shape_a``).
 
 A late-write row explained §12's orphan late write until SPEC-116 closed it; the row, its
 predicate and its ceiling went with the item, and ``FILED_NIGHTS`` keeps the night filed against
