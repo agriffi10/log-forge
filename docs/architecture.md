@@ -1405,70 +1405,15 @@ an item leaves this list when a spec closes it, not because the arc names it.
 
 - ~~**Two timing tests fail `test (py3.12)` on a loaded 4-CPU runner**~~ → **recorded by SPEC-121** in §13 (the gating model items' strict bound on a loaded runner), its soak half filed above as an item of its own; struck and moved under *Resolved*.
 
-- **The soak's ceiling check reads any run of 8 to 40 hex digits as the commit a ceiling was
-  measured at, so a run id alone passes as one** (no invariant: the soak's own record; found by
-  SPEC-109's plan on 2026-11-29, and not fixed with it). `ceiling_findings` in
-  `tests/test_soak_known.py` requires each entry of `tests/soak_ceilings.py` to name "the commit
-  it was measured at" by matching `\b[0-9a-f]{8,40}\b` in the entry's comment. A GitHub Actions
-  run id is 11 decimal digits, and every decimal digit is a hex digit, so a comment citing only
-  run ids, such as `run 45975518690`, passes the check with no commit at all. That matters
-  because the commit is what lets a later reader re-measure a ceiling: a ceiling anchored to
-  nothing reads as derived while no one can repeat its measurement, and a measurement-branch sha
-  that is never merged is as unreachable. Both comments in the file today do cite a real commit,
-  so nothing is wrong yet; the check just cannot tell. **Closed by** a commit pattern the check
-  can tell from a run id, for instance one that requires at least one letter `a` to `f`, or a
-  short sha resolved with `git cat-file -e` against the repository, with a row in the check's
-  corpus whose comment cites only a run id and must be refused.
+- ~~**The soak's ceiling check reads any run of 8 to 40 hex digits as the commit a ceiling was measured at, so a run id alone passes as one**~~ → **recorded by SPEC-121** in `docs/decisions/working-rules/the-soaks-ceiling-check-reads-any-hex-run-as-a-commit-and-its-reviewer-checks-that-it-is-one.md`; struck and moved under *Resolved*.
 
-- **Seventeen tests assert a falsy `flush()` over a drain nothing holds back, the race the
-  fast-return test had** (invariant 2, the announced loss; no spec; found on 2026-11-27 by the
-  second diff review of the change that fixed that test, and not fixed with it). Each submits to
-  a live worker whose batch completes on arrival and then asserts `not worker.flush(...)`. If the
-  drain emits and abandons the batch before `flush()` stamps its marker, `flush()` answers true,
-  correctly, and the assertion fails with `assert not FlushResult(ok=True, ...)`. With a 1 ms
-  pause before the stamp ten fail:
-  `test_a_total_failure_reaches_failed_batches_and_flush` and
-  `test_a_dead_syslog_destination_now_reports_loss` in `tests/test_sink_losses.py`,
-  `test_a_callable_failing_for_every_event_reraises_its_own_exception` (both parameters) in
-  `tests/test_wrapper_failures.py`,
-  `test_the_worker_and_the_orphan_path_each_make_one_call_per_attempt` in
-  `tests/test_classify.py`, `test_a_retried_unrenderable_event_is_counted_once_or_never[down]`
-  in `tests/test_sinks_http_render.py`, and four reached through `_through_the_worker` in
-  `tests/test_http_rounds.py`. Seven more fail at a 0.15 s pause, once their retry backoff has
-  run: in `tests/test_multi_absorbed.py`, `tests/test_wrapper_failures.py`,
-  `tests/test_http_rounds.py` and `tests/test_sink_losses.py`. Unforced, in a Linux container on
-  two CPUs with twelve workers, the review saw 1 failure in 6,000 runs of four of them under 8
-  busy-loops and 1 in 6,000 under 24, where the old fast-return test failed 21 to 49 times in
-  500. The first was re-planted by the session that recorded this: a 5 ms pause before the
-  `flush()` of `test_a_total_failure_reaches_failed_batches_and_flush` fails it. No other test
-  in `tests/test_worker.py` has the shape, because those hold the batch with a large
-  `batch_size` and `flush_interval`. **Closed by** giving each call site a held batch, as
-  `tests/test_worker.py` does, with a test that derives the sites rather than listing them.
+- ~~**Seventeen tests assert a falsy `flush()` over a drain nothing holds back, the race the fast-return test had**~~ → **recorded by SPEC-121** in `docs/decisions/working-rules/a-test-failure-seen-only-locally-or-only-when-forced-is-recorded-and-one-seen-on-ci-stays-open-until-fixed.md`; struck and moved under *Resolved*.
 
-- **Nothing ties a `FILED_NIGHTS` value to a §12 lead** (no invariant: it concerns the queue's
-  record, not the library; found on 2026-11-27 by the second diff review of #425, the pull
-  request that filed that day's night). `tests/test_soak_known.py` holds a filing's one-line form
-  and the count of filings, and `scripts/pr-queue/queue.sh` reads only a filing's key, so a lead
-  reworded or misspelt leaves the filing naming nothing with every gate green and the night still
-  read as filed; the review ran both. **Closed by** a test that requires each value to be the
-  lead of a §12 bullet, open or struck under *Resolved*, because an item's closing change must
-  leave its filing in place: removing the line puts the night back to blocking while it is inside
-  the queue's window of 30 scheduled runs.
+- ~~**Nothing ties a `FILED_NIGHTS` value to a §12 lead**~~ → **recorded by SPEC-121** in `docs/decisions/working-rules/a-filed-night-is-history-and-no-test-ties-its-value-to-a-section-12-lead.md`; struck and moved under *Resolved*.
 
 - ~~**zizmor's `self-repository` finding is open on five workflows**~~ → **closed by SPEC-115**; struck and moved under *Resolved*.
 
-- **No run here has shown what GitHub reports for a night its job timeout kills** (no invariant:
-  it concerns the PR queue; found by SPEC-099's follow-up review on 2026-11-26). `soak_verdict` in
-  `scripts/pr-queue/queue.sh` blocks the queue on a scheduled night whose conclusion is `failure`
-  or `timed_out` and passes over a `cancelled` one. `model-soak.yml` keys a night's concurrency
-  group on its own `run_id`, so nothing but the job's `timeout-minutes: 30` or a person cancels a
-  night, and no run in this repository has yet ended on that timeout. If GitHub reports such a
-  night `cancelled`, a night that met a hung item and ran slow enough to be killed is skipped by
-  the queue unseen. It takes a night more than a third slower than the slowest measured *and* a
-  hung item (FR-003's dispatch bound in SPEC-099). **Closed by** measuring the conclusion once,
-  with a throwaway workflow whose job sleeps past a one-minute `timeout-minutes`, and, if it reads
-  `cancelled`, a queue change, decided for the queue, that treats a cancelled scheduled night of
-  `model-soak.yml` as failed, with a plant in `scripts/pr-queue-soak-test.sh`.
+- ~~**No run here has shown what GitHub reports for a night its job timeout kills**~~ → **recorded by SPEC-121** in `docs/decisions/working-rules/what-github-reports-for-a-night-its-job-timeout-kills-stays-unmeasured-until-a-night-ends-that-way.md`; struck and moved under *Resolved*.
 
 - ~~**`AzureEventHubsSink` and `NATSSink` each close a client the caller passed in, against the README's *Ownership* sentence**~~ → **closed by SPEC-118**; struck and moved under *Resolved*.
 
@@ -1516,7 +1461,8 @@ an item leaves this list when a spec closes it, not because the arc names it.
 
 - ~~**`MODULE_FLOORS`' docstring says its numbers are what each module ships, and four are below that**~~ → **closed by SPEC-115**; struck and moved under *Resolved*.
 
-- **Five tests failed under a loaded parallel run and were not reproduced, two of them `NATSSink`'s**
+- **Nine tests have each failed under a loaded run, at least three of them on CI, and seven are
+  still unfixed**
   (no invariant is claimed, since no failure was examined; reported to SPEC-107's
   orchestrating session on 2026-11-27, the first by SPEC-107's plan reviewer and the second by
   the session that landed SPEC-106's Draft, and measured by neither SPEC-107's session nor the
@@ -1587,6 +1533,17 @@ an item leaves this list when a spec closes it, not because the arc names it.
   `_swap_sink` up to the token's add differs between the two trees only in its docstring.
   **Closed by** a test change that keeps a timer emit from sampling inside a configure bracket
   before its token, or that excludes worker emits of batches queued before the step.
+  **A ninth sighting, on CI, recorded by SPEC-121.** CI run 46746564511, `test (py3.12)` at
+  `-n 4`, failed
+  `tests/test_fork_heap_marking.py::test_a_tripped_childs_heap_write_replaces_a_dead_entry` once
+  with "no object landed on the dead entry's id within 10,000 builds", an allocator-placement miss
+  in the setup of the `dead_entry_and_lander` fixture (`tests/test_ownership_record.py`), which
+  `pyproject.toml`'s `addopts` comment records without the run id. So nine tests have failed under
+  load: the two `NATSSink` tests, the `test_reentrant_flush` and `test_lock_reentry` tests, both
+  answered, the socket ack and close-corpus tests, the runaway-container test, the sequential
+  driver's `seed3` cell and this one; at least three of them on CI, since three sightings do not
+  say where they ran. **This item stays open** under *A test failure seen only locally or only when forced is recorded, and one seen on CI stays open until fixed* (`docs/decisions/working-rules/`,
+  SPEC-121), the rule the triage recorded it under, since CI has shown three of its tests.
 
 - ~~**A sink that never receives an event is closed in some orders of calls and left unclosed in others**~~ → **closed by SPEC-112**; struck and moved under *Resolved*.
 
@@ -1658,33 +1615,13 @@ an item leaves this list when a spec closes it, not because the arc names it.
   reproduced by the reviewer's drop scripts for `RabbitMQSink`, `RedisListSink` and `SQSSink`.
   **Closed by** a dropped term on a failed run's raise, or a recorded decision that it stays.
 
-- **`tests/test_sanitize.py::test_the_finite_path_is_not_measurably_more_expensive` failed
-  once under load and was not investigated** (no invariant is claimed, since the failure was
-  not examined; seen in the third diff review of the 1.3.0 release preparation on 2026-11-29,
-  on a branch that changed only documents): in a full parallel run made while that review's
-  probes were running, the float path took 0.0805 s against the integer path's 0.0028 s, and
-  the test passed alone with `-n 0`. `docs/spec-delivery/SPEC-104-nats-abandoned-publish-latch-ages.md`
-  records one earlier failure of the same test in a full run. **Closed by** reproducing it
-  under a recorded load, and then by a change to the test or the library as that shows.
+- ~~**`tests/test_sanitize.py::test_the_finite_path_is_not_measurably_more_expensive` failed once under load and was not investigated**~~ → **recorded by SPEC-121** in `docs/decisions/working-rules/a-test-failure-seen-only-locally-or-only-when-forced-is-recorded-and-one-seen-on-ci-stays-open-until-fixed.md`; struck and moved under *Resolved*.
 
 - ~~**A sink configured and logged to from an `atexit` handler that runs after the library's exit drain is never closed**~~ → **recorded by SPEC-121** in §13 (a sink configured and written from a late `atexit` handler); struck and moved under *Resolved*.
 
 - ~~**`tests/test_http_rounds.py`'s `_unadjudicated_writers` recognises a count of `dropped_unadjudicated` only when the counter's name is a positional argument**~~ → **closed by SPEC-115**; struck and moved under *Resolved*.
 
-- **`tests/test_numeric_door_roster.py` puts a source line number in its parametrised test
-  ids** (no invariant: test naming, with no behaviour behind it; no spec; found while SPEC-106
-  was built). `test_removing_a_helper_call_is_reported` is parametrised with
-  `ids=lambda call: f"{call.site or call.file}@{call.lineno}"`, so an edit above a
-  `floor_count` or `exact_int` call renames the collected test, and a comparison of test names
-  collected from the runner on two refs reports it as one test removed and another added. Between
-  `a03c1fa9` and `0af1a70a`, SPEC-106's base and its last code commit, four ids changed with no test touched,
-  because import lines moved in `sinks/clickhouse.py`, `sinks/eventhubs.py` and `sinks/http.py`:
-  `ClickHouseSink.max_retries@146` became `@140`, `AzureEventHubsSink.max_retries@91` became
-  `@85`, and `HTTPSink.max_retries@2319` and `HTTPSink.max_batch_count@2324` became `@2320` and
-  `@2325`. That is the noise the runner-level name diff exists to see through, and each such
-  rename has to be checked by hand to tell it from a deleted test. **Closed by** ids that name
-  the file, the function and the argument without a line number; at `0af1a70a` no two
-  calls share those three, so the line number disambiguates nothing.
+- ~~**`tests/test_numeric_door_roster.py` puts a source line number in its parametrised test ids**~~ → **recorded by SPEC-121** in `docs/decisions/working-rules/a-roster-tests-id-may-carry-a-source-line-number-and-a-name-diff-reads-its-renames-by-hand.md`; struck and moved under *Resolved*.
 
 - **A member a caller's wrapper closed itself is not marked released, so handing it back is
   accepted** (SPEC-112 FR-001's stated gap; invariants 2 and 13; recorded and not fixed).
@@ -2714,6 +2651,81 @@ an item leaves this list when a spec closes it, not because the arc names it.
   keeps `45975518690-1` filed against this lead, as history.
   `test_splitting_the_timing_item_keeps_the_row_open`, which rehearsed this split on a copy of the
   tree, was retired with it.
+- ~~**The soak's ceiling check reads any run of 8 to 40 hex digits as the commit a ceiling was
+  measured at, so a run id alone passes as one**~~ (no invariant: the soak's own record; found by
+  SPEC-109's plan on 2026-11-29, and not fixed with it). `ceiling_findings` in
+  `tests/test_soak_known.py` requires each entry of `tests/soak_ceilings.py` to name "the commit
+  it was measured at" by matching `\b[0-9a-f]{8,40}\b` in the entry's comment. A GitHub Actions
+  run id is 11 decimal digits, and every decimal digit is a hex digit, so a comment citing only
+  run ids, such as `run 45975518690`, passes the check with no commit at all. That matters
+  because the commit is what lets a later reader re-measure a ceiling: a ceiling anchored to
+  nothing reads as derived while no one can repeat its measurement, and a measurement-branch sha
+  that is never merged is as unreachable. Both comments in the file today do cite a real commit,
+  so nothing is wrong yet; the check just cannot tell. **Closed by** a commit pattern the check
+  can tell from a run id, for instance one that requires at least one letter `a` to `f`, or a
+  short sha resolved with `git cat-file -e` against the repository, with a row in the check's
+  corpus whose comment cites only a run id and must be refused.
+  → **recorded by SPEC-121** (2026-12-01) in
+  `docs/decisions/working-rules/the-soaks-ceiling-check-reads-any-hex-run-as-a-commit-and-its-reviewer-checks-that-it-is-one.md`.
+  A ceiling change's reviewer checks that the cited hex is a commit; the closer above is the
+  decision's rejected alternative. It serves no invariant.
+- ~~**Seventeen tests assert a falsy `flush()` over a drain nothing holds back, the race the
+  fast-return test had**~~ (invariant 2, the announced loss; no spec; found on 2026-11-27 by the
+  second diff review of the change that fixed that test, and not fixed with it). Each submits to
+  a live worker whose batch completes on arrival and then asserts `not worker.flush(...)`. If the
+  drain emits and abandons the batch before `flush()` stamps its marker, `flush()` answers true,
+  correctly, and the assertion fails with `assert not FlushResult(ok=True, ...)`. With a 1 ms
+  pause before the stamp ten fail:
+  `test_a_total_failure_reaches_failed_batches_and_flush` and
+  `test_a_dead_syslog_destination_now_reports_loss` in `tests/test_sink_losses.py`,
+  `test_a_callable_failing_for_every_event_reraises_its_own_exception` (both parameters) in
+  `tests/test_wrapper_failures.py`,
+  `test_the_worker_and_the_orphan_path_each_make_one_call_per_attempt` in
+  `tests/test_classify.py`, `test_a_retried_unrenderable_event_is_counted_once_or_never[down]`
+  in `tests/test_sinks_http_render.py`, and four reached through `_through_the_worker` in
+  `tests/test_http_rounds.py`. Seven more fail at a 0.15 s pause, once their retry backoff has
+  run: in `tests/test_multi_absorbed.py`, `tests/test_wrapper_failures.py`,
+  `tests/test_http_rounds.py` and `tests/test_sink_losses.py`. Unforced, in a Linux container on
+  two CPUs with twelve workers, the review saw 1 failure in 6,000 runs of four of them under 8
+  busy-loops and 1 in 6,000 under 24, where the old fast-return test failed 21 to 49 times in
+  500. The first was re-planted by the session that recorded this: a 5 ms pause before the
+  `flush()` of `test_a_total_failure_reaches_failed_batches_and_flush` fails it. No other test
+  in `tests/test_worker.py` has the shape, because those hold the batch with a large
+  `batch_size` and `flush_interval`. **Closed by** giving each call site a held batch, as
+  `tests/test_worker.py` does, with a test that derives the sites rather than listing them.
+  → **recorded by SPEC-121** (2026-12-01) in
+  `docs/decisions/working-rules/a-test-failure-seen-only-locally-or-only-when-forced-is-recorded-and-one-seen-on-ci-stays-open-until-fixed.md`.
+  None of the seventeen has failed on CI, so they are recorded with their forced and unforced rates
+  and not fixed; the closer above is what the first one CI shows will get. It serves no invariant.
+- ~~**Nothing ties a `FILED_NIGHTS` value to a §12 lead**~~ (no invariant: it concerns the queue's
+  record, not the library; found on 2026-11-27 by the second diff review of #425, the pull
+  request that filed that day's night). `tests/test_soak_known.py` holds a filing's one-line form
+  and the count of filings, and `scripts/pr-queue/queue.sh` reads only a filing's key, so a lead
+  reworded or misspelt leaves the filing naming nothing with every gate green and the night still
+  read as filed; the review ran both. **Closed by** a test that requires each value to be the
+  lead of a §12 bullet, open or struck under *Resolved*, because an item's closing change must
+  leave its filing in place: removing the line puts the night back to blocking while it is inside
+  the queue's window of 30 scheduled runs.
+  → **recorded by SPEC-121** (2026-12-01) in
+  `docs/decisions/working-rules/a-filed-night-is-history-and-no-test-ties-its-value-to-a-section-12-lead.md`.
+  A filing's value is history, and a filing stays when its item closes; the closer above is the
+  decision's rejected alternative. It serves no invariant.
+- ~~**No run here has shown what GitHub reports for a night its job timeout kills**~~ (no invariant:
+  it concerns the PR queue; found by SPEC-099's follow-up review on 2026-11-26). `soak_verdict` in
+  `scripts/pr-queue/queue.sh` blocks the queue on a scheduled night whose conclusion is `failure`
+  or `timed_out` and passes over a `cancelled` one. `model-soak.yml` keys a night's concurrency
+  group on its own `run_id`, so nothing but the job's `timeout-minutes: 30` or a person cancels a
+  night, and no run in this repository has yet ended on that timeout. If GitHub reports such a
+  night `cancelled`, a night that met a hung item and ran slow enough to be killed is skipped by
+  the queue unseen. It takes a night more than a third slower than the slowest measured *and* a
+  hung item (FR-003's dispatch bound in SPEC-099). **Closed by** measuring the conclusion once,
+  with a throwaway workflow whose job sleeps past a one-minute `timeout-minutes`, and, if it reads
+  `cancelled`, a queue change, decided for the queue, that treats a cancelled scheduled night of
+  `model-soak.yml` as failed, with a plant in `scripts/pr-queue-soak-test.sh`.
+  → **recorded by SPEC-121** (2026-12-01) in
+  `docs/decisions/working-rules/what-github-reports-for-a-night-its-job-timeout-kills-stays-unmeasured-until-a-night-ends-that-way.md`.
+  The conclusion is read from the first night that ends on the job's timeout; the closer above is
+  the decision's rejected alternative. It serves no invariant.
 - ~~**The integration harness probes RabbitMQ with a bare TCP connect, which a broker that has not
   begun serving answers**~~ (no invariant: it concerns the integration harness; seen once, by
   SPEC-107's implementer on 2026-11-27). `tests/integration/conftest.py`
@@ -2732,6 +2744,17 @@ an item leaves this list when a spec closes it, not because the arc names it.
   and the readiness command. `_PROBES`' docstring in `tests/integration/conftest.py` was corrected
   to name RabbitMQ and point at the trap; the probe itself is unchanged. No invariant exception is
   owed.
+- ~~**`tests/test_sanitize.py::test_the_finite_path_is_not_measurably_more_expensive` failed
+  once under load and was not investigated**~~ (no invariant is claimed, since the failure was
+  not examined; seen in the third diff review of the 1.3.0 release preparation on 2026-11-29,
+  on a branch that changed only documents): in a full parallel run made while that review's
+  probes were running, the float path took 0.0805 s against the integer path's 0.0028 s, and
+  the test passed alone with `-n 0`. `docs/spec-delivery/SPEC-104-nats-abandoned-publish-latch-ages.md`
+  records one earlier failure of the same test in a full run. **Closed by** reproducing it
+  under a recorded load, and then by a change to the test or the library as that shows.
+  → **recorded by SPEC-121** (2026-12-01) in
+  `docs/decisions/working-rules/a-test-failure-seen-only-locally-or-only-when-forced-is-recorded-and-one-seen-on-ci-stays-open-until-fixed.md`.
+  Both sightings were local, so it is recorded with its load and not fixed. It serves no invariant.
 - ~~**A sink configured and logged to from an `atexit` handler that runs after the library's
   exit drain is never closed**~~ (invariant 5: a sink that received an event and has no
   close; one row of the third diff review's corpus for the 1.3.0 release preparation,
@@ -2749,6 +2772,24 @@ an item leaves this list when a spec closes it, not because the arc names it.
   an `atexit` handler that runs after the library's exit drain, with its remedy: close such a sink
   yourself, as the README's paragraph already says, which stays by ruling Q15. Invariant 5 records
   the exception.
+- ~~**`tests/test_numeric_door_roster.py` puts a source line number in its parametrised test
+  ids**~~ (no invariant: test naming, with no behaviour behind it; no spec; found while SPEC-106
+  was built). `test_removing_a_helper_call_is_reported` is parametrised with
+  `ids=lambda call: f"{call.site or call.file}@{call.lineno}"`, so an edit above a
+  `floor_count` or `exact_int` call renames the collected test, and a comparison of test names
+  collected from the runner on two refs reports it as one test removed and another added. Between
+  `a03c1fa9` and `0af1a70a`, SPEC-106's base and its last code commit, four ids changed with no test touched,
+  because import lines moved in `sinks/clickhouse.py`, `sinks/eventhubs.py` and `sinks/http.py`:
+  `ClickHouseSink.max_retries@146` became `@140`, `AzureEventHubsSink.max_retries@91` became
+  `@85`, and `HTTPSink.max_retries@2319` and `HTTPSink.max_batch_count@2324` became `@2320` and
+  `@2325`. That is the noise the runner-level name diff exists to see through, and each such
+  rename has to be checked by hand to tell it from a deleted test. **Closed by** ids that name
+  the file, the function and the argument without a line number; at `0af1a70a` no two
+  calls share those three, so the line number disambiguates nothing.
+  → **recorded by SPEC-121** (2026-12-01) in
+  `docs/decisions/working-rules/a-roster-tests-id-may-carry-a-source-line-number-and-a-name-diff-reads-its-renames-by-hand.md`.
+  A rename between two refs is read by hand; the closer above is the decision's rejected
+  alternative. It serves no invariant.
 - ~~**A destination that refuses at once during the stop loses the whole exit backlog in
   milliseconds, even when it would be back long before the deadline**~~ (found while measuring the
   item above, 2026-11-17; invariants 2 and 3). The exit drain's waits between rounds are zero for

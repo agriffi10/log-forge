@@ -61,7 +61,8 @@ because it takes both at once. With no hung item the soak has the 1,620 s left a
 which 5,000 seeds fits up to 324 ms a seed, more than twice the slowest seen. The 600 s is
 ``faulthandler_timeout`` in ``pyproject.toml``, which a default-suite test holds to this budget. A
 night the job's timeout kills stops the PR queue only if GitHub reports it ``failure`` or
-``timed_out``, which no run here has yet shown; ``docs/architecture.md`` §12 carries that.
+``timed_out``, which no run here has yet shown; ``docs/decisions/working-rules/`` records that it
+stays unmeasured until a night ends that way.
 """
 
 PULL_REQUEST_SEEDS = "0-99"
