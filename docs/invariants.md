@@ -294,7 +294,9 @@ A sink's backoff waits on its own stop signal, never `time.sleep`: one event per
 every stop and cleared by a `configure()` that installs the sink again with no stop running, so a
 shutdown cuts it short (SPEC-027, SPEC-098); a sink a `sink_factory` builds is installed by the
 `configure()` that installed the factory, so its build clears what a stop left set when no stop
-has begun since that `configure()` (SPEC-117); a delivery after a stop with no `configure()` between
+has begun since that `configure()` (SPEC-117), except a sink the factory returns while the
+library is still closing it, whose close then waits out its backoff (`architecture.md` §13,
+*A sink a `sink_factory` returns while the library is still closing it has that close's stop signal cleared, so the close waits out its backoff*; SPEC-121); a delivery after a stop with no `configure()` between
 finds it set, and its waits collapse while every attempt is still made. The worker's own retry
 waits on the worker's stop event. A shutdown shortens a wait; it never skips work (SPEC-038): what the exit drain
 declines, a retry or a later exit batch predicted to end past `shutdown()`'s deadline, is not work
@@ -390,9 +392,9 @@ backstop and the latch, SPEC-061), `tests/test_sinks_nats_matrix.py` (those wait
 as a mutation-gated corpus, including the next and the queued caller's latency), `tests/test_worker_exit_budget.py` (the exit drain's
 retries fit the `shutdown()` budget, SPEC-062 — qualified: as far as each attempt is no longer than
 predicted, so a retry after a call that failed at once, a sink that slows during the exit and a
-first exit batch longer than the budget can still overrun it, `architecture.md` §12, "The exit drain
-sizes a batch from a rate it measured earlier…", and so can the first good round of a destination
-that comes back near the deadline after instant refusals, the item beside it),
+first exit batch longer than the budget can still overrun it, `architecture.md` §13, *The exit drain predicts an attempt from the longest it has seen, so a longer one can outrun the `shutdown()` deadline and leave the sink open*,
+and so can the first good round of a destination that comes back near the deadline after instant
+refusals, `architecture.md` §12, *An exit run past its retry budget can outrun the deadline by one round when the destination comes back near it*),
 `tests/test_exit_to_deadline.py` (an exit run past its budget waits capped to the room, idly, ends
 declined by the deadline, and is woken by a takeover; every route outside it keeps the budget,
 SPEC-120), `tests/test_exit_drain_batches.py` (a later exit
@@ -624,7 +626,9 @@ reads of the handed sinks' graphs share one visit budget, and past it, or on a f
 holder that is not one of them, the exit closes none of them and says so on one line; and a caller's `atexit` handler that runs after the library's exit handler
 finds a handed sink the exit closed already closed, as it finds a written one the drain closed,
 so what it logs there may be refused, counted and announced, and nothing closes that sink again
-(SPEC-112; Andrew's ruling Q15 of 2026-11-30).
+(SPEC-112; Andrew's ruling Q15 of 2026-11-30). A sink a caller's `atexit` handler configures and
+writes after the library's exit drain has run is never closed, by that same ruling
+(`architecture.md` §13, *A sink configured and written from an `atexit` handler that runs after the library's exit drain is never closed*; SPEC-121).
 Since SPEC-116 a log outside a span, or a sink flush `flush()` makes on the caller's thread, marks
 the sink it is inside, and no take hands off a sink a mark names when it reads the marks after its
 withdrawal; a late writer whose log marks after that read misses the owed record, arms the sink

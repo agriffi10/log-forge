@@ -92,8 +92,10 @@ Evidence).
 mark made before the setter returns; a clear while a stop is running; a factory build's clear
 that marks an entry unhanded.
 
-**What is left** (`architecture.md` §12): a reinstall's clear can cut the interruption of a close
-still running from an expired stop, reasoned and not measured; a child forked while another
+**What is left**: a sink a `sink_factory` returns while the library is still closing it has that
+close's signal cleared at the build, so the close waits out its backoff, a recorded limit
+(`architecture.md` §13, *A sink a `sink_factory` returns while the library is still closing it has that close's stop signal cleared, so the close waits out its backoff*; SPEC-121 measured that the `configure(sink=…)` route first named
+here is refused since SPEC-112); a child forked while another
 parent thread is inside a sink's first stop-signal setter can run that setter in its repair, now a
 recorded limit (`architecture.md` §13, *A child forked while another parent thread is inside a sink's first stop-signal setter can run that setter in its fork repair*); a factory's sink
 built under a `MultiSink` configured after a stop, or after a `configure()` that names the factory

@@ -1202,23 +1202,7 @@ itself stays here until a spec resolves it or a change moves it to §13.
 - ~~**A `float` timeout too large for a socket constructs and fails every `emit`**~~ → **closed by SPEC-118**; struck and moved under *Resolved*.
 - ~~**The after-shutdown submission line announces a loss the final drain can still deliver**~~ → **closed by SPEC-117**; struck and moved under *Resolved*.
 - ~~**`flush()` called on the drain thread waits on itself**~~ → **closed by SPEC-097**; struck and moved under *Resolved*.
-- **A `flush()` made inside the event ledger's registration lock waits on a drain that waits on
-  that lock, when the sink logs through the library** (SPEC-089's execution-frame review;
-  invariant 3). A thread's first credit registers its ledger cell under the registration lock
-  (`_ledger._register`), and the drain thread's first credit comes from inside `sink.emit` when
-  the sink logs through the library. A `flush()` made while the calling thread holds that lock, as
-  a collector callback or a `__del__` run by the section's own allocations does, waits on the
-  drain to answer its marker while the drain waits on the lock. SPEC-089 made the drain's reading
-  when it answers a counted marker only *try* the lock, which closed the shape where that reading
-  was the waiter, but not this one, where the drain is still inside `emit`. The repro: a sink
-  whose `emit` calls a traced function, and a thread that takes `_ledger._registry.lock`, logs one
-  span and calls `flush()`. Measured at `96cd0480` and at `251a9321` (SPEC-089's In Progress
-  commit, before any of its code): `flush(2)` returns `timed-out` after 2.00 s, and `flush(None)`
-  does not return, with the drain thread's stack in `_ledger._register` under `Worker._emit`. It
-  predates SPEC-089. **Closed by** the drain's first credit not waiting on the lock, either by
-  taking it without blocking, with what a credit does when the lock is held decided by the spec
-  that closes this, or by a cell registered for the drain thread when its drain starts, before it
-  can reach a sink.
+- ~~**A `flush()` made inside the event ledger's registration lock waits on a drain that waits on that lock, when the sink logs through the library**~~ → **recorded by SPEC-121** in §13 (a `flush()` under the ledger's registration lock); struck and moved under *Resolved*.
 - ~~**A shutdown sentinel can still strand behind the final drain on the ordinary path**~~ → **closed by SPEC-117**; struck and moved under *Resolved*.
 - ~~**A `shutdown()` called inside an orphan-path sink's `emit` closes that sink from inside its own emit**~~ → **closed by SPEC-116**; struck and moved under *Resolved*.
 - ~~**A sink first written by an orphan log made inside a `shutdown()`'s close is not closed by that `shutdown()`**~~ → **closed by SPEC-116**; struck and moved under *Resolved*.
@@ -1302,125 +1286,7 @@ an item leaves this list when a spec closes it, not because the arc names it.
 - ~~**A JetStream `NATSSink` whose `publish_timeout` is shorter than half the flush interval loses the tail of a backlog batch**~~ → **closed by SPEC-102**; struck and moved under *Resolved*.
 - ~~**A JetStream `NATSSink` backlog batch whose delivery outlasts the worker's rounds still loses its tail**~~ → **closed by SPEC-114**; struck and moved under *Resolved*.
 - ~~**A dead sink whose target is already zero at the stop is handed the exit backlog in `batch_size` submissions, and its own per-batch lines are not aggregated**~~ → **closed by SPEC-103**; struck and moved under *Resolved*.
-- **The exit drain sizes a batch from a rate it measured earlier, and predicts its next attempt
-  from the longest one it has seen, so an attempt the exit budget never saw can outrun the
-  `shutdown()` deadline and leave the sink open** (SPEC-090 FR-001 rule 4 and FR-003, SPEC-062;
-  found by SPEC-103's spec review, SPEC-105's, and the review of this item, 2026-11-17;
-  invariants 3 and 5). `_set_target` (`src/log_foundry/worker.py:2868`; every line cited in this
-  item is at `6b9d50f6`) sizes each batch at `min(1000, events / elapsed * flush_interval / 2)`,
-  on the exit drain as in the steady one; `_retry_declined` (`:3192`) starts a later exit batch
-  when `now + _exit_longest + _JOIN_MARGIN` falls inside the deadline, and a retry when `now +` the
-  batch's own longest attempt `+ _JOIN_MARGIN` does (`:3435`); and the first exit batch is never
-  declined (SPEC-090 FR-003). The prediction is the longest attempt
-  *seen*, so a batch the rate rule has just grown, one that meets a sink that has just slowed, or
-  a retry predicted from a failure that came back fast, starts although its attempt is many times
-  that. Measured with `docs/audits/2026-11-14-probes/core-pipeline/spec105_exit_slowdown.py` at
-  `6b9d50f6`, at least two runs a cell across 3.13.1 and 3.12.12, 2,000 two-event spans queued at
-  the stop. The probe calls `Worker.stop(timeout)`, the join `shutdown()` makes, with no lifecycle
-  owner, so "the sink left open" here is the expiry line's own words rather than a counted close.
-  Three shapes:
-  - **A sink that recovers by exit** (`unmeasured healthy 2000 <t> 1 0.002`: nothing is measured
-    before the stop, so the target is zero; the steady batch in flight at the stop fails 0.2 s into
-    the budget, which keeps it zero and leaves the exit drain the timeout less about 0.2 s; then
-    every event costs 2 ms). The first exit batch is 20 events in 0.04 s, the rate rule grows the
-    next to about 250 events (220 to 248 observed), about 0.5 s, and at timeouts of 0.45 and 0.6 s,
-    exit budgets of about 0.25 and 0.4 s, the join expired in every run; the first review of this
-    item also saw it expire at 0.65 and complete at 0.8 (0.71 to 0.72 s, with 16 exit batches
-    declined). At 30 s it completes in 8.19 to 8.24 s with 3,982 events handed.
-    → **This shape is closed by SPEC-105**: once an exit batch is delivered, its rate is recorded,
-    and after every emitted exit batch that did not straddle a sink change the next is held to what
-    that rate fits in the time left less `_JOIN_MARGIN`, when the prediction would let it start
-    (`Worker._fit_exit_target`; *The exit drain declines a retry, or a later batch, predicted to
-    end past the shutdown deadline*, `docs/decisions/sink-lifecycle/`). Measured with
-    `docs/audits/2026-11-14-probes/core-pipeline/spec103_recovered_slow_exit.py 2 2000 <t>`, the
-    same shape from SPEC-103's probe (the pre-stop batch released 0.2 s into the budget, then 2 ms
-    an event), two runs a cell, before on 3.13.1 and after on 3.12.12 and 3.13.1 (figures are
-    observed ranges; the after runs shared the machine with other sessions, load average 27 to 61):
-
-    | `shutdown` timeout | Before, at `d9f2f097` | After, at `e46c367c` |
-    |---|---|---|
-    | 0.45 s | join expired; second exit batch 222 to 236 events | completes in 0.34 to 0.35 s; second batch 36 to 44 |
-    | 0.5 s | join expired; 224 to 248 | completes in 0.38 to 0.39 s; 56 to 62 |
-    | 0.6 s | join expired; 224 to 232 | completes in 0.47 to 0.51 s; 100 to 120 |
-    | 0.65 s | join expired; 228 to 240 | completes in 0.50 to 0.53 s; 116 to 128 |
-    | 2.0 s | 1.69 to 1.72 s; 738 to 750 events handed | 1.67 to 1.71 s; 708 to 734 |
-    | 30 s | 8.23 s; 3,982 handed | 8.30 to 8.32 s; 3,982 |
-
-    **A remainder of this shape stays open: an exit batch whose emit the clock cannot see**
-    (found by SPEC-105's second diff review, 2026-11-24; read from the code at `901b6690`, not
-    measured). A delivered exit batch records its rate only when `elapsed` is above zero; one
-    whose `elapsed` reads zero or below records none, and `_set_target` reads that as the cap.
-    On a monotonic clock coarser than a fast small exit batch's emit, that batch reads zero
-    elapsed, records no rate, and the next batch goes out at the cap with no bound, which is
-    this shape again for a fast sink. How coarse the clock is depends on the platform; a reader
-    can see it with `time.get_clock_info('monotonic').resolution`. A candidate closure is to keep
-    the previous rate when `elapsed <= 0`, which closes it for every exit batch but the first,
-    which stays unmeasured. No closer is named.
-
-  - **A sink that slows during the exit** (`<start> slowdown 2000 <t>`: ten events a request, each
-    request 0.5 ms for the first two exit calls and 0.3 s after). Fast requests grow the batches
-    to the 1,000-event cap, so the first slow one is 100 requests, about 30 s. With the target
-    measured before the stop (`measured`) the join expired at 0.5, 2 and 5 s in every run, the
-    first exit batch already 1,000 events; from a zero target (`unmeasured`) it expired at 2 and
-    5 s.
-  - **A retry predicted from a fast failure** (`<start> failslow 2000 <t>`: the first exit call
-    raises at once, every later call costs 0.3 s a request). The batch does not grow, but its
-    retry is predicted from a near-instant failure. From a measured target the retry carries 1,000
-    events and the join expired at 0.5, 2 and 5 s in every run; from a zero target it carries one
-    count-trigger batch of 20 events, about 0.6 s, and expired at 0.5 and 0.7 s and completed at
-    2 s (1.41 to 1.43 s). So the failing path shows it from either start. SPEC-103's probes for a
-    sink whose requests fail fast and then slowly make no retry at all, since both build the sink
-    and the worker with `max_retries=0`, and so do not show it: `spec103_sqs_slowdown_exit.py` and `spec103_http_slowdown_exit.py`
-    beside this one (copied unchanged from SPEC-103's branch), at `6b9d50f6` on both interpreters,
-    the SQS probe at `slow_at` 0.004, 0.01 and 0.02 with a 0.5 s budget ended 0.18 to 0.20 s inside
-    the deadline and closed the sink once, and the HTTP probe at a 1.0 s budget (`1.0 0.005`)
-    completed its join in 0.61 to 0.62 s and closed `HTTPSink` once.
-  Every event is counted and announced either way; what an expired join costs is the sink left
-  open and the events inside the attempt. The JetStream backlog-tail item, closed by SPEC-102 and
-  now under *Resolved*, had the same root, a batch sized at a rate measured earlier and sent
-  against a deadline, inside one sink's call, and its successor, "A JetStream `NATSSink`
-  backlog batch whose delivery outlasts the worker's rounds still loses its tail", was a live
-  instance of it until SPEC-114 closed it, for a sink that declares a per-call budget, by capping
-  the size target at half of what the sink delivers in one call (now under *Resolved*).
-  Two closures are measured, both as prototypes on `6b9d50f6`. **A fit bound** (after each exit
-  batch, cap the next target at the last delivered exit batch's rate times `deadline - now -
-  _JOIN_MARGIN`, applied when that room is at least `_exit_longest`) closes the first shape
-  (completes in 0.34 to 0.35 s at 0.45 and 0.48 to 0.50 s at 0.6, 3,982 handed at 30 s) and
-  leaves the second and third as they are, since it trusts a rate the slowdown falsifies and does
-  not touch the retry. **No growth at exit** (no exit batch above the target in force at the stop)
-  closes the first shape and, from a zero target, the second (completes in 1.40 to 1.42 s at 2 and
-  4.41 to 4.43 s at 5), but not from a measured target, where no growth inherits the 1,000 in force
-  at the stop, nor the third; and it slows a healthy exit that starts from a zero target, most for
-  a sink that sends one request a batch (`unmeasured healthy 2000 <t> 100000 0.02`: 4.36 to 5.03 s
-  against about 0.35 s at 30 s, and about 1,300 to 1,600 events handed by the return against
-  3,982 at 2 s). It also keeps the zero target the dead-sink item above would read as the cap, and
-  that item's cap closure is this item's first shape made worse: the first exit batch, never
-  declined, becomes 1,000 events. What this item shows false, for the closing spec to qualify: the
-  ~~`Worker` class docstring's~~ `Worker.__init__` docstring's (corrected by SPEC-105's build) "The
-  exit drain fits the caller's budget" (`worker.py:787`; every line number in this sentence is
-  at `6b9d50f6`, as the item's are), the
-  `_JOIN_MARGIN` docstring (`:82-85`), `_set_target`'s "an emit stays shorter than the time
-  trigger's interval" (`:2879-2881`), `_emit`'s "a retry fits the caller's budget or is not made"
-  (`:3288`), the headline of `NATSSink`'s module docstring, "The exit drain fits the join"
-  (`src/log_foundry/sinks/nats.py:47`), though not the arithmetic under it, which holds because
-  `NATSSink` already bounds a whole call by one `publish_timeout`, the bound this item lacks,
-  invariant 3's *Guarded* clause that the exit drain's retries fit the budget, the pipeline
-  decision *A backlog drains in larger batches, and capacity is not a setting*, whose emit stays
-  inside the interval, and the sink-lifecycle decision on the exit decline, whose trade names only
-  a prediction that runs long. The README and the release notes (`docs/release-notes/v1.3.0.md`,
-  pending as `v1.2.1.md` at the time) are qualified in the same
-  change that files this item. SPEC-105 added a qualification at each of these sites, since
-  none carried one, naming what can still overrun (a sink that slows during the exit, a retry
-  after a call that failed at once, a first exit batch longer than the budget) and pointing
-  here, and narrowed the README's and those notes' caveat to those, dropping "a batch the
-  exit has grown since". **Closed by**, for the first shape, SPEC-105 (landed: the fit bound,
-  marked closed above, except its remainder, and recorded under *Resolved*). The item stays open
-  for the first shape's remainder, the second and third shapes, and a sink slow from its very
-  first exit call, which have no closer yet; for the last three the candidate is a bound on the
-  whole call, a per-call deadline handed to the sink, not a per-request timeout,
-  since each request here is well inside any. ~~SPEC-105's text still names this item by the
-  title SPEC-103's growth branch gave it~~ — SPEC-105 was revised on 2026-11-24 and names this
-  item by this title.
+- ~~**The exit drain sizes a batch from a rate it measured earlier, and predicts its next attempt from the longest one it has seen, so an attempt the exit budget never saw can outrun the `shutdown()` deadline and leave the sink open**~~ → **recorded by SPEC-121** in §13 (the exit drain's prediction from the longest attempt seen); struck and moved under *Resolved*.
 - **An exit run past its retry budget can outrun the deadline by one round when the destination
   comes back near it** (SPEC-120, Out of Scope; invariants 3 and 5; reasoned from the code, not
   measured). Since SPEC-120 an exit batch of a bare shipped engine sink retries past its budget
@@ -1429,9 +1295,10 @@ an item leaves this list when a spec closes it, not because the arc names it.
   that comes back just inside the deadline less `_JOIN_MARGIN` can make a first good round many
   times longer, a whole batch's send, and run past the deadline by that round: the join expires,
   `shutdown()` returns at its timeout with `stopped_reason` `"ShutdownTimeout"`, and the sink is
-  left open. It is invariant 3's "plus the sink's one in-flight call", and the shape of the item
-  above, a prediction from an attempt that failed at once; SPEC-120 builds no guard for it.
-  **Closed by** the per-call bound the item above names as its candidate, or by recording this
+  left open. It is invariant 3's "plus the sink's one in-flight call", and the shape of §13's
+  *The exit drain predicts an attempt…*, a prediction from an attempt that failed at once;
+  SPEC-120 builds no guard for it. **Closed by** the per-call bound that §12 *Resolved*'s *The exit
+  drain sizes a batch…* names as its candidate, or by recording this
   case in §13 with that item when it moves there.
 - ~~**A `NATSSink` whose abandoned-publish latch is armed refuses every round of the worker's at once, so a stall a little longer than one `publish_timeout` loses every batch the drain makes during it, and at the stop the whole backlog**~~ → **closed by SPEC-104**; struck and moved under *Resolved*.
 - ~~**An owned core `NATSSink` whose abandoned publish leaves its buffer undrained refuses at once, through the PING latch, every caller that arrives after the abandoning round returned**~~ → **closed by SPEC-114**; struck and moved under *Resolved*.
@@ -1442,16 +1309,20 @@ an item leaves this list when a spec closes it, not because the arc names it.
 - ~~**`shutdown()` called from a sink's own `close()` waits out the closer grace on that same close**~~ → **closed by SPEC-097**; struck and moved under *Resolved*.
 - ~~**One stable stop signal per sink changes a documented public protocol, and with the one-owner command path it deletes mechanisms that settled decisions fence; neither is specified yet**~~ → **closed by SPEC-098** for the stable signal; struck and moved under *Resolved*.
 - ~~**Five sink modules' docstrings still describe a sink's stop signal as the worker's own event**~~ → **closed by SPEC-111**; struck and moved under *Resolved*.
-- **A reinstall's clear can cut the interruption of a close still running from an expired stop**
-  (SPEC-098's plan review, Minor 3; invariant 3; reasoned from the code, not measured). SPEC-044
-  FR-003 refused to replace a signal while a close of the sink was in flight, so the close kept the
-  event its stop set. A `configure()` that installs a sink again clears that sink's own event in
-  place whenever no stop is running, and a stop that expired with its close of that sink still
-  running on a closer thread is no longer running, so the clear can unset the event that close is
-  waiting on, and the close then waits out its backoff. **Closed by** a measurement of the shape
-  (an expired `shutdown()` whose close backs off on its signal, then `configure()` of that sink),
-  and, if it reproduces, a clear that skips a sink whose close is in flight
-  (`_CloseRegistry.in_flight`) as the refresh did.
+- ~~**A reinstall's clear can cut the interruption of a close still running from an expired stop**~~ → **recorded by SPEC-121** in §13 (a sink a `sink_factory` hands back while the library closes it); struck and moved under *Resolved*.
+- **A `sink_factory` that returns a sink the library is closing has it accepted as the live sink**
+  (SPEC-121's measurement; invariants 3 and 5). SPEC-112's refusal of a released sink covers
+  `configure(sink=…)` and a sink beneath a caller's wrapper, not the factory's build: with a
+  `shutdown()` expired and its close of S still running on a closer thread, `configure(sink=S)`
+  and `configure(sink=W(S))` were refused in 40 of 40 runs, while `configure(sink_factory=f)` with
+  `f` returning S accepted it in 23 of 23, and `reinstall_built_signals` cleared S's event, so the
+  close waited its whole 3.0 s backoff (Python 3.13.1 at `68129652`; the probes
+  `spec-121-item32-*.py` are in the shared side-session notes folder). That cost is recorded in
+  §13 (*A sink a `sink_factory` returns while the library is still closing it…*) and as invariant
+  3's exception beside the clear; this item is the one route that remains to it. **Closed by** the
+  factory's build refusing such a sink as `configure(sink=…)` does, with what the build then does
+  decided by the spec that takes it; that spec also strikes the §13 entry and invariant 3's
+  exception as unreachable.
 - ~~**A child forked while a different parent thread is inside a sink's first setter call can run that setter in its fork repair**~~ → **recorded by SPEC-121** in §13 (a child forked while another thread makes a first setter call); struck and moved under *Resolved*.
 - ~~**A sink a `sink_factory` returns again, configured after a `shutdown()`, keeps the set event**~~ → **closed by SPEC-117**; struck and moved under *Resolved*.
 - **Two comprehensions in `_swap_sink` iterate the live owed record** (SPEC-098's first diff
@@ -1526,15 +1397,7 @@ an item leaves this list when a spec closes it, not because the arc names it.
 - ~~**An interrupt on the statements that release `config._sink_lock` or clear `_sink_holder` can leave one of them set**~~ → **recorded by SPEC-121** in §13 (the interrupt entry's case 1, folded with the skipped-`__exit__` item); struck and moved under *Resolved*.
 - ~~**An interrupt can skip a `with` statement's `__exit__` and leave a library lock owned**~~ → **recorded by SPEC-121** in §13 (the interrupt entry, case 1); struck and moved under *Resolved*.
 - ~~**An audit hook that refuses `sys._getframe` makes `configure(sink=...)` raise outside its documented `Raises:`**~~ → **closed by SPEC-112**; struck and moved under *Resolved*.
-- **A stop on a library thread deferred to a blocked first taker runs with timeout 0, its own
-  timeout discarded** (read from `run_deferred_stops` against FR-002's Deferred clause, not
-  reproduced; invariant 3). A `shutdown()` made on a `log-foundry-` thread defers to the
-  registered taker, the first change running, which need not be the change that thread's work
-  belongs to. FR-002 cuts a deferred stop's timeout at the end of the taker's swap budget, so when
-  that change was blocked until past its budget the stop runs with timeout 0 as it ends: its drain
-  and its closes get no wait, as a `shutdown(timeout=0)`'s would. **Closed by** a deferred stop
-  keeping its own deadline once the taker's budget is spent, still with every close detached so
-  `configure()` keeps its bound, or by a stop deferring only to the change its thread serves.
+- ~~**A stop on a library thread deferred to a blocked first taker runs with timeout 0, its own timeout discarded**~~ → **recorded by SPEC-121** in §13 (a `shutdown()` deferred on a library thread during a sink change); struck and moved under *Resolved*.
 - ~~**A child forked while a sink change is in flight sends its spans to the old sink and its orphan logs to the new one**~~ → **recorded by SPEC-121** in §13 (a child forked mid-change splits its two paths across two sinks); struck and moved under *Resolved*.
 - ~~**A fork from inside a sink's `close()` during a no-worker `shutdown()` leaves the child's `_shutdown_running` at −1**~~ → **recorded by SPEC-121** in §13 (a fork from inside a sink's `close()` under a no-worker stop); struck and moved under *Resolved*.
 - ~~**A second `shutdown()` made from a stop-signal setter during a forked child's fork repair waits on a drain thread the repair has not started**~~ → **closed by SPEC-098**; struck and moved under *Resolved*.
@@ -1613,21 +1476,7 @@ an item leaves this list when a spec closes it, not because the arc names it.
 
 - ~~**A `RabbitMQSink` publish whose channel never opened is counted as a resend that may have landed**~~ → **closed by SPEC-113**; struck and moved under *Resolved*.
 - ~~**The overlap SPEC-101's FR-002 removes returns in the swap's unlocked graph-read window**~~ → **closed by SPEC-119**; struck and moved under *Resolved*.
-- **`_CloseRegistry._written` and `_after` hold a sink strongly when its type cannot be weakly
-  referenced** (found by SPEC-101's build; invariant 5; measured at `e9cc6cac`; unfixed under the
-  audit scope freeze). Both of SPEC-101's records keep a sink by `id`, as a `weakref.ref` where the
-  sink's type allows one and as the sink itself where it does not (`_weak_or_strong`): `_written`
-  each sink the library armed, and `_after` each caller's wrapper with its attached members.
-  `_written` prunes only an entry whose weak reference has died, and `_after` only an entry whose
-  holder has died or whose persistent members all have, so a strong entry stays until the process
-  forks and `_clear_after_fork` clears both records, as the ownership record's `_Entry` holds such
-  a sink. A process that keeps configuring fresh written sinks of such a type, a `__slots__` class
-  with no `__weakref__` slot, grows both records without bound, and a displaced caller's wrapper of
-  that type over a live member stays pinned in `_after`. Reproduced with a scratch probe, not
-  committed: 200 rounds of `configure(A)`, a log, `configure(W(A))` with `W` such a wrapper, a log,
-  then `shutdown()`, print `after=200 written=201 A.closes=1`, each round's displaced `W` held
-  strongly by both records. No event is lost and A is closed once; the cost is memory. **Closed
-  by** no spec yet.
+- ~~**`_CloseRegistry._written` and `_after` hold a sink strongly when its type cannot be weakly referenced**~~ → **recorded by SPEC-121** in §13 (the ownership record's residual 1, extended to `_written` and `_after`); struck and moved under *Resolved*.
 - ~~**A `KeyboardInterrupt` in `release()`'s preamble leaves a taken entry in flight for good**~~ → **recorded by SPEC-121** in §13 (the interrupt entry, case 6); struck and moved under *Resolved*.
 
 - ~~**`SQSSink`'s class docstring lists none of its three FIFO attributes**~~ → **closed by SPEC-111**; struck and moved under *Resolved*.
@@ -1932,19 +1781,7 @@ an item leaves this list when a spec closes it, not because the arc names it.
   records one earlier failure of the same test in a full run. **Closed by** reproducing it
   under a recorded load, and then by a change to the test or the library as that shows.
 
-- **A sink configured and logged to from an `atexit` handler that runs after the library's
-  exit drain is never closed** (invariant 5: a sink that received an event and has no
-  close; one row of the third diff review's corpus for the 1.3.0 release preparation,
-  2026-11-29, re-run for the preparation on `src/` at `a03c1fa9` and on a `git archive` of
-  `v1.2.0` with the same result; recorded and not fixed). An `atexit` handler registered
-  before the library registers its own runs after it. With such a handler calling
-  `configure(sink=b)` and then logging once, after `configure(a)` and a traced call: `a`
-  receives its three events and is closed once by the exit drain, and `b` then receives one
-  event and is closed zero times. With the handler logging to `a` instead, `a` receives
-  that fourth event after its one close and is not closed again. The README's paragraph
-  under *`configure(...)`* names the first of these as an exception, since no other section
-  described it. **Closed by** a decision on whether anything is owed to a sink written
-  after the library's exit drain, and then the code or that paragraph saying so.
+- ~~**A sink configured and logged to from an `atexit` handler that runs after the library's exit drain is never closed**~~ → **recorded by SPEC-121** in §13 (a sink configured and written from a late `atexit` handler); struck and moved under *Resolved*.
 
 - ~~**`tests/test_http_rounds.py`'s `_unadjudicated_writers` recognises a count of `dropped_unadjudicated` only when the counter's name is a positional argument**~~ → **closed by SPEC-115**; struck and moved under *Resolved*.
 
@@ -2234,6 +2071,28 @@ an item leaves this list when a spec closes it, not because the arc names it.
   `SIGSEGV` on macOS: a child's `SQLiteSink` refuses; on Linux a child builds its own with
   `sink_factory=`, and on macOS a child uses no SQLite, since a fresh connection there faulted too,
   as measured above. Invariant 12's existing exception for it now points at that entry.
+- ~~**A `flush()` made inside the event ledger's registration lock waits on a drain that waits on
+  that lock, when the sink logs through the library**~~ (SPEC-089's execution-frame review;
+  invariant 3). A thread's first credit registers its ledger cell under the registration lock
+  (`_ledger._register`), and the drain thread's first credit comes from inside `sink.emit` when
+  the sink logs through the library. A `flush()` made while the calling thread holds that lock, as
+  a collector callback or a `__del__` run by the section's own allocations does, waits on the
+  drain to answer its marker while the drain waits on the lock. SPEC-089 made the drain's reading
+  when it answers a counted marker only *try* the lock, which closed the shape where that reading
+  was the waiter, but not this one, where the drain is still inside `emit`. The repro: a sink
+  whose `emit` calls a traced function, and a thread that takes `_ledger._registry.lock`, logs one
+  span and calls `flush()`. Measured at `96cd0480` and at `251a9321` (SPEC-089's In Progress
+  commit, before any of its code): `flush(2)` returns `timed-out` after 2.00 s, and `flush(None)`
+  does not return, with the drain thread's stack in `_ledger._register` under `Worker._emit`. It
+  predates SPEC-089. **Closed by** the drain's first credit not waiting on the lock, either by
+  taking it without blocking, with what a credit does when the lock is held decided by the spec
+  that closes this, or by a cell registered for the drain thread when its drain starts, before it
+  can reach a sink.
+  → **recorded by SPEC-121** (2026-12-01) in §13, as the entry on a `flush()` made while its thread
+  holds the ledger's registration lock, with its remedy: never call `flush()` from `__del__` or a
+  garbage-collector callback, and where one must, give it a timeout. No invariant exception is owed:
+  `flush(2)` returns timed out at its bound, `flush(None)` has no bound by contract, and an expired
+  `shutdown()` after it is already invariant 5's exception.
 - ~~**A `BaseException` raised while a span closes leaves that span current in the caller's
   context**~~ (found while authoring SPEC-088, 2026-11-15; invariant 9; no spec yet). `_end` pops
   the span and the baggage scope after a guard that catches `Exception` only
@@ -2253,6 +2112,154 @@ an item leaves this list when a spec closes it, not because the arc names it.
   → **recorded by SPEC-121** (2026-12-01) in §13, as the entry on a span whose close is interrupted,
   with its remedy: after catching such an exception, run later work in a fresh context, since the
   span is not popped. Invariant 9 gains its first recorded exception for it.
+- ~~**The exit drain sizes a batch from a rate it measured earlier, and predicts its next attempt
+  from the longest one it has seen, so an attempt the exit budget never saw can outrun the
+  `shutdown()` deadline and leave the sink open**~~ (SPEC-090 FR-001 rule 4 and FR-003, SPEC-062;
+  found by SPEC-103's spec review, SPEC-105's, and the review of this item, 2026-11-17;
+  invariants 3 and 5). `_set_target` (`src/log_foundry/worker.py:2868`; every line cited in this
+  item is at `6b9d50f6`) sizes each batch at `min(1000, events / elapsed * flush_interval / 2)`,
+  on the exit drain as in the steady one; `_retry_declined` (`:3192`) starts a later exit batch
+  when `now + _exit_longest + _JOIN_MARGIN` falls inside the deadline, and a retry when `now +` the
+  batch's own longest attempt `+ _JOIN_MARGIN` does (`:3435`); and the first exit batch is never
+  declined (SPEC-090 FR-003). The prediction is the longest attempt
+  *seen*, so a batch the rate rule has just grown, one that meets a sink that has just slowed, or
+  a retry predicted from a failure that came back fast, starts although its attempt is many times
+  that. Measured with `docs/audits/2026-11-14-probes/core-pipeline/spec105_exit_slowdown.py` at
+  `6b9d50f6`, at least two runs a cell across 3.13.1 and 3.12.12, 2,000 two-event spans queued at
+  the stop. The probe calls `Worker.stop(timeout)`, the join `shutdown()` makes, with no lifecycle
+  owner, so "the sink left open" here is the expiry line's own words rather than a counted close.
+  Three shapes:
+  - **A sink that recovers by exit** (`unmeasured healthy 2000 <t> 1 0.002`: nothing is measured
+    before the stop, so the target is zero; the steady batch in flight at the stop fails 0.2 s into
+    the budget, which keeps it zero and leaves the exit drain the timeout less about 0.2 s; then
+    every event costs 2 ms). The first exit batch is 20 events in 0.04 s, the rate rule grows the
+    next to about 250 events (220 to 248 observed), about 0.5 s, and at timeouts of 0.45 and 0.6 s,
+    exit budgets of about 0.25 and 0.4 s, the join expired in every run; the first review of this
+    item also saw it expire at 0.65 and complete at 0.8 (0.71 to 0.72 s, with 16 exit batches
+    declined). At 30 s it completes in 8.19 to 8.24 s with 3,982 events handed.
+    → **This shape is closed by SPEC-105**: once an exit batch is delivered, its rate is recorded,
+    and after every emitted exit batch that did not straddle a sink change the next is held to what
+    that rate fits in the time left less `_JOIN_MARGIN`, when the prediction would let it start
+    (`Worker._fit_exit_target`; *The exit drain declines a retry, or a later batch, predicted to
+    end past the shutdown deadline*, `docs/decisions/sink-lifecycle/`). Measured with
+    `docs/audits/2026-11-14-probes/core-pipeline/spec103_recovered_slow_exit.py 2 2000 <t>`, the
+    same shape from SPEC-103's probe (the pre-stop batch released 0.2 s into the budget, then 2 ms
+    an event), two runs a cell, before on 3.13.1 and after on 3.12.12 and 3.13.1 (figures are
+    observed ranges; the after runs shared the machine with other sessions, load average 27 to 61):
+
+    | `shutdown` timeout | Before, at `d9f2f097` | After, at `e46c367c` |
+    |---|---|---|
+    | 0.45 s | join expired; second exit batch 222 to 236 events | completes in 0.34 to 0.35 s; second batch 36 to 44 |
+    | 0.5 s | join expired; 224 to 248 | completes in 0.38 to 0.39 s; 56 to 62 |
+    | 0.6 s | join expired; 224 to 232 | completes in 0.47 to 0.51 s; 100 to 120 |
+    | 0.65 s | join expired; 228 to 240 | completes in 0.50 to 0.53 s; 116 to 128 |
+    | 2.0 s | 1.69 to 1.72 s; 738 to 750 events handed | 1.67 to 1.71 s; 708 to 734 |
+    | 30 s | 8.23 s; 3,982 handed | 8.30 to 8.32 s; 3,982 |
+
+    **A remainder of this shape stays open: an exit batch whose emit the clock cannot see**
+    (found by SPEC-105's second diff review, 2026-11-24; read from the code at `901b6690`, not
+    measured). A delivered exit batch records its rate only when `elapsed` is above zero; one
+    whose `elapsed` reads zero or below records none, and `_set_target` reads that as the cap.
+    On a monotonic clock coarser than a fast small exit batch's emit, that batch reads zero
+    elapsed, records no rate, and the next batch goes out at the cap with no bound, which is
+    this shape again for a fast sink. How coarse the clock is depends on the platform; a reader
+    can see it with `time.get_clock_info('monotonic').resolution`. A candidate closure is to keep
+    the previous rate when `elapsed <= 0`, which closes it for every exit batch but the first,
+    which stays unmeasured. No closer is named.
+
+  - **A sink that slows during the exit** (`<start> slowdown 2000 <t>`: ten events a request, each
+    request 0.5 ms for the first two exit calls and 0.3 s after). Fast requests grow the batches
+    to the 1,000-event cap, so the first slow one is 100 requests, about 30 s. With the target
+    measured before the stop (`measured`) the join expired at 0.5, 2 and 5 s in every run, the
+    first exit batch already 1,000 events; from a zero target (`unmeasured`) it expired at 2 and
+    5 s.
+  - **A retry predicted from a fast failure** (`<start> failslow 2000 <t>`: the first exit call
+    raises at once, every later call costs 0.3 s a request). The batch does not grow, but its
+    retry is predicted from a near-instant failure. From a measured target the retry carries 1,000
+    events and the join expired at 0.5, 2 and 5 s in every run; from a zero target it carries one
+    count-trigger batch of 20 events, about 0.6 s, and expired at 0.5 and 0.7 s and completed at
+    2 s (1.41 to 1.43 s). So the failing path shows it from either start. SPEC-103's probes for a
+    sink whose requests fail fast and then slowly make no retry at all, since both build the sink
+    and the worker with `max_retries=0`, and so do not show it: `spec103_sqs_slowdown_exit.py` and `spec103_http_slowdown_exit.py`
+    beside this one (copied unchanged from SPEC-103's branch), at `6b9d50f6` on both interpreters,
+    the SQS probe at `slow_at` 0.004, 0.01 and 0.02 with a 0.5 s budget ended 0.18 to 0.20 s inside
+    the deadline and closed the sink once, and the HTTP probe at a 1.0 s budget (`1.0 0.005`)
+    completed its join in 0.61 to 0.62 s and closed `HTTPSink` once.
+  Every event is counted and announced either way; what an expired join costs is the sink left
+  open and the events inside the attempt. The JetStream backlog-tail item, closed by SPEC-102 and
+  now under *Resolved*, had the same root, a batch sized at a rate measured earlier and sent
+  against a deadline, inside one sink's call, and its successor, "A JetStream `NATSSink`
+  backlog batch whose delivery outlasts the worker's rounds still loses its tail", was a live
+  instance of it until SPEC-114 closed it, for a sink that declares a per-call budget, by capping
+  the size target at half of what the sink delivers in one call (now under *Resolved*).
+  Two closures are measured, both as prototypes on `6b9d50f6`. **A fit bound** (after each exit
+  batch, cap the next target at the last delivered exit batch's rate times `deadline - now -
+  _JOIN_MARGIN`, applied when that room is at least `_exit_longest`) closes the first shape
+  (completes in 0.34 to 0.35 s at 0.45 and 0.48 to 0.50 s at 0.6, 3,982 handed at 30 s) and
+  leaves the second and third as they are, since it trusts a rate the slowdown falsifies and does
+  not touch the retry. **No growth at exit** (no exit batch above the target in force at the stop)
+  closes the first shape and, from a zero target, the second (completes in 1.40 to 1.42 s at 2 and
+  4.41 to 4.43 s at 5), but not from a measured target, where no growth inherits the 1,000 in force
+  at the stop, nor the third; and it slows a healthy exit that starts from a zero target, most for
+  a sink that sends one request a batch (`unmeasured healthy 2000 <t> 100000 0.02`: 4.36 to 5.03 s
+  against about 0.35 s at 30 s, and about 1,300 to 1,600 events handed by the return against
+  3,982 at 2 s). It also keeps the zero target the dead-sink item above would read as the cap, and
+  that item's cap closure is this item's first shape made worse: the first exit batch, never
+  declined, becomes 1,000 events. What this item shows false, for the closing spec to qualify: the
+  ~~`Worker` class docstring's~~ `Worker.__init__` docstring's (corrected by SPEC-105's build) "The
+  exit drain fits the caller's budget" (`worker.py:787`; every line number in this sentence is
+  at `6b9d50f6`, as the item's are), the
+  `_JOIN_MARGIN` docstring (`:82-85`), `_set_target`'s "an emit stays shorter than the time
+  trigger's interval" (`:2879-2881`), `_emit`'s "a retry fits the caller's budget or is not made"
+  (`:3288`), the headline of `NATSSink`'s module docstring, "The exit drain fits the join"
+  (`src/log_foundry/sinks/nats.py:47`), though not the arithmetic under it, which holds because
+  `NATSSink` already bounds a whole call by one `publish_timeout`, the bound this item lacks,
+  invariant 3's *Guarded* clause that the exit drain's retries fit the budget, the pipeline
+  decision *A backlog drains in larger batches, and capacity is not a setting*, whose emit stays
+  inside the interval, and the sink-lifecycle decision on the exit decline, whose trade names only
+  a prediction that runs long. The README and the release notes (`docs/release-notes/v1.3.0.md`,
+  pending as `v1.2.1.md` at the time) are qualified in the same
+  change that files this item. SPEC-105 added a qualification at each of these sites, since
+  none carried one, naming what can still overrun (a sink that slows during the exit, a retry
+  after a call that failed at once, a first exit batch longer than the budget) and pointing
+  here, and narrowed the README's and those notes' caveat to those, dropping "a batch the
+  exit has grown since". **Closed by**, for the first shape, SPEC-105 (landed: the fit bound,
+  marked closed above, except its remainder, and recorded under *Resolved*). The item stays open
+  for the first shape's remainder, the second and third shapes, and a sink slow from its very
+  first exit call, which have no closer yet; for the last three the candidate is a bound on the
+  whole call, a per-call deadline handed to the sink, not a per-request timeout,
+  since each request here is well inside any. ~~SPEC-105's text still names this item by the
+  title SPEC-103's growth branch gave it~~ — SPEC-105 was revised on 2026-11-24 and names this
+  item by this title.
+  → **recorded by SPEC-121** (2026-12-01) in §13, as the entry on the exit drain's prediction from
+  the longest attempt it has seen: nothing a caller does guarantees the close inside the deadline,
+  every event is still counted and announced, and a caller who needs the close inside it gives
+  `shutdown()` room for the sink's slowest attempt. Invariant 3's *Guarded* clause on
+  `tests/test_worker_exit_budget.py` now names that entry; no new exception is owed, since the
+  observable's "plus the sink's one in-flight call" and invariant 5's expired-`shutdown()` exception
+  cover it. The fourth shape, a destination's first good round after instant refusals near the
+  deadline, stays open in §12 beside this item's struck line.
+- ~~**A reinstall's clear can cut the interruption of a close still running from an expired stop**~~
+  (SPEC-098's plan review, Minor 3; invariant 3; reasoned from the code, not measured). SPEC-044
+  FR-003 refused to replace a signal while a close of the sink was in flight, so the close kept the
+  event its stop set. A `configure()` that installs a sink again clears that sink's own event in
+  place whenever no stop is running, and a stop that expired with its close of that sink still
+  running on a closer thread is no longer running, so the clear can unset the event that close is
+  waiting on, and the close then waits out its backoff. **Closed by** a measurement of the shape
+  (an expired `shutdown()` whose close backs off on its signal, then `configure()` of that sink),
+  and, if it reproduces, a clear that skips a sink whose close is in flight
+  (`_CloseRegistry.in_flight`) as the refresh did.
+  → **recorded by SPEC-121** (2026-12-01) in §13, as the entry on a sink a `sink_factory` returns
+  while the library is still closing it, after measuring the item. Python 3.13.1 at `68129652`, 84
+  runs, with the probes `spec-121-item32-*.py` kept outside the repository in the shared
+  side-session notes folder: the route the item names, `configure(sink=S)` while S's close is in
+  flight on a closer thread after an expired `shutdown()`, is refused since SPEC-112 FR-001, as is
+  the same sink behind a caller's wrapper (40 of 40 refused, 20 each); through
+  `configure(sink_factory=f)` with `f` returning S, `reinstall_built_signals` clears S's event, and
+  S's close waited its whole 3.0 s backoff in 23 of 23 runs, at swap budgets of 0.4 s (20) and 5.0 s
+  (3), where the control's close returned at once (21 of 21). The cost is a close that waits out its
+  own bounded backoff; nothing is lost. Invariant 3 records the exception beside the clear it
+  qualifies, and the route that remains is filed under *Open* after this item's struck line.
 - ~~**A child forked while a different parent thread is inside a sink's first setter call can run
   that setter in its fork repair**~~ (SPEC-098's plan review, Minor 4; invariants 3 and 12; reasoned,
   not measured). The seed marks handed only the offers on the forking thread's own record. A sink
@@ -2367,6 +2374,19 @@ an item leaves this list when a spec closes it, not because the arc names it.
   statement order inside the library reaches it. Invariant 3 records the exception: every later
   taker of the owned lock waits for good. Invariant 1 owes none, since a deadlock raises nothing to
   the caller.
+- ~~**A stop on a library thread deferred to a blocked first taker runs with timeout 0, its own
+  timeout discarded**~~ (read from `run_deferred_stops` against FR-002's Deferred clause, not
+  reproduced; invariant 3). A `shutdown()` made on a `log-foundry-` thread defers to the
+  registered taker, the first change running, which need not be the change that thread's work
+  belongs to. FR-002 cuts a deferred stop's timeout at the end of the taker's swap budget, so when
+  that change was blocked until past its budget the stop runs with timeout 0 as it ends: its drain
+  and its closes get no wait, as a `shutdown(timeout=0)`'s would. **Closed by** a deferred stop
+  keeping its own deadline once the taker's budget is spent, still with every close detached so
+  `configure()` keeps its bound, or by a stop deferring only to the change its thread serves.
+  → **recorded by SPEC-121** (2026-12-01) in §13, as the entry on a `shutdown()` made on a library
+  thread during a sink change, with its remedy: call `shutdown()` from the application's own thread.
+  No invariant exception is owed: the stop returns within any bound and does the work a
+  `shutdown(timeout=0)` does.
 - ~~**A child forked while a sink change is in flight sends its spans to the old sink and its orphan
   logs to the new one**~~ (2026-11-14 audit, finding 6; invariants 12 and 6). `_clear_after_fork`
   clears the swap token and re-arms the worker's sink (`_lifecycle.py:1749`, `:1764-1766`), and
@@ -2446,6 +2466,26 @@ an item leaves this list when a spec closes it, not because the arc names it.
   `lost-but-held` as the departure `reply-counted-lost` in `tests/conformance_pins.py`, whose record
   is that decision's quoted answer. No invariant exception is owed: invariant 2 already states that
   a sink's `failed` is an upper bound.
+- ~~**`_CloseRegistry._written` and `_after` hold a sink strongly when its type cannot be weakly
+  referenced**~~ (found by SPEC-101's build; invariant 5; measured at `e9cc6cac`; unfixed under the
+  audit scope freeze). Both of SPEC-101's records keep a sink by `id`, as a `weakref.ref` where the
+  sink's type allows one and as the sink itself where it does not (`_weak_or_strong`): `_written`
+  each sink the library armed, and `_after` each caller's wrapper with its attached members.
+  `_written` prunes only an entry whose weak reference has died, and `_after` only an entry whose
+  holder has died or whose persistent members all have, so a strong entry stays until the process
+  forks and `_clear_after_fork` clears both records, as the ownership record's `_Entry` holds such
+  a sink. A process that keeps configuring fresh written sinks of such a type, a `__slots__` class
+  with no `__weakref__` slot, grows both records without bound, and a displaced caller's wrapper of
+  that type over a live member stays pinned in `_after`. Reproduced with a scratch probe, not
+  committed: 200 rounds of `configure(A)`, a log, `configure(W(A))` with `W` such a wrapper, a log,
+  then `shutdown()`, print `after=200 written=201 A.closes=1`, each round's displaced `W` held
+  strongly by both records. No event is lost and A is closed once; the cost is memory. **Closed
+  by** no spec yet.
+  → **recorded by SPEC-121** (2026-12-01) in §13, as an extension of residual 1 of the entry on the
+  bounded ownership record: `_CloseRegistry._written` and `_after` hold such a sink strongly too,
+  and a displaced caller's wrapper of that type stays pinned in `_after`, with its remedy: give a
+  sink class used with the library a `__weakref__` slot if it declares `__slots__`. No invariant
+  exception is owed: invariant 5 already says such a sink is held for life.
 - ~~**A `KeyboardInterrupt` in `release()`'s preamble leaves a taken entry in flight for good**~~
   (found by SPEC-101's last diff review; invariant 5; measured at `03a6e6b5` and at `8b509f97`,
   identically, so not introduced by SPEC-101; unfixed under the audit scope freeze). A caller that
@@ -2630,6 +2670,23 @@ an item leaves this list when a spec closes it, not because the arc names it.
   keeps `45975518690-1` filed against this lead, as history.
   `test_splitting_the_timing_item_keeps_the_row_open`, which rehearsed this split on a copy of the
   tree, was retired with it.
+- ~~**A sink configured and logged to from an `atexit` handler that runs after the library's
+  exit drain is never closed**~~ (invariant 5: a sink that received an event and has no
+  close; one row of the third diff review's corpus for the 1.3.0 release preparation,
+  2026-11-29, re-run for the preparation on `src/` at `a03c1fa9` and on a `git archive` of
+  `v1.2.0` with the same result; recorded and not fixed). An `atexit` handler registered
+  before the library registers its own runs after it. With such a handler calling
+  `configure(sink=b)` and then logging once, after `configure(a)` and a traced call: `a`
+  receives its three events and is closed once by the exit drain, and `b` then receives one
+  event and is closed zero times. With the handler logging to `a` instead, `a` receives
+  that fourth event after its one close and is not closed again. The README's paragraph
+  under *`configure(...)`* names the first of these as an exception, since no other section
+  described it. **Closed by** a decision on whether anything is owed to a sink written
+  after the library's exit drain, and then the code or that paragraph saying so.
+  → **recorded by SPEC-121** (2026-12-01) in §13, as the entry on a sink configured and written from
+  an `atexit` handler that runs after the library's exit drain, with its remedy: close such a sink
+  yourself, as the README's paragraph already says, which stays by ruling Q15. Invariant 5 records
+  the exception.
 - ~~**A destination that refuses at once during the stop loses the whole exit backlog in
   milliseconds, even when it would be back long before the deadline**~~ (found while measuring the
   item above, 2026-11-17; invariants 2 and 3). The exit drain's waits between rounds are zero for
@@ -6539,7 +6596,13 @@ and a third copy is a fork with no merge.
   1. **A sink that cannot be weakly referenced keeps a strong entry.** The record grows by one
      entry per such sink handed over or captured, as every entry grew before SPEC-081. A
      `weakref.proxy` is one, whether configured or captured, but it pins only the proxy. No
-     shipped sink is one.
+     shipped sink is one. SPEC-101's two records do the same (SPEC-121): `_CloseRegistry._written`
+     keeps each such sink the library armed, and `_after` each such caller's wrapper with its
+     members, strongly until a fork clears them, so a process that keeps configuring fresh written
+     sinks of such a type grows both without bound, and a displaced caller's wrapper of that type
+     over a live member stays pinned in `_after`. No event is lost; the cost is memory. *Remedy:*
+     give a sink class used with the library a `__weakref__` slot if it declares `__slots__`.
+     Measurements: §12 *Resolved*, *`_CloseRegistry._written` and `_after` hold a sink strongly…*.
   2. **What the capture does not reach stays unrecorded once its holder is gone.** A holder the
      application keeps is a seed, so this applies only after the holder is collected: the rest of
      a capture that tripped `_MARKING_CEILING` or raised, which its line names; a sink more than
@@ -7028,6 +7091,50 @@ and a third copy is a fork with no merge.
   own diagnostic. *Remedy:* fork from a parent no other thread of which writes to `sys.stderr`, or
   use the `spawn` start method. Measurements: §12 *Resolved*, *A child forked while another thread
   of the parent is writing to `sys.stderr`…*.
+- **A `flush()` made while its thread holds the event ledger's registration lock waits on a drain that waits on that lock, when the sink logs through the library.** A thread's first credit registers its ledger cell under the registration lock, and
+  the drain thread's first credit comes from inside `sink.emit` when the sink logs through the
+  library. A `flush()` made while the calling thread holds that lock, as a garbage-collector
+  callback or a `__del__` run by the section's own allocations does, waits on the drain to answer
+  its marker while the drain waits on the lock: `flush(2)` returns timed out at its bound, and
+  `flush(None)` never returns, which leaves the drain wedged and every later `shutdown()` expired.
+  *Remedy:* never call `flush()` from `__del__` or a garbage-collector callback; where one must,
+  give it a timeout, so the lock is released when it returns. Measurements: §12 *Resolved*, *A
+  `flush()` made inside the event ledger's registration lock…*.
+- **The exit drain predicts an attempt from the longest it has seen, so a longer one can outrun the `shutdown()` deadline and leave the sink open.** The exit drain sizes each batch from the rate it last measured and starts a retry, or
+  a later exit batch, only when the longest attempt it has seen, plus `_JOIN_MARGIN`, ends inside
+  the deadline. SPEC-105 holds a later exit batch to what that rate fits in the time left, so a
+  batch the exit has grown no longer outruns it, but an attempt the prediction never saw still
+  can: a sink that slows during the exit, a retry after a call that failed at once, a first exit
+  batch longer than the budget, and a sink slow from its very first exit call. The join then
+  expires, `shutdown()` returns at its timeout with `stopped_reason` `"ShutdownTimeout"`, and the
+  sink is left open, as invariant 5's expired-`shutdown()` exception says; every event is still
+  counted and announced. *Remedy:* nothing a caller does guarantees the close inside the deadline;
+  a caller who needs it there gives `shutdown()` room for the sink's slowest attempt. A further
+  shape, a destination's first good round after instant refusals near the deadline, is still open
+  in §12. Measurements: §12 *Resolved*, *The exit drain sizes a batch…*.
+- **A sink a `sink_factory` returns while the library is still closing it has that close's stop signal cleared, so the close waits out its backoff.** Since SPEC-112 `configure(sink=…)` refuses a sink whose close is finished or under
+  way, directly or beneath a caller's wrapper, so the route that once cleared a closing sink's
+  signal is closed. A `sink_factory` that returns such a sink is accepted, and
+  `reinstall_built_signals` clears that sink's event at the build, so the close still running on
+  a closer thread after an expired `shutdown()` waits out its whole backoff (3.0 s, measured).
+  Nothing is lost. *Remedy:* have a `sink_factory` build a new sink rather than return one the
+  library is closing. Its one remaining route is the §12 item on a `sink_factory` that returns a
+  sink the library is closing; if that item's closer refuses such a hand-back, this entry is struck
+  as unreachable. Measurements: §12 *Resolved*, *A reinstall's clear can cut the interruption…*.
+- **A `shutdown()` made on a library thread during a sink change can run with no time to drain or close.** A `shutdown()` made on a `log-foundry-` thread during a `configure()`, from a sink's
+  or a factory's code, defers to the change running first, which need not be the change that
+  thread's work belongs to, and its timeout is cut at the end of that change's swap budget. When
+  that change was blocked until past its budget, the stop runs with timeout 0: it returns at once
+  and does what a `shutdown(timeout=0)` does, its drain and closes given no wait. *Remedy:* call
+  `shutdown()` from the application's own thread, not from a sink's or a factory's code during a
+  `configure()`. Measurements: §12 *Resolved*, *A stop on a library thread deferred to a blocked
+  first taker…*.
+- **A sink configured and written from an `atexit` handler that runs after the library's exit drain is never closed.** An `atexit` handler registered before the library's own runs after it, so a sink it
+  configures and logs to after the library's exit drain receives its events and is closed by
+  nothing: the drain that closes sinks has already run. *Remedy:* close a sink you configure in
+  such a handler yourself, as the README's paragraph under *`configure(...)`* says (Andrew's
+  ruling Q15 of 2026-11-30 keeps it). Measurements: §12 *Resolved*, *A sink configured and logged
+  to from an `atexit` handler…*.
 
 ---
 
