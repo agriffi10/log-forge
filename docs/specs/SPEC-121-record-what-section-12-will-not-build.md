@@ -157,15 +157,16 @@ history of the rule and stay.
 moved row, its full lead and the fragments *Appendix A* pins, matched case-insensitively over each
 file's text with whitespace collapsed and backticks and asterisks removed, so a phrase split across
 a 100-character wrap is still found (a line-based `grep` cannot see one). The script is committed
-whole as an appendix of the delivery doc, so two builders sweep the same set. A hit outside the
-row's own struck line, its *Resolved* entry and its destination is a site to re-point, or a keep
-the delivery doc lists with its verdict. Expected keeps, each a name or a history rather than a
-claim that the item is open: `tests/soak_known.py`'s `FILED_NIGHTS` value for `45975518690-1`
-(#66's old lead), `docs/process/completion-ritual.md` near line 152 and `scripts/docs-lint.sh`
-near lines 1127 to 1145 (the `dcb07c3` entry as history of the dated-measurement rule),
-`README.md` near line 1268 (#5's behaviour described, with no §12 pointer) and
-`tests/test_sanitize.py` near line 743 (#79's test, by its name). A second pass,
-`git grep -n -E '§ ?12'` over the live tier, is read by hand for any pointer the fragments miss.
+beside the delivery doc as `docs/spec-delivery/SPEC-121-sweep.py`, ruff-clean, so two builders
+sweep the same set; `scripts/docs-lint.sh` caps a delivery doc at 270 lines, and that cap is not
+raised. A hit outside the row's own struck line, its *Resolved* entry and its destination is a site
+to re-point, or a keep: each keep is an entry of the script's own `KEEPS` data with a reason string,
+or a row of a compact table in the delivery doc, whichever fits the cap. Expected keeps, each a
+name or a history rather than a claim that the item is open, and each a real fragment or lead hit
+at `68129652`: `tests/soak_known.py`'s `FILED_NIGHTS` value for `45975518690-1` (#66's old lead)
+and `tests/test_sanitize.py` near line 743 (#79's test, by its name). A second pass,
+`git grep -n -E '§ ?12'` over the live tier, is read by hand for any pointer the fragments miss,
+and its verdicts are kept the same way.
 
 **No behaviour changes**, proved two ways: every changed module under `src/` parses to the same
 AST as at `origin/main` once every expression statement whose value is a string constant is
@@ -176,7 +177,7 @@ collected by the runner differ only where FR-008 says.
 **The arc closes.** `docs/specs/ARCS.md`'s *The 2026-11-30 section 12 triage* section gains a
 sentence that the arc closed at its ten specs, SPEC-112 to SPEC-121, with no per-spec row. The
 triage page's §3 row R is marked landed as SPEC-120 marked row E: "Landed as SPEC-121", that every
-RECORD and FOLD row is under §12 *Resolved*, and what stays open: #76, the soak half of the timing
+RECORD and FOLD row but #76 is under §12 *Resolved*, and what stays open: #76, the soak half of the timing
 item (FR-008) and the item on a `sink_factory` that returns a sink the library is closing (FR-004).
 The page's §1 table is left as it stands.
 
@@ -191,10 +192,11 @@ The page's §1 table is left as it stands.
       its *Resolved* entry.
 - [ ] No §13 lead this spec adds occurs, whitespace collapsed, anywhere between `## 12.` and
       `## 13.` of `docs/architecture.md`.
-- [ ] The sweep, re-run at the build head with *Appendix A*'s fragments, leaves no hit that is not
-      in a history tier, in the row's own struck line, *Resolved* entry or destination, or listed
-      in the delivery doc with a verdict for why it stays; the delivery doc carries the script, its
-      output and each `§12` pointer read by hand with its verdict.
+- [ ] `docs/spec-delivery/SPEC-121-sweep.py` exists and `poetry run ruff check` passes on it; run at
+      the build head with *Appendix A*'s fragments, it leaves no hit that is not in a history tier,
+      in the row's own struck line, *Resolved* entry or destination, or a keep carrying its reason
+      in the script's `KEEPS` or in the delivery doc's compact table; each `§12` pointer read by
+      hand is kept the same way; and the delivery doc stays within docs-lint's 270-line cap.
 - [ ] For every file under `src/` the diff changes, a script removing every string-constant
       expression statement from both `origin/main`'s and the head's source reports equal
       `ast.dump` output; and `poetry run python scripts/docstring-lint.py` passes.
@@ -206,8 +208,8 @@ The page's §1 table is left as it stands.
       listed in the delivery doc.
 - [ ] `docs/specs/ARCS.md`'s triage section says the arc closed at SPEC-112 to SPEC-121 and adds no
       per-spec row.
-- [ ] The triage page's §3 row R reads "Landed as SPEC-121", in row E's style, and names what stays
-      open: #76, the soak half of the timing item, and the item on a `sink_factory` that returns a
+- [ ] The triage page's §3 row R reads "Landed as SPEC-121", in row E's style, says every RECORD
+      and FOLD row but #76 is under §12 *Resolved*, and names what stays open: #76, the soak half of the timing item, and the item on a `sink_factory` that returns a
       sink the library is closing; its §1 table and every other line of the page are unchanged.
 - [ ] Serves no invariant: it is register, prose and hygiene, judged by the completion ritual's
       rules; the records it governs are FR-002 to FR-008's.
@@ -229,7 +231,7 @@ order offers"), and the ruling is to record them.
 | #42 | the same entry, case 4 | invariant 3 |
 | #43 | the same entry, case 5 | invariant 5 (a displaced sink given events is never closed) |
 | #63 | the same entry, case 6 | invariant 5 (a member neither owed nor closed; a later exit waits out its grace) |
-| #24 | §13 *A `BaseException` raised while a span closes leaves that span current in the caller's context* | invariant 9: a *Recorded exceptions* line, the first it has (its observable's "starts a fresh trace with the prior baggage" is false in that context) |
+| #24 | §13 *A span whose close is interrupted by a `BaseException` stays current in the caller's context* | invariant 9: a *Recorded exceptions* line, the first it has (its observable's "starts a fresh trace with the prior baggage" is false in that context) |
 
 The entry's one remedy: where the exception ends the process, as an unhandled Ctrl-C does, nothing
 is lost that the exit would not lose; a program that catches it and carries on installs a handler
@@ -715,6 +717,7 @@ docs/
 ├── invariants.md                    # exceptions and carve-outs (FR-002 to FR-005, FR-008)
 ├── process/operational-traps.md     # RabbitMQ (FR-005)
 ├── specs/ARCS.md                    # the arc's close (FR-001)
+├── spec-delivery/SPEC-121-sweep.py  # the sweep, with its KEEPS (FR-001)
 └── decisions/
     ├── pipeline/worker-py-and-lifecycle-py-stay-unsplit-until-a-spec-needs-the-split.md
     ├── sink-delivery/a-failing-rotation-is-retried-once-per-event-trading-io-for-the-rotation-the-caller-asked-for.md
@@ -757,7 +760,9 @@ CI before the merge.
 ## Appendix A: the sweep's fragments
 
 FR-001's sweep matches each moved row's full lead at the build's base and these fragments, every
-one lowercased, backticks and asterisks removed, whitespace collapsed. A fragment that turns out to
+one lowercased, backticks and asterisks removed, whitespace collapsed. Before collapsing, it strips
+each line's leading `>` and `#` markers, so a phrase wrapped across a quoted or commented line (a
+blockquote in a doc, a comment in a script) is still seen. A fragment that turns out to
 match nothing at the base is reported, not dropped; one added during the build is added here.
 
 | Row | Fragments |
@@ -824,3 +829,9 @@ match nothing at the base is reported, not dropped; one added during the build i
   that read `PINS` has a stated fate (S4); #33 and #50 also amend invariant 3, and #49 invariant 12
   (S5); `_close_owed`'s and `_PROBES`' false docstrings are corrected (S6); and the minor findings
   M1 to M7.
+- 2026-12-01, after the plan review (In Progress, a revision): #24's §13 lead is reworded so it no
+  longer equals its §12 lead (D1); the sweep script is committed as
+  `docs/spec-delivery/SPEC-121-sweep.py`, its keeps carried in its `KEEPS` data or a compact table,
+  since the delivery doc's 270-line cap stands (D2); the sweep strips `>` and `#` line markers
+  before collapsing (D3); row R excepts #76, itself a RECORD row (D5); and the expected keeps are
+  only those that are real fragment or lead hits (D7).
