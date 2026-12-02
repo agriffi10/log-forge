@@ -427,17 +427,14 @@ one of them where the library cannot see. If you close one of the
 library's sinks yourself and never log to it, the exit skips it where the sink can show it is
 closed (`FileSink`, `SQLiteSink` and the other sinks that release a transport), and otherwise
 closes it again (a `MemorySink`, `StdoutSink`, `NATSSink`, the HTTP and cloud sinks, a wrapper),
-which for a `StdoutSink` over a stream you closed writes one absorbed-failure line. There are three further exceptions, described
+which for a `StdoutSink` over a stream you closed writes one absorbed-failure line. There are two further exceptions, described
 elsewhere: a `shutdown()` or exit drain that runs out of time while the drain thread is still inside
 the sink leaves it open (*When the worker flushes*), and it is closed only if a later `shutdown()`,
-sink change or the exit finds that thread ended; a forked child does not close a sink it inherited
-(*Forking*, under *Sinks*); and a sink held by a wrapper of your own whose `close()` leaves it alone
-is left unclosed where the library first delivers to it after a `configure()` installing that
-wrapper has read what it holds (*Leave the member's close out of your wrapper's `close()`*, under
-*Sinks*). A fourth is described nowhere else: an `atexit` handler of yours that runs after the
+sink change or the exit finds that thread ended; and a forked child does not close a sink it
+inherited (*Forking*, under *Sinks*). A third is described nowhere else: an `atexit` handler of yours that runs after the
 library's own exit handler finds every sink the library closed at exit already closed — one that
 took events, and one you passed here and never logged to — so what it logs there may be refused,
-counted and announced, and the sink is not closed again. And since 1.3.2 a sink a log outside a span
+counted and announced, and the sink is not closed again. And since 1.4.0 a sink a log outside a span
 is inside is not closed under it (a log that reaches the sink just after a `shutdown()` took it
 can still overlap that close, and the sink is closed again after its write), which leaves five
 shapes: a `shutdown()` or `configure(sink=…)`
@@ -1497,9 +1494,9 @@ both delivery paths:
   forwards the member's close where the library cannot tell it is part of a sink change, so it
   cannot spare a member the new sink still holds.
 - **Leave the member's close out of your wrapper's `close()`.** The library closes a member it has
-  delivered to directly after each close of your wrapper that the library makes, except a member
-  it first delivers to directly after a `configure()` installing your wrapper has read what it
-  holds, which is left unclosed (a known gap in 1.3.1's release notes). A member it never delivered to directly is yours to close.
+  delivered to directly after each close of your wrapper that the library makes, including a
+  member it first delivers to directly after a `configure()` installing your wrapper has read what
+  it holds, which 1.3.1 left unclosed. A member it never delivered to directly is yours to close.
 
 When the library closes a wrapper that closes its member itself, the member gets a second
 `close()` from the library, after the wrapper's own, wherever the library has delivered to that

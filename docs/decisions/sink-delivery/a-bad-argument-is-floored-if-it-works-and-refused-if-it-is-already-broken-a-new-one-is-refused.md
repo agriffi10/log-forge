@@ -57,7 +57,7 @@ raised pymongo's own `ValueError` at construction; and `RabbitMQSink`'s
 `blocked_connection_timeout`, `socket_timeout` and `stack_timeout` and the UDP `SocketTransport`
 delivered. **Andrew's ruling, 2026-12-01: the bound is refused on every caller, with no
 exemption.** So those four arguments, which delivered, are refused now: a call 1.x accepted, an
-approved exception to invariant 10 of that date, which the pending release notes name. It is this
+approved exception to invariant 10 of that date, which `docs/release-notes/v1.4.0.md` names. It is this
 rule's own reading, since `require_timeout`'s callers already refuse `inf` whatever the backend does
 with it. **Rejected:** exempting the four, which would have kept two rules for one kind of value and
 left `10**400` raising pika's unnamed `OverflowError` at construction for `socket_timeout` and
@@ -108,6 +108,12 @@ declared kind, and no rule here judges how short is too short. Only `_judge_drai
 `tests/test_declared_exceptions.py`'s row 1 keep their populations.
 
 ## History
+
+### 2026-12-02
+
+- **Pointer only**, by the 1.4.0 release preparation: the pending release notes this entry
+  named are `docs/release-notes/v1.4.0.md`, renamed from `v1.3.2.md` once the release was
+  numbered. The decision is unchanged.
 
 ### 2026-12-01
 

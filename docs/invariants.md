@@ -1162,8 +1162,8 @@ compatibility list of `docs/release-notes/v1.3.0.md` names them. SPEC-112's refu
 the library reads it beneath a sink, reaches one through any object, refuses a call 1.x accepted
 (Andrew's ruling Q1 of 2026-11-30, and his ruling the same day that a sink which keeps accepting
 after `close()` is refused too). It is invariant 13's refusal, the typed consumer makes no such
-call, and the *Changed* section of the pending release notes names it. Two more under SPEC-118,
-each named in the *Changed* section of the pending release notes: under Andrew's ruling Q10 of
+call, and the *Changed* section of `docs/release-notes/v1.4.0.md` names it. Two more under
+SPEC-118, each named in the *Changed* section of `docs/release-notes/v1.4.0.md`: under Andrew's ruling Q10 of
 2026-11-30, `AzureEventHubsSink` and `NATSSink` leave a `producer=` or `client=` the caller passed in
 open at `close()`, where 1.x closed it, so a caller who relied on that close now closes the client
 itself; and under Andrew's ruling of 2026-12-01, a value above `threading.TIMEOUT_MAX` is refused
