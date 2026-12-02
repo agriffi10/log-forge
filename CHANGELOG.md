@@ -19,6 +19,23 @@ required whenever that version's notes link this file at `blob/<tag>/…`, since
 against the tagged tree. Nothing gates this file against the tags, so it goes stale by being
 forgotten rather than by failing.
 
+## 1.4.0 — 2026-12-02
+
+**Sinks lose, duplicate and miscount fewer events, a sink is closed once and only when it should
+be, and `KinesisSink` takes `max_record_bytes`; nothing removed or renamed.** A minor release under
+the `1.x` freeze, numbered 1.4.0 because `max_record_bytes` adds to the public API. Three changes
+are approved `1.x` exceptions: `configure(sink=…)` refuses a sink the library has already closed,
+`AzureEventHubsSink` and `NATSSink` leave a client you passed them open when they close, and a
+timeout above `threading.TIMEOUT_MAX` is refused when a sink is built, on four arguments that
+accepted one before. At exit a built-in sink configured bare now retries a refusing destination
+until the `shutdown()` deadline, so a dead one holds `shutdown()` and the interpreter's exit for
+the whole timeout, 30 s by default. A JetStream `NATSSink` batch whose only publish never returned
+now fails, an injected NATS client must accept `headers=`, and a `KafkaSink` message resent after a
+full queue lands after later messages of its key. It closes all four of 1.3.1's known gaps; the
+notes' opening lists every change a caller will notice and which callers change code, and their
+*Known gaps* what is still open around this release's changes.
+[**Full release notes**](https://github.com/agriffi10/log-forge/blob/v1.4.0/docs/release-notes/v1.4.0.md).
+
 ## 1.3.1 — 2026-11-30
 
 **A sink `configure()` installs during a `shutdown()` is closed once; nothing added, removed or

@@ -3869,7 +3869,7 @@ an item leaves this list when a spec closes it, not because the arc names it.
   over, so a put-back sink is still owed. The narrower orders in which either line can still
   overstate are the open item *`shutdown()`'s two not-decided lines can each still overstate*. The
   pipeline decision states both lines, and
-  `docs/release-notes/v1.3.2.md` records the change.
+  `docs/release-notes/v1.4.0.md` records the change.
 
 - ~~**Four delivery docs still carry an "Owed until the PR's CI is green" line that nobody struck**~~
   (2026-11-14 audit, raised by the history frame and unverified; no invariant).
