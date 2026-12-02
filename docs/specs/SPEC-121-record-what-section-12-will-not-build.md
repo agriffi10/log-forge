@@ -67,10 +67,19 @@ one sweep in FR-001 can only prove its claim once every move has been made.
   signature, default, diagnostic text or result changes; nothing a caller sees changes, so there
   are no release notes. The cheap fix #32's measurement suggests (a build-time clear that skips a
   sink whose close is in flight) is not built.
-- **No test of library behaviour changes.** Tests change only in the registers and gates FR-008
-  names, in `tests/test_soak_future_edits.py`, and in docstrings that point at a moved item.
+- **No test of library behaviour changes.** Tests change only in the registers, gates and mark
+  builders FR-008 names (`tests/model_pins.py`, `tests/test_model_oracles.py`,
+  `tests/test_model_cells.py`, whose `xfail` reason reads `pin.item`, `tests/conformance_pins.py`,
+  `tests/test_conformance.py` and `tests/test_conformance_gate.py`, `tests/soak_known.py` and
+  `tests/test_soak_future_edits.py`), and in docstrings, comments and reason strings that point at
+  a moved item or that a row shows false: `tests/test_lock_oracle.py`'s `EVENT_REASON` and its
+  `_build_lock` row (reasons the gate prints, data rather than checks),
+  `tests/integration/conftest.py`'s `_PROBES` docstring, `tests/test_change_interrupts.py`,
+  `tests/test_sinks_rabbitmq.py` and `tests/test_worker.py`.
 - **The §12 items filed after the triage**, which Andrew has not ruled on, stay open and their text
-  is not edited. Several overlap a moving row; none is a duplicate of one, by reading each against
+  is not edited, with one exception: a pointer inside one that names a moving row by position
+  ("the item above") is re-pointed at that row's destination, and nothing else in that item
+  changes (FR-004). Several overlap a moving row; none is a duplicate of one, by reading each against
   the row it resembles, so none moves with it:
   - *An exit run past its retry budget can outrun the deadline by one round when the destination
     comes back near it* is a fourth shape of #26 by its own text, a round predicted from a refused
@@ -118,13 +127,16 @@ No spec has yet moved an item to §13; closures have a settled shape (census §0
 copies it so that every gate that reads §12 already understands the result:
 
 - **Under `### Open`** the bullet becomes one struck line:
-  `- ~~**<lead>**~~ → **recorded by SPEC-121** in §13, *<§13 lead>*; struck and moved under *Resolved*.`
+  `- ~~**<lead>**~~ → **recorded by SPEC-121** in §13 (<a short paraphrase>); struck and moved under *Resolved*.`
   For a decision file, "in `docs/decisions/<area>/<file>`"; for #74, "in
   `docs/process/operational-traps.md`"; for #51, `→ **closed by SPEC-121** as already ruled, in
   `docs/decisions/sink-delivery/a-resend-after-a-send-that-may-have-landed-is-counted-and-its-key-is-the-events-log-id.md``.
 - **Under `### Resolved`** the item's full text is kept, its lead struck, followed by a paragraph
   `→ **recorded by SPEC-121** (<build date>) …` naming its destination and, for a §13 record, the
   invariant exception FR-002 to FR-005 added.
+- **Neither the struck line nor the *Resolved* paragraph quotes a §13 lead verbatim**; each names
+  its §13 entry by a short paraphrase. A record phrase FR-008 holds to §13 can then be met only
+  from §13, never from a pointer in §12.
 - **In §13** the entry states the limit, its consequence and what a caller does, and points at the
   *Resolved* entry for the measurements rather than repeating them, so §13's own rule ("its
   reasoning is *not* repeated here") and the working-rules decision *An open item is closed by being
@@ -135,23 +147,31 @@ its destination named in the struck line.
 
 **Re-pointing.** Every live-tier site that names a moved item as open or as a §12 item is re-pointed
 at its destination. The live tier is every tracked file except `docs/spec-delivery/`, `docs/specs/`
-(this spec excepted), `docs/audits/`, `docs/release-notes/` and §12's *Resolved* text other than the
+(this spec too, which names every row by design, and `docs/specs/ARCS.md` apart), `docs/audits/`, `docs/release-notes/` and §12's *Resolved* text other than the
 moved items' own. The sites known at `68129652` are listed in each FR; the sweep below finds the
 rest. Two citations of the dated-measurement rule (`docs/process/completion-ritual.md` and
 `scripts/docs-lint.sh`, "the `architecture.md` §12 entry added by `dcb07c3`") cite a past entry as
 history of the rule and stay.
 
-**The sweep** is the census §7 script B, re-run at the build head: for each moved row, its full lead
-and one to three fragments of it, matched case-insensitively over each file's text with whitespace
-collapsed and backticks and asterisks removed, so a phrase split across a 100-character wrap is
-still found (a line-based `grep` cannot see one). A hit outside the row's own struck line, its
-*Resolved* entry and its destination is a site to re-point. A second pass, `git grep -n -E '§ ?12'`
-over the live tier, is read by hand for any pointer the fragments miss. The script and its output
-go in the delivery doc.
+**The sweep** is the census §7 script B, re-run at the build head over `git ls-files`: for each
+moved row, its full lead and the fragments *Appendix A* pins, matched case-insensitively over each
+file's text with whitespace collapsed and backticks and asterisks removed, so a phrase split across
+a 100-character wrap is still found (a line-based `grep` cannot see one). The script is committed
+whole as an appendix of the delivery doc, so two builders sweep the same set. A hit outside the
+row's own struck line, its *Resolved* entry and its destination is a site to re-point, or a keep
+the delivery doc lists with its verdict. Expected keeps, each a name or a history rather than a
+claim that the item is open: `tests/soak_known.py`'s `FILED_NIGHTS` value for `45975518690-1`
+(#66's old lead), `docs/process/completion-ritual.md` near line 152 and `scripts/docs-lint.sh`
+near lines 1127 to 1145 (the `dcb07c3` entry as history of the dated-measurement rule),
+`README.md` near line 1268 (#5's behaviour described, with no §12 pointer) and
+`tests/test_sanitize.py` near line 743 (#79's test, by its name). A second pass,
+`git grep -n -E '§ ?12'` over the live tier, is read by hand for any pointer the fragments miss.
 
 **No behaviour changes**, proved two ways: every changed module under `src/` parses to the same
-AST as at `origin/main` once docstrings are removed, and the test names collected by the runner
-differ only where FR-008 says.
+AST as at `origin/main` once every expression statement whose value is a string constant is
+removed (module, class and function docstrings, and the attribute docstrings that carry pointers,
+such as `worker.py`'s near line 89 and `nats.py`'s `DEFAULT_PUBLISH_TIMEOUT`), and the test names
+collected by the runner differ only where FR-008 says.
 
 **The arc closes.** `docs/specs/ARCS.md`'s *The 2026-11-30 section 12 triage* section gains a
 sentence that the arc closed at its ten specs, SPEC-112 to SPEC-121, with no per-spec row. The
@@ -169,17 +189,21 @@ The page's §1 table is left as it stands.
       is closed by being fixed, settled, or recorded as a constraint — never deleted* is unchanged.
 - [ ] No §13 entry this spec adds carries a "Closed by" line or a measurement table; each points at
       its *Resolved* entry.
-- [ ] The sweep, re-run at the build head, reports no live-tier hit for any moved row outside its
-      struck line, its *Resolved* entry and its destination; the delivery doc carries the script,
-      its output and each `§12` pointer read by hand with its verdict.
-- [ ] For every file under `src/` the diff changes, a script stripping docstrings from both
-      `origin/main`'s and the head's source reports equal `ast.dump` output; and
-      `poetry run python scripts/docstring-lint.py` passes.
-- [ ] `poetry run pytest --collect-only -q` on `origin/main` and on the head differ only by the
-      removal of `tests/test_soak_future_edits.py::test_splitting_the_timing_item_keeps_the_row_open`
-      and by additions in `tests/test_model_oracles.py`, `tests/test_conformance_gate.py`,
-      `tests/test_soak_future_edits.py` and `tests/test_soak_known.py`, each listed in the delivery
-      doc.
+- [ ] No §13 lead this spec adds occurs, whitespace collapsed, anywhere between `## 12.` and
+      `## 13.` of `docs/architecture.md`.
+- [ ] The sweep, re-run at the build head with *Appendix A*'s fragments, leaves no hit that is not
+      in a history tier, in the row's own struck line, *Resolved* entry or destination, or listed
+      in the delivery doc with a verdict for why it stays; the delivery doc carries the script, its
+      output and each `§12` pointer read by hand with its verdict.
+- [ ] For every file under `src/` the diff changes, a script removing every string-constant
+      expression statement from both `origin/main`'s and the head's source reports equal
+      `ast.dump` output; and `poetry run python scripts/docstring-lint.py` passes.
+- [ ] `poetry run pytest --collect-only -q` on `origin/main` and on the head differ by exactly these
+      removals: `tests/test_soak_future_edits.py::test_splitting_the_timing_item_keeps_the_row_open`,
+      and `tests/test_model_oracles.py`'s `test_every_pinned_cell_is_in_the_table_and_under_one_pin`,
+      `test_every_pin_names_an_open_item` and `test_no_pin_expects_a_crash` (FR-008); and by
+      additions only in `tests/test_model_oracles.py` and `tests/test_conformance_gate.py`, each
+      listed in the delivery doc.
 - [ ] `docs/specs/ARCS.md`'s triage section says the arc closed at SPEC-112 to SPEC-121 and adds no
       per-spec row.
 - [ ] The triage page's §3 row R reads "Landed as SPEC-121", in row E's style, and names what stays
@@ -218,11 +242,12 @@ invariant 3 (the census corrects the triage), and both are recorded.
 
 Sites to re-point: §13 *The open-span sweep accepts three residuals* is the interrupt family's
 neighbour and is not edited; `tests/test_change_interrupts.py` (*The excused rows*: #43, #44, #45)
-and `tests/test_lock_oracle.py` (`EVENT_REASON` and the `ConsoleWriter` and `_build_lock` rows,
-which say "SPEC-097's report") name no §12 item and gain the §13 entry beside their reason;
+and `tests/test_lock_oracle.py`'s `EVENT_REASON` and `_build_lock` row (near lines 48 to 54 and 92
+to 96, which say "SPEC-097's report") name no §12 item and gain the §13 entry beside their reason;
 `src/log_foundry/decorator.py:1297-1298` ("out of scope (`architecture.md` §12)") points at #24's
-§13 entry; `src/log_foundry/_lifecycle.py`'s `_close_owed` docstring keeps its text, which #63 says
-is wrong ("contains no call"), and gains the §13 entry's case 6 beside it.
+§13 entry. **`_close_owed`'s docstring is corrected, not left**: its residual window "contains no
+call" (`src/log_foundry/_lifecycle.py` near line 6781), which #63's measurement shows false, since
+`release()`'s preamble runs calls and a contended lock; it says so and names the entry's case 6.
 
 #### Acceptance Criteria:
 
@@ -232,8 +257,10 @@ is wrong ("contains no call"), and gains the §13 entry's case 6 beside it.
       names #43, #44's holder and #63; invariant 9 gains *Recorded exceptions* naming #24; each
       points at its §13 entry by lead.
 - [ ] Invariant 1's text is unchanged, and the delivery doc states why.
-- [ ] The decorator and `_close_owed` docstrings and the two test files' reasons name their §13
-      entry, and no site names one of these rows as a §12 item.
+- [ ] The decorator docstring and the two test files' reasons name their §13 entry, and no site
+      names one of these rows as a §12 item.
+- [ ] `_close_owed`'s docstring no longer says its residual window contains no call, and names the
+      interrupt entry's case 6.
 - [ ] Serves invariants 3, 5 and 9: each records where its observable does not hold.
 
 ### FR-003: Forks the design does not repair are recorded
@@ -244,10 +271,10 @@ is wrong ("contains no call"), and gains the §13 entry's case 6 beside it.
 |---|---|---|
 | #5 | §13 *A forked child's `NATSSink` refuses every call; a child that needs NATS builds its own sink with `sink_factory=`* | invariant 12's existing exception (`architecture.md` §12 names what would close it) re-pointed at the §13 entry |
 | #6 | §13 *On macOS a forked child dies of `SIGSEGV`…*, gaining a paragraph: a child's `SQLiteSink` refuses; on Linux a child builds its own with `sink_factory=`; on macOS a child uses no SQLite | invariant 12's existing exception re-pointed; the "(§12)" pointers inside §13's *A forked child releases only a transport it acquired…*, *A sink shared across a fork is shared…* and the macOS entry re-pointed |
-| #33 | §13 *A child forked while another parent thread is inside a sink's first stop-signal setter can run that setter in its fork repair*, both windows the item names | invariant 12 (never hangs on a parent's lock) |
+| #33 | §13 *A child forked while another parent thread is inside a sink's first stop-signal setter can run that setter in its fork repair*, both windows the item names | invariant 12 (never hangs on a parent's lock) and invariant 3 (a hang has no bound), beside invariant 3's existing grandchild sentence |
 | #48 | §13 *A child forked during a sink change can send its spans and its orphan logs to different sinks* | invariant 12 (a child's two events land in one sink) and invariant 6 (a recorded difference: in such a child the worker path reaches the old sink and the orphan path the new) |
-| #49 | §13 *A fork from inside a sink's `close()` during a `shutdown()` that found no worker leaves the child unable to stop* | invariant 5 (the child's later `shutdown()` returns `RUNNING`, its span undelivered and nothing closed) |
-| #50 | §13 *A child forked while another parent thread is writing to `sys.stderr` hangs on its first diagnostic* | invariant 12 (never hangs on a parent's lock: the stream's) |
+| #49 | §13 *A fork from inside a sink's `close()` during a `shutdown()` that found no worker leaves the child unable to stop* | invariant 5 (the child's later `shutdown()` returns `RUNNING` and nothing is closed) and invariant 12 (a child delivers its own events: the probe's span was undelivered when that `shutdown()` returned, one event at the sink against the control's three, so it owes an exception, though the drain thread was still alive) |
+| #50 | §13 *A child forked while another parent thread is writing to `sys.stderr` hangs on its first diagnostic* | invariant 12 (never hangs on a parent's lock: the stream's) and invariant 3 (a hang has no bound), beside invariant 3's existing grandchild sentence |
 
 Remedies: #5 and #6 as in their leads. #33: do not fork while another thread may be making a newly
 installed sink's first delivery. #48: do not fork while another thread's `configure()` is changing
@@ -271,13 +298,14 @@ Sites to re-point: `docs/invariants.md` invariant 12's two "§12 names what woul
 
 - [ ] §13 carries the five new entries above and the macOS entry's new paragraph, each stating its
       remedy; #48's §13 lead appears nowhere in §12.
-- [ ] Invariant 12's *Recorded exceptions* points #5 and #6 at §13 and gains #33, #48 and #50;
+- [ ] Invariant 12's *Recorded exceptions* points #5 and #6 at §13 and gains #33, #48, #49 and
+      #50; invariant 3's *Recorded exceptions* gains #33 and #50 beside its grandchild sentence;
       invariant 6 records #48's difference; invariant 5's *Recorded exceptions* gains #49; each
       names its §13 entry by lead.
 - [ ] The §13 setter entry and the two decision files name #33's (and #32's) §13 entries, not §12,
       and each decision carries a History entry dated the build day naming SPEC-121.
 - [ ] No §13 entry this FR adds names `sink_factory=` as a remedy for #33 or #48.
-- [ ] Serves invariants 5, 6 and 12: each records where its observable does not hold.
+- [ ] Serves invariants 3, 5, 6 and 12: each records where its observable does not hold.
 
 ### FR-004: Closes and waits the design accepts are recorded
 
@@ -309,21 +337,37 @@ through `configure(sink_factory=f)` with `f` returning S, `reinstall_built_signa
 (`src/log_foundry/_lifecycle.py`) clears S's event, and S's close waits its whole 3.0 s backoff
 (23 of 23 runs, at swap budgets of 0.4 s and 5.0 s), where the control's close returned at once.
 The cost is a close that waits out its own bounded backoff; nothing is lost. The *Resolved* entry
-carries this measurement.
+carries this measurement. **#32 is recorded in §13, as Andrew ruled and heard**, and its §13 entry
+says that its one remaining route is a `sink_factory` returning a sink the library is closing,
+which the new §12 item below covers, and that if that item's closer refuses such a hand-back the
+entry is struck as unreachable.
 
 **The new open item** the measurement found, filed under `### Open` with that evidence: *A
 `sink_factory` that returns a sink the library is closing has it accepted as the live sink*
-(SPEC-121's measurement; invariant 5). SPEC-112's refusal of a released sink covers `sink=` and a
-sink beneath a wrapper, not the factory's build. Its closer: the factory's build refusing such a
-sink as `configure(sink=…)` does, with what the build then does decided by the spec that takes it.
+(SPEC-121's measurement; invariants 3 and 5). SPEC-112's refusal of a released sink covers `sink=`
+and a sink beneath a wrapper, not the factory's build. Its closer: the factory's build refusing such
+a sink as `configure(sink=…)` does, with what the build then does decided by the spec that takes
+it. Its text names #32's §13 entry and invariant 3's exception for it, so the spec that closes it
+knows it also strikes that entry and that exception as unreachable.
 
 Sites to re-point for #26: `src/log_foundry/worker.py` (five docstrings, each naming "The exit drain
-sizes a batch from a rate it measured earlier…" as `architecture.md` §12), `src/log_foundry/sinks/nats.py`'s
-module docstring, `docs/invariants.md` invariant 3's *Guarded* clause,
+sizes a batch from a rate it measured earlier…" as `architecture.md` §12, one of them an attribute
+docstring near line 89), `src/log_foundry/sinks/nats.py`'s `DEFAULT_PUBLISH_TIMEOUT` attribute
+docstring (near line 61), `docs/invariants.md` invariant 3's *Guarded* clause,
 `docs/decisions/pipeline/a-backlog-drains-in-larger-batches-and-capacity-is-not-a-setting.md` and
 `docs/decisions/sink-lifecycle/the-exit-drain-declines-only-a-retry-predicted-to-end-past-the-shutdown-deadline.md`
-(its "(`docs/architecture.md` §12, …)" and "§12, beside *The exit drain sizes…*"; a citation of a
-measurement now under *Resolved* says so). For #32 and #33, the stop-signal decision FR-003 names.
+(its "(`docs/architecture.md` §12, …)"; a citation of a measurement now under *Resolved* says
+so). For #32 and #33, the stop-signal decision FR-003 names.
+
+**Positional pointers** that name #26 by where it sits rather than by its lead are re-pointed too,
+since #26 no longer sits there: invariant 3's *Guarded* clause, "and so can the first good round
+… the item beside it" (near `docs/invariants.md` line 386), which names the new item *An exit run
+past its retry budget can outrun the deadline by one round…* by its lead instead; the exit-drain
+decision's paragraph on SPEC-120 (its line 15), "§12, beside *The exit drain sizes…*", which names
+that item in §12 and #26's §13 entry separately; and, inside that new item (near
+`docs/architecture.md` lines 1467 to 1468), "the shape of the item above" and "the per-call bound
+the item above names", which name #26's §13 entry and its *Resolved* text instead, nothing else in
+that item changing (*Out of Scope*).
 
 #### Acceptance Criteria:
 
@@ -338,6 +382,11 @@ measurement now under *Resolved* says so). For #32 and #33, the stop-signal deci
       their counts, and a **Closed by** sentence.
 - [ ] The five `worker.py` docstrings, `nats.py`'s and the two decision files name #26's §13 entry
       and not §12, and each decision carries a History entry dated the build day naming SPEC-121.
+- [ ] The three positional pointers above name their target by lead or by section, and the new
+      item's text differs from `origin/main` only in those two pointers.
+- [ ] #32's §13 entry names the new item as its one remaining route and says it is struck as
+      unreachable if that item's closer refuses the hand-back; the new item names #32's §13 entry
+      and invariant 3.
 - [ ] Serves invariants 3 and 5: each records where its observable does not hold, or why it still
       does.
 
@@ -369,7 +418,9 @@ Sites to re-point: `src/log_foundry/sinks/file.py:1633-1636` ("recorded in `arch
 at the rotation decision; `tests/test_sinks_rabbitmq.py:529-534` ("architecture.md §12 records it
 as such") at the bounds decision;
 `docs/decisions/sink-lifecycle/a-drivers-liveness-flag-is-not-evidence-a-sink-that-cannot-see-the-wire-asks-the-server-and-never-cancels-a-wait-the-server-may-still-answer.md`
-("arch §12, §13") at §13.
+("arch §12, §13") at §13. **`tests/integration/conftest.py`'s `_PROBES` docstring is corrected**,
+as #74's closer asks: "Everything else answers a connect honestly enough" (near line 234) is false
+for RabbitMQ, and it says so and names the trap. The probe itself is not changed.
 
 #### Acceptance Criteria:
 
@@ -381,6 +432,8 @@ as such") at the bounds decision;
 - [ ] The operational trap names RabbitMQ, the symptom and the readiness command.
 - [ ] `file.py`'s docstring, the RabbitMQ test's docstring and the liveness decision name their new
       destination and not §12.
+- [ ] `_PROBES`' docstring no longer says every other service answers a connect honestly enough,
+      names RabbitMQ as an exception and points at the trap; `_PROBES` itself is unchanged.
 - [ ] Serves invariant 7: #7 records where its observable does not hold; the other rows break none.
 
 ### FR-006: The code keeps its shape, by decision
@@ -427,7 +480,9 @@ Sites to re-point: that decision's "(`architecture.md` §12, *The command path's
 
 **The flake rule**: a test failure seen only on a developer's machine, or only when forced, is
 recorded with its load and not fixed; once CI shows it, its item opens, or stays open, until a change
-to the test or the library fixes it. #68's seventeen tests (a falsy `flush()` over an unheld drain,
+to the test or the library fixes it, **unless a spec has ruled that CI failure an accepted limit and
+recorded it in §13**, as SPEC-109 ruled #66's gating timing failures, which this spec records
+(FR-008). #68's seventeen tests (a falsy `flush()` over an unheld drain,
 1 in 6,000 unforced in a container) and #79's sanitize timing (two local sightings) are recorded
 under it. Each decision names the rejected closer from its item.
 
@@ -435,8 +490,9 @@ under it. Each decision names the rejected closer from its item.
 
 - its lead is corrected, since no gate reads it (`git grep` over `tests/` and `scripts/` at
   `68129652` finds no copy): *Five tests failed under a loaded parallel run and were not
-  reproduced, two of them `NATSSink`'s* becomes *Nine tests have each failed under a loaded run,
-  three of them on CI, and seven are still unfixed* (the nine are the two `NATSSink` tests, the
+  reproduced, two of them `NATSSink`'s* becomes *Nine tests have each failed under a loaded run, at
+  least three of them on CI, and seven are still unfixed* ("at least", since three sightings do not
+  say where they ran; the nine are the two `NATSSink` tests, the
   `test_reentrant_flush` and `test_lock_reentry` tests, now answered, the socket ack and socket
   close-corpus tests, `test_a_runaway_container_trips_the_ceiling_and_refuses_everything`,
   `test_the_sequential_driver_holds_the_state_table[seed3]` and the heap test below);
@@ -454,7 +510,9 @@ Sites to re-point: `scripts/model-soak-report.py:62-65` ("`docs/architecture.md`
 #### Acceptance Criteria:
 
 - [ ] The five new decision files exist with a fence, an entry naming each row's rejected closer,
-      and a `## History` entry dated the build day naming SPEC-121.
+      and a `## History` entry dated the build day naming SPEC-121; the flake decision's fence names
+      the exception for a CI failure a spec ruled an accepted limit in §13, and cites SPEC-109 for
+      #66.
 - [ ] #76 is open under its corrected lead, carries the run 46746564511 sighting with the test, the
       message and the fixture, and names the flake decision as why it stays open.
 - [ ] `git grep -n 46746564511 -- docs/architecture.md` finds the sighting.
@@ -479,11 +537,40 @@ so a cell that is fixed or whose verdict changes fails the suite. What a departu
 computed as a pin's is, from the register at the time of the call. `PINS` becomes empty and the
 mechanism stays. The register's checks move into one pure function over the register, the table
 and a mapping of file texts, as `conformance_pins.register_faults` is, so a fixture corpus can
-exercise every check without the repository: each pin's item is an open §12 lead; each pinned or
-departing cell is in the table and in one entry only; each departure's record file is read and its
-phrase is in it once whitespace is collapsed; no entry expects a crash. Every check is
+exercise every check without the repository: each pin's item is an open §12 lead, neither struck
+nor absent; each pinned or departing cell is in the table and in one entry only; each departure's
+record file is read and its phrase is in it once whitespace is collapsed, and **a phrase whose file
+is `docs/architecture.md` must sit between `## 13.` and `## 14.`**, so a struck pointer or a
+*Resolved* paragraph in §12 cannot satisfy it; no entry expects a crash. Every check is
 mutation-tested: broken once, its fixture turns red, reverted (CLAUDE.md's gate rule), and the
-delivery doc lists each mutant and the fixture that killed it.
+delivery doc lists each mutant and the fixture that killed it. One mutant drops the §13 scoping,
+and the fixture whose phrase appears only in §12 must catch it.
+
+**What happens to each test in `tests/test_model_oracles.py` that reads `PINS`**, now that it is
+empty:
+
+- **Kept, rewritten in place:** `test_the_table_and_the_pins_hold_these_counts` (0 pins, 1
+  departure cell, 0 withheld, 637 scheduled, where it asserted `["fork-mid-swap"]` as the pins);
+  `test_with_the_pins_emptied_nothing_is_withheld_and_every_cell_is_scheduled` (empties `PINS` and
+  `DEPARTURES`); `test_everything_withheld_repeats_a_pinned_operation_or_its_sibling` (reads pins
+  and departures alike as the entries that withhold).
+- **Rewritten onto a planted pin:** `test_a_pinned_cell_is_an_expected_failure_only_at_its_pins_verdict`,
+  which reads `PINS[0]` and would raise `IndexError`; it judges a fixture `Pin` instead.
+- **Kept, and given a plant so it is not vacuous:** `test_every_scheduled_pinned_cell_carries_the_strict_mark`
+  checks pins and departures; the live departure cell carries the mark, and a second pass with a
+  pin planted through `monkeypatch.setattr(model_pins, "PINS", …)`, which `pin_of` reads at call
+  time, shows a pinned cell carries it too.
+- **Unchanged:** `test_a_pins_one_operation_sibling_script_is_scheduled` and
+  `test_every_reproduction_is_a_test_function_of_the_cells_file`, which already plant fixtures.
+- **Retired, their checks moved into the fault function with fixture cases and a live soundness
+  test:** `test_every_pinned_cell_is_in_the_table_and_under_one_pin`, `test_every_pin_names_an_open_item`
+  (its `len(leads) > 20` guard on the §12 reader moves into the live soundness test, and
+  `open_item_leads` stays, since the soak tests import it) and `test_no_pin_expects_a_crash`.
+- **Added:** the live soundness test, the parametrised fault corpus with its silence case, a
+  departure twin of the judge test, and a test that a planted departure withholds what a pin would.
+
+`tests/test_model_cells.py`'s mark builder reads the entry, pin or departure, for its strict mark
+and its reason, which names the departure's record where it named the pin's item.
 
 The working-rules decision *A red adversarial cell is pinned to its open item at its exact verdict,
 and a pin moves only after the owner hears why* is revised in place: a red cell the design accepts,
@@ -498,10 +585,12 @@ to `DEPARTURES` at the same verdict, `lost-but-held`, the record
 and the phrase `Lost, flush falsy (Recommended)`. That decision's "**What stays open.** … §12
 holds it" paragraph becomes a statement that the behaviour is settled and held as that departure,
 keeping the ruling's words, with a History entry dated the build day. The conformance gate's
-`test_every_pinned_row_and_only_those_carry_the_strict_mark` and
-`test_the_register_holds_the_totals_of_fr_004` read the new totals (0 pins, 15 departures over 39
-rows, 236 that must pass), and the strict-mark check gains a planted pin so it still has a row to
-check.
+`test_the_register_holds_the_totals_of_fr_004` reads the new totals (0 pins, 15 departures over 39
+rows, 236 that must pass), and `test_every_pinned_row_and_only_those_carry_the_strict_mark` gains a
+planted pin so it still has a row to check. The plant cannot be a monkeypatch of
+`conformance_pins.PINS`: `pin_of`'s `pins=PINS` default is bound when the module is imported, so
+`tests/test_conformance.py`'s `_params` takes the register as an argument, the live one by default,
+and the check calls it with the plant.
 
 **#66: the split SPEC-109 FR-002 designed.** The timing item's gating half goes to §13 as *The
 gating model items hold invariant 3's 1.0 s bound strictly, so a loaded CI runner can fail them*
@@ -516,7 +605,8 @@ rehearsed this edit on a copy and fails by design once the item is closed ("remo
 it"), is retired with `split_edit`, `TIMING_LEAD`, `SPLIT_TEST`, `SOAK_HALF_LEAD`, `_timing_open`
 and `_closed_costs`, because the edit has now been made on the real tree; the module docstring
 says so, as it already does for the orphan late-write rehearsal SPEC-116 retired. The remaining
-scenarios' expectations drop `_closed_costs`, which is empty once the item is closed.
+scenarios' expected failures drop `_closed_costs`: once the item is closed it names `SPLIT_TEST`, a
+test that no longer exists, so no scenario can expect it to fail.
 
 Sites to re-point: `docs/invariants.md`'s model carve-outs (invariant 2 *Guarded*, invariant 3
 *Guarded*, invariant 5 *Guarded*: "except in the cells pinned to `architecture.md` §12 open items
@@ -536,21 +626,30 @@ names #66's §13 entry; §12 *Resolved*'s SPEC-095 entry is history and stays.
       each raises `AssertionError`, not `PinnedVerdict`, with text naming the departure; at its
       exact verdict it raises `PinnedVerdict`.
 - [ ] The register's fault function returns, for fixtures, one line naming the problem for each
-      of: a departure cell outside the table, a cell under a pin and a departure, a record file not
-      read, a phrase absent from its file, a crash verdict, and a pin whose item is not an open
-      lead; and returns nothing for a well-formed fixture register and for the live register.
+      of: a pin cell outside the table, a departure cell outside the table, a cell under two pins,
+      under two departures, and under a pin and a departure, a pin whose item is struck in §12, a
+      pin whose item is absent from §12, a record file not read, a phrase absent from its file, a
+      phrase whose file is `docs/architecture.md` found only in §12, a pin at a crash verdict and
+      a departure at a crash verdict; and returns nothing for a well-formed fixture register and
+      for the live register.
+- [ ] A fixture departure judged at a crash verdict raises `AssertionError`, not `PinnedVerdict`.
+- [ ] The tests named above as retired are gone, those rewritten or given a plant pass, and
+      `test_every_scheduled_pinned_cell_carries_the_strict_mark` fails when the planted pin's mark
+      is removed.
 - [ ] With `PINS` and `DEPARTURES` both emptied every cell is scheduled, and a planted departure on
       a one-operation cell withholds what a pin there would.
-- [ ] Each check above, broken once, turns its fixture red and is reverted; the delivery doc lists
-      every mutant and its killing test.
+- [ ] Each check above, broken once, turns its fixture red and is reverted, the §13 scoping's
+      mutant caught by the §12-only fixture; the delivery doc lists every mutant and its killing
+      test.
 - [ ] The pin decision's fence and entry describe departures, and its History's newest entry, dated
       2026-12-01, cites "Add a departure form (Recommended)", Andrew, 2026-12-01.
 - [ ] `conformance_pins.PINS` is empty, `reply-counted-lost` is a departure at `("lost-but-held",)`
       whose phrase `Lost, flush falsy (Recommended)` is in its record file, and
       `test_the_register_is_sound_over_the_repository` passes; the resend decision states the ruling
       as settled with a History entry dated the build day.
-- [ ] The strict-mark check of the conformance gate fails when the plant's mark is removed, and the
-      totals test asserts 0 pins, 15 departures, 39 departure rows and 236 rows that must pass.
+- [ ] The strict-mark check of the conformance gate, planting its pin through `_params`' argument
+      and not by monkeypatching `conformance_pins.PINS`, fails when the plant's mark is removed;
+      the totals test asserts 0 pins, 15 departures, 39 departure rows and 236 rows that must pass.
 - [ ] `STARVED_INSTANT_CALL.item` is the soak half's lead, open in §12;
       `test_every_known_shape_names_an_open_item` and `test_the_overrun_row_is_live` pass; the
       row's ceiling in `tests/soak_ceilings.py` is unchanged; `EPSILON` is 1.0 s.
@@ -633,7 +732,10 @@ tests/
 ## Implementation Phases
 
 One PR: the registers must move in the same change as their items, or the suite is red between
-them.
+them. The PR changes `tests/soak_known.py` and `tests/model_pins.py`, which are in
+`model-soak.yml`'s `pull_request` paths filter (as is `scripts/model-soak-report.py`, which
+FR-007 re-points), so it runs the soak on the PR; that run's result is watched with the rest of
+CI before the merge.
 
 ### Phase 1: The registers (FR-008)
 
@@ -652,6 +754,55 @@ them.
 - The sweep, the `§12` pointer read, the AST and collection comparisons, the `ARCS.md` sentence,
   and the completion ritual.
 
+## Appendix A: the sweep's fragments
+
+FR-001's sweep matches each moved row's full lead at the build's base and these fragments, every
+one lowercased, backticks and asterisks removed, whitespace collapsed. A fragment that turns out to
+match nothing at the base is reported, not dropped; one added during the build is added here.
+
+| Row | Fragments |
+|---|---|
+| #3 | `predicate roster still earns its weight` |
+| #4 | `are unsplit and unscheduled`; `the split was considered` |
+| #5 | `natssink refuses rather than reconnects` |
+| #6 | `sqlitesink refuses rather than reopens` |
+| #7 | `reader that dies while the status stays connected`; `status stays connected` |
+| #8 | `spent its reconnect budget` |
+| #10 | `rotation keeps failing`; `retries it once per event` |
+| #11 | `bounds pymongo's socket wait` |
+| #12 | `blocked-connection wait`; `records it as such` |
+| #13 | `send_receive_timeout rather than overriding` |
+| #18 | `event ledger's registration lock` |
+| #24 | `raised while a span closes` |
+| #26 | `sizes a batch from a rate it measured earlier` |
+| #32 | `a reinstall's clear` |
+| #33 | `inside a sink's first setter`; `inside a first setter at the fork` |
+| #35 | `two comprehensions in _swap_sink` |
+| #36 | `command path's deletion half` |
+| #40 | `claim read inside yielding()`; `the one residual (spec-097's report)` |
+| #41 | `consolewriter._lock stays a plain lock` |
+| #42 | `inside an event's own lock`; `the window that remains is in spec-097's report` |
+| #43 | `took of a displaced sink` |
+| #44 | `release config._sink_lock or clear _sink_holder` |
+| #45 | `skip a with statement's __exit__` |
+| #47 | `deferred to a blocked first taker` |
+| #48 | `forked while a sink change is in flight`; `fork-mid-swap` |
+| #49 | `fork from inside a sink's close()`; `_shutdown_running at −1` |
+| #50 | `writing to sys.stderr hangs` |
+| #51 | `an event a send may have landed`; `reply-counted-lost` |
+| #54 | `one generative test cannot find` |
+| #62 | `_written and _after hold a sink strongly` |
+| #63 | `keyboardinterrupt in release()'s preamble`; `contains no call` |
+| #66 | `two timing tests fail`; `loaded 4-cpu runner` |
+| #67 | `reads any run of 8 to 40 hex digits` |
+| #68 | `seventeen tests assert a falsy flush()` |
+| #69 | `ties a filed_nights value` |
+| #71 | `night its job timeout kills` |
+| #74 | `probes rabbitmq with a bare tcp connect`; `answers a connect honestly enough` |
+| #79 | `test_the_finite_path_is_not_measurably_more_expensive` |
+| #80 | `atexit handler that runs after the library's exit drain` |
+| #82 | `source line number in its parametrised test ids` |
+
 ## Revision history
 
 - 2026-12-01, drafted from the triage page, a census of every row at `68129652`
@@ -664,3 +815,12 @@ them.
   triage's destination text offered unmeasured.
 - 2026-12-01, Andrew's ruling on #48 (about 22:20 EST), "Add a departure form (Recommended)", written as settled in
   FR-008; #51, #66, #32 and #76 were reported to him and needed no ruling.
+- 2026-12-01, after the spec review (a revision, not a replacement): no struck line or *Resolved*
+  paragraph quotes a §13 lead, and a departure phrase in `docs/architecture.md` must sit in §13
+  (B1); the flake rule exempts a CI failure a spec recorded in §13, SPEC-109 for #66 (B2); the
+  sweep's fragments are pinned in *Appendix A* and its expected keeps named (S1); the AST check
+  strips every string-constant statement, and `nats.py`'s pointer is an attribute docstring (S2);
+  #32's §13 entry names the new factory item as its one remaining route (S3); each model gate test
+  that read `PINS` has a stated fate (S4); #33 and #50 also amend invariant 3, and #49 invariant 12
+  (S5); `_close_owed`'s and `_PROBES`' false docstrings are corrected (S6); and the minor findings
+  M1 to M7.
